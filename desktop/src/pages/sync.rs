@@ -354,7 +354,8 @@ impl SyncPage {
                         self.save_session(store)?;
                         self.restrict_server_grants(store)?;
                         self.note =
-                            "当前设备服务端授权已核对或调整；未获准类别已停用，本机内容保留。".into();
+                            "当前设备服务端授权已核对或调整；未获准类别已停用，本机内容保留。"
+                                .into();
                     } else {
                         self.note = "已更新授权设备。".into();
                     }
@@ -643,7 +644,9 @@ impl SyncPage {
         Ok(())
     }
     fn server_scope(&mut self, ui: &mut egui::Ui) {
-        ui.label("新邀请/新配对设备允许的同步类别（不预选；请显式勾选；旧绑定仅显示，保留九类兼容）");
+        ui.label(
+            "新邀请/新配对设备允许的同步类别（不预选；请显式勾选；旧绑定仅显示，保留九类兼容）",
+        );
         let grants = &mut self.server_grants;
         ui.horizontal_wrapped(|ui| {
             for (kind, _, label) in schema::KINDS {
@@ -748,9 +751,9 @@ impl SyncPage {
                 "应用后，在已配对设备间双向同步勾选的内容和删除记录。切换账号后需重新确认范围。",
             );
             match &s.grants {
-                Some(grants) if grants.is_empty() => ui.weak(
-                    "当前设备未获任何服务端同步授权；不会自动开启同步，本机内容保留。",
-                ),
+                Some(grants) if grants.is_empty() => {
+                    ui.weak("当前设备未获任何服务端同步授权；不会自动开启同步，本机内容保留。")
+                }
                 Some(grants) => ui.weak(format!(
                     "当前设备服务端授权：{}",
                     grants
@@ -775,8 +778,8 @@ impl SyncPage {
             };
             let mut changed = false;
             ui.horizontal_wrapped(|ui| {
-                let can_apply = !self.staged.is_empty()
-                    && self.staged.keys().all(|kind| s.allows(kind));
+                let can_apply =
+                    !self.staged.is_empty() && self.staged.keys().all(|kind| s.allows(kind));
                 if ui
                     .add_enabled(can_apply, egui::Button::new(caption))
                     .clicked()

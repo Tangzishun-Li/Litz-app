@@ -59,12 +59,7 @@ impl Pairing {
         Self::parse(address, raw, mode, false, Vec::new())
     }
 
-    pub fn new_scoped(
-        address: &str,
-        raw: &str,
-        mode: Mode,
-        grants: &[String],
-    ) -> Result<Self> {
+    pub fn new_scoped(address: &str, raw: &str, mode: Mode, grants: &[String]) -> Result<Self> {
         if mode != Mode::Pair {
             return Self::new(address, raw, mode);
         }
@@ -73,7 +68,10 @@ impl Pairing {
             .iter()
             .any(|g| !GRANTS.iter().any(|&(key, _)| key == g.as_str()))
             || selected.len() > GRANTS.len()
-            || selected.iter().enumerate().any(|(i, g)| selected[..i].contains(g))
+            || selected
+                .iter()
+                .enumerate()
+                .any(|(i, g)| selected[..i].contains(g))
         {
             return Err("请选择支持的只读范围（节点管理暂不支持）");
         }
@@ -368,7 +366,8 @@ impl Report {
             })
             || self.grants.as_ref().is_some_and(|g| {
                 g.len() > GRANTS.len()
-                    || g.iter().any(|k| !GRANTS.iter().any(|&(name, _)| name == k.as_str()))
+                    || g.iter()
+                        .any(|k| !GRANTS.iter().any(|&(name, _)| name == k.as_str()))
                     || g.iter().enumerate().any(|(i, k)| g[..i].contains(k))
             })
         {
