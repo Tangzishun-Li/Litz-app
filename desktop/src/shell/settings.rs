@@ -59,7 +59,7 @@ impl Shell {
                             if narrow {
                                 "工作台"
                             } else {
-                                "工作台与小组件"
+                                "工作台与统一小组件"
                             },
                         ),
                         (
@@ -208,7 +208,7 @@ impl Shell {
             ui.label("无需账户即可使用本机功能，连接和同步按需设置。每台设备需独立授权。");
             ui.horizontal_wrapped(|ui| {
                 for (p, title) in [
-                    (Devices, "服务器只读配对"),
+                    (Devices, "设备与巡检"),
                     (
                         Tools,
                         if cfg!(windows) {
@@ -312,8 +312,10 @@ impl Shell {
     }
 
     fn cards(&mut self, ui: &mut Ui) {
-        group(ui, "首页卡片与独立小组件", |ui| {
-            ui.weak("选择首页卡片后可上下移动。独立小组件会在应用运行时置顶展示摘要，最多四张。");
+        group(ui, "统一小组件与工作台", |ui| {
+            ui.weak(
+                "统一管理首页卡片和独立小组件；独立小组件会在应用运行时置顶展示摘要，最多四张。",
+            );
             let mut rows = self.prefs.cards.clone();
             rows.extend(
                 MODULES

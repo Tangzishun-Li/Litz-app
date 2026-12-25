@@ -1,6 +1,21 @@
 use super::{library::clock, tasks::Pick, views::*, *};
 use egui::{pos2, vec2, Align, Color32, Label, Layout, RichText, ScrollArea, Sense, Ui};
 
+pub(super) fn mini_byline(artist: &str, waiting: bool, running: bool, label: &str) -> String {
+    let status = if waiting {
+        "正在缓冲".to_string()
+    } else if running {
+        format!("播放中 · {label}")
+    } else {
+        format!("已暂停 · {label}")
+    };
+    if artist.is_empty() {
+        status
+    } else {
+        format!("{artist}  ·  {status}")
+    }
+}
+
 enum Glyph {
     Previous,
     Play,
@@ -218,22 +233,16 @@ impl Music {
                             )
                             .on_hover_text(&t.title)
                             .clicked();
-                        let status = if self.player.as_ref().is_some_and(Player::waiting) {
-                            "正在缓冲"
-                        } else {
-                            t.label()
-                        };
-                        open |= muted(
-                            ui,
-                            if t.artist.is_empty() {
-                                status.to_string()
-                            } else {
-                                format!("{}  ·  {status}", t.artist)
-                            },
-                        )
-                        .interact(Sense::click())
-                        .on_hover_text(t.byline())
-                        .clicked();
+                        let byline = mini_byline(
+                            &t.artist,
+                            self.player.as_ref().is_some_and(Player::waiting),
+                            self.running(),
+                            t.label(),
+                        );
+                        open |= muted(ui, byline)
+                            .interact(Sense::click())
+                            .on_hover_text(t.byline())
+                            .clicked();
                     },
                 );
                 if open {

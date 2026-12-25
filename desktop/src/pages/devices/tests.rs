@@ -203,3 +203,33 @@ fn synthetic_workspaces_fit_narrow_and_wide_content_areas() {
     nodes.deactivate(&mut cx);
     assert!(cx.store.pending().is_empty());
 }
+
+#[test]
+fn b5_device_detail_fixture_reports_summary_and_online_total() {
+    let ctx = ui_context();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut device = Devices::default();
+    device.tick(&ctx, &mut cx);
+    device
+        .apply(cx.store, serde_json::from_value(fixture(now())).unwrap())
+        .unwrap();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900., 1200.),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| device.ui(ui, &mut cx));
+    });
+    let mut texts = Vec::new();
+    for item in output.shapes {
+        if let egui::Shape::Text(text) = item.shape {
+            texts.push(text.galley.text().to_owned());
+        }
+    }
+    assert!(texts.iter().any(|text| text == "设备详情"));
+    assert!(texts.iter().any(|text| text.ends_with("/ 3 在线")));
+}

@@ -886,6 +886,13 @@ internal fun DeviceDetail(
                 Tool(Mark.SETTINGS, "管理设备") { open(Destination.MANAGE) }
             }
         }
+        item {
+            Box(Modifier.fillMaxWidth().testTag("device-detail-summary")) {
+                ServerCard(row) { open(Destination.MANAGE) }
+            }
+        }
+        if (row.warnings.isNotEmpty())
+            item { Notice(row.warnings.joinToString("   ") + "，已达到提醒阈值。", true) }
         item { Options(metrics, graph) { graph = it } }
         item {
             PanelBox(color = Navy) {
@@ -941,9 +948,6 @@ internal fun DeviceDetail(
         }
         item { Options(listOf("15 分钟", "1 小时", "24 小时", "7 天"), range) { range = it } }
         item { Small("点击曲线查看单次读数。点按采样顺序排列，长时段按时间分组取均值，离线期间不补数据。", lines = 4) }
-        if (row.warnings.isNotEmpty())
-            item { Notice(row.warnings.joinToString("   ") + "，已达到提醒阈值。", true) }
-        item { ServerCard(row) { open(Destination.MANAGE) } }
         if (allowCosts) item { ProcessCard { details=true } }
         if (n != null)
             item {

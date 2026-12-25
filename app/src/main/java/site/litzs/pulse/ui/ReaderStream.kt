@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -85,7 +86,7 @@ internal fun StoryRow(
     }
     val showPhoto = style.showImage && style.autoImages && !article.thumbnail.isNullOrBlank()
     val mode = row.kind.label + if (!indicator) "" else if (article.unread) "，未读" else "，已读"
-    BoxWithConstraints(Modifier.fillMaxWidth().background(Panel)
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Panel).testTag("rss-story-row")
         .semantics { stateDescription = mode }
         .combinedClickable(onClick = open, onLongClick = more, onLongClickLabel = "文章操作")
         .padding(start = 15.dp, end = 13.dp, bottom = if (style.compact) 12.dp else 15.dp, top = 5.dp)) {

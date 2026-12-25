@@ -545,7 +545,11 @@ internal fun ReaderInbox(
                                 Strong(filterTitle, 14, Tide, Modifier.weight(1f, fill = false))
                                 Glyph(Mark.DOWN, Tide, 14.dp, "按分类或来源筛选")
                             }
-                            Small(rows.size.toString() + " 篇", Quiet)
+                            Small(
+                                rows.count { it.entry.unread }.toString() + " 未读 · " + rows.size + " 篇",
+                                Quiet,
+                                modifier = Modifier.testTag("rss-list-count"),
+                            )
                             TextButton({ filter = filter.copy(oldest = !filter.oldest) }) {
                                 Glyph(Mark.SORT, Lime, 17.dp)
                                 Spacer(Modifier.width(4.dp))

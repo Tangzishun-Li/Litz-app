@@ -959,6 +959,11 @@ impl Devices {
             .iter()
             .filter(|node| matched(cx.query, &node.name))
             .collect();
+        let online = visible.iter().filter(|node| node.live(time)).count();
+        ui.horizontal_wrapped(|ui| {
+            sub(ui, "设备详情");
+            muted(ui, format!("{online} / {} 在线", visible.len()));
+        });
         ui.horizontal_wrapped(|ui| {
             if !visible.is_empty() {
                 sub(ui, format!("设备  {}", visible.len()));

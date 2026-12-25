@@ -462,3 +462,11 @@ fn startup_shortcut_only_navigates_and_sync_respects_disabled_state() {
     set_enabled(&mut app.store, Sync, true).unwrap();
     assert!(find(frame(&ctx, &mut app, size, vec![]), "同步与互传").is_some());
 }
+
+#[test]
+fn navigation_keeps_reading_turning_unified_widgets_and_device_ops_discoverable() {
+    assert!(Books.matches("翻页"));
+    assert!(Devices.matches("设备详情") && Devices.matches("网关") && Devices.matches("巡检"));
+    assert_eq!(Devices.section(), Ai.section());
+    assert!(Settings.matches("统一小组件") && Settings.matches("设备与巡检"));
+}

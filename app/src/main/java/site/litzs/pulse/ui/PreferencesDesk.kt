@@ -93,7 +93,21 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                     }
                     Spacer(Modifier.height(13.dp))
                     Strong("桌面小组件",17)
-                    Small("添加、编辑与摆放",Plum)
+                    Small("统一小组件 · 添加、编辑与摆放",Plum)
+                }
+            }
+        }
+        if (Part.DEVICES in active) {
+            item { Section("设备与巡检") }
+            item {
+                PanelBox(pad = 7) {
+                    SettingRow(Mark.SERVER, "设备管理", "添加主机、修改名称、分组和排序") {
+                        open(Destination.MANAGE)
+                    }
+                    HorizontalDivider(color = Line)
+                    SettingRow(Mark.SERVER, "巡检与备份", "设备巡检、网关只读连接与通知，后台间隔、静默和预期离线") {
+                        open(Destination.OPS_SETTINGS)
+                    }
                 }
             }
         }
@@ -105,19 +119,9 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
         }
         item {
             PanelBox(pad=7) {
-                if(Part.DEVICES in active) {
-                    SettingRow(Mark.SERVER,"设备管理","添加主机、修改名称、分组和排序"){open(Destination.MANAGE)}
-                    HorizontalDivider(color=Line)
-                }
                 SettingRow(Mark.GRID,"模块与底部导航","已启用 "+active.size+" 项  ·  排列常用入口"){open(Destination.MODULES)}
                 HorizontalDivider(color=Line)
                 SettingRow(Mark.CLOCK,"刷新与提醒","小组件更新、采样计划与负载阈值"){open(Destination.SCHEDULE)}
-                if (Part.DEVICES in active) {
-                    HorizontalDivider(color = Line)
-                    SettingRow(Mark.SERVER, "巡检与备份", "开关、卡片与通知，后台间隔、静默和预期离线") {
-                        open(Destination.OPS_SETTINGS)
-                    }
-                }
             }
         }
         if (readingEnabled) {
