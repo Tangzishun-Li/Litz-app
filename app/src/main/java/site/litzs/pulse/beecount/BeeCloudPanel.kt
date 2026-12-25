@@ -325,7 +325,8 @@ private fun BeeManage(model: BeeState, set: Books, panel: BeePanel, onReview: (B
                 lines += periods.firstOrNull { it.first == period }?.second.orEmpty() + " " + amount + " " + book.currency
                 lines += if (enabled) "启用" else "停用"
             }
-            else -> return@key
+            // Unsupported routes already returned while building the picker above.
+            else -> Unit
         }
         fun preview(delete: Boolean) {
             val action = when { delete -> "delete"; create -> "create"; else -> "update" }
