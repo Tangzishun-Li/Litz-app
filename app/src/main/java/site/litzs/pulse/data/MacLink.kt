@@ -38,6 +38,33 @@ internal fun macTicketOutcome(issued: MacStatus, latest: MacStatus): MacTicketOu
     return if (latest.pending == 0) MacTicketOutcome.GONE else MacTicketOutcome.UNKNOWN
 }
 
+internal class MacStatusCheck(
+    val outcome: MacTicketOutcome,
+    val status: MacStatus,
+)
+
+/** Keep the displayed code only while the server still confirms its ticket. */
+internal fun macCheckTicket(held: MacStatus, latest: MacStatus): MacStatusCheck {
+    val outcome = macTicketOutcome(held, latest)
+    if (outcome == MacTicketOutcome.GONE) return MacStatusCheck(outcome, latest)
+    return MacStatusCheck(
+        outcome,
+        MacStatus(
+            enabled = latest.enabled,
+            expiresAt = held.expiresAt,
+            code = held.code,
+            grants = held.grants,
+            devices = latest.devices,
+            pending = latest.pending,
+            legacy = latest.legacy,
+            supported = latest.supported,
+            unsupported = latest.unsupported,
+            ticketId = held.ticketId,
+            pendingIds = latest.pendingIds,
+        ),
+    )
+}
+
 internal enum class MacAction(val wire: String) {
     STATUS("status"), ISSUE("issue"), CANCEL("cancel"), REVOKE("revoke"), DEVICES("devices")
 }

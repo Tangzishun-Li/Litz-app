@@ -767,6 +767,116 @@ class DesktopGrantTests(unittest.TestCase):
         self.assertEqual((200, {"v": 2, "cancelled": 48}),
                          self.link(v=2, action="cancel"))
 
+    def test_legacy_pending_count_matrix_binding_validity_and_v2_tickets(self):
+        now = 1700000000
+        token = "A" * 43
+        v2_path = self.root / desktop_grants.FILE
+        for bound in (False, True):
+            for valid in (True, False):
+                for count, with_ids in ((0, True), (32, True), (48, False)):
+                    state = desktop_grants._read_state(self.root)
+                    state["devices"] = {}
+                    state["pending"] = {}
+                    for index in range(count):
+                        row = {"grants": [], "expires": now + 900}
+                        if with_ids:
+                            row["ticketId"] = f"{index + 1:032x}"
+                        state["pending"][f"{index:064x}"] = row
+                    desktop_grants._write_state(self.root, state)
+                    legacy_pending = desktop_grants._digest("B" * 20)
+                    desktop._replace(
+                        self.root,
+                        desktop._digest(token) if bound else "",
+                        legacy_pending,
+                        now + 900 if valid else now,
+                    )
+                    legacy_path = self.root / desktop.SECRET
+                    legacy_before = legacy_path.read_bytes()
+                    v2_before = v2_path.read_bytes()
+                    with patch.object(desktop_grants.time, "time", return_value=now):
+                        status, summary = desktop_grants.handle_link(
+                            self.root, field(v=2, action="status"))
+                    expected = count + (1 if valid else 0)
+                    label = (bound, valid, count)
+                    self.assertEqual(200, status, label)
+                    self.assertEqual(expected, summary["pending"], label)
+                    self.assertEqual(
+                        count if with_ids else 0, len(summary["pendingIds"]), label)
+                    self.assertIs(bound, summary["legacy"], label)
+                    self.assertEqual(bound, desktop.authorized(
+                        self.root, "Bearer " + token), label)
+                    self.assertEqual(v2_before, v2_path.read_bytes(), label)
+                    self.assertEqual(legacy_before, legacy_path.read_bytes(), label)
+                    self.assertEqual(count, len(desktop_grants._read_state(
+                        self.root)["pending"]), label)
+
+    def test_legacy_pending_expiry_boundaries_match_old_protocol(self):
+        now = 1700000000
+        pending = desktop_grants._digest("B" * 20)
+        for offset, valid in ((-1, False), (0, False), (1, True),
+                              (900, True), (901, False)):
+            with self.subTest(offset=offset):
+                desktop._replace(self.root, "", pending, now + offset)
+                with patch.object(desktop_grants.time, "time", return_value=now):
+                    status, old = desktop.link(self.root, field(action="status"))
+                self.assertEqual(200, status)
+                self.assertEqual(now + offset if valid else 0, old["expiresAt"])
+                # Recreate because legacy status prunes expired pending state.
+                desktop._replace(self.root, "", pending, now + offset)
+                with patch.object(desktop_grants.time, "time", return_value=now):
+                    status, summary = desktop_grants.handle_link(
+                        self.root, field(v=2, action="status"))
+                self.assertEqual(200, status)
+                self.assertEqual(1 if valid else 0, summary["pending"])
+                self.assertFalse(summary["legacy"])
+                self.assertFalse(desktop.authorized(
+                    self.root, "Bearer " + ("A" * 43)))
+
+    def test_legacy_revoke_preserves_other_tickets_and_treats_expired_as_absent(self):
+        now = 1700000000
+        token, _ = self.enroll(["monitor"])
+        state = desktop_grants._read_state(self.root)
+        state["pending"] = {
+            f"{index:064x}": {
+                "grants": ["monitor"], "expires": now + 900,
+                "ticketId": f"{index + 1:032x}"} for index in range(2)}
+        desktop_grants._write_state(self.root, state)
+        v2_path = self.root / desktop_grants.FILE
+        v2_before = v2_path.read_bytes()
+        pending = desktop_grants._digest("B" * 20)
+        with patch.object(desktop_grants.time, "time", return_value=now):
+            desktop._replace(self.root, desktop._digest("L" * 43), pending, now + 900)
+            status, reply = desktop_grants.handle_link(
+                self.root, field(v=2, action="revoke", device="legacy"))
+        self.assertEqual((200, {"v": 2, "device": "legacy", "revoked": True}),
+                         (status, reply))
+        self.assertFalse(desktop.authorized(self.root, "Bearer " + ("L" * 43)))
+        self.assertEqual(v2_before, v2_path.read_bytes())
+        self.assertEqual(200, self.get(token)[0])
+        with patch.object(desktop_grants.time, "time", return_value=now):
+            status, summary = desktop_grants.handle_link(
+                self.root, field(v=2, action="status"))
+        self.assertEqual((200, 2, ["00000000000000000000000000000001",
+                                   "00000000000000000000000000000002"]),
+                         (status, summary["pending"], summary["pendingIds"]))
+        # Expired pending code with no bound legacy token is not reported and
+        # revoking legacy does not touch v2 tickets or their authorization.
+        v2_before = v2_path.read_bytes()
+        with patch.object(desktop_grants.time, "time", return_value=now):
+            desktop._replace(self.root, "", pending, now)
+            status, summary = desktop_grants.handle_link(
+                self.root, field(v=2, action="status"))
+            self.assertEqual((200, 2, False, 2), (
+                status, summary["pending"], summary["legacy"],
+                len(summary["pendingIds"])))
+            status, reply = desktop_grants.handle_link(
+                self.root, field(v=2, action="revoke", device="legacy"))
+        self.assertEqual((200, {"v": 2, "device": "legacy", "revoked": False}),
+                         (status, reply))
+        self.assertEqual(v2_before, v2_path.read_bytes())
+        self.assertEqual(200, self.get(token)[0])
+        self.assertTrue(desktop_grants._read_state(self.root)["pending"])
+
 
 class SyncGrantTests(unittest.TestCase):
     def setUp(self):

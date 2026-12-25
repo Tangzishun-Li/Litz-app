@@ -70,6 +70,19 @@ internal fun MacPairingDialog(
     var confirmRevoke by remember(link) { mutableStateOf<String?>(null) }
     var now by remember(link) { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
     val leave by rememberUpdatedState(close)
+    fun applyTicketStatus(held: MacStatus, latest: MacStatus) {
+        val check = macCheckTicket(held, latest)
+        status = check.status
+        warning = ""
+        hint = ""
+        when (check.outcome) {
+            MacTicketOutcome.PENDING -> Unit
+            MacTicketOutcome.GONE -> hint =
+                "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
+            MacTicketOutcome.UNKNOWN -> warning =
+                "服务器未提供当前待用码的票据编号，无法确认是否已使用、失效或撤销；不会自动作废其他待用码，请查看设备列表核对。"
+        }
+    }
     DisposableEffect(link, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
@@ -122,6 +135,8 @@ internal fun MacPairingDialog(
                         MacStatus(
                             enabled = kept.isNotEmpty() || it.pending > 0,
                             expiresAt = if (it.code == null) 0 else it.expiresAt,
+                            code = it.code,
+                            grants = it.grants,
                             devices = kept,
                             pending = it.pending,
                             legacy = it.legacy && kept.any { d -> d.legacy },
@@ -211,7 +226,10 @@ internal fun MacPairingDialog(
                         }
                     }
                 }
-                MacAction.STATUS, MacAction.DEVICES -> {
+                MacAction.STATUS -> {
+                    if (active != null) applyTicketStatus(active, next) else status = next
+                }
+                MacAction.DEVICES -> {
                     status = next
                 }
             }
@@ -229,7 +247,7 @@ internal fun MacPairingDialog(
     // Poll only while this secure dialog holds a pending code, not on startup,
     // in the background, or on each return to the Connection screen.
     LaunchedEffect(status) {
-        val ends = status?.expiresAt ?: return@LaunchedEffect
+        val ends = status?.takeIf { it.code != null }?.expiresAt ?: return@LaunchedEffect
         while (now < ends) {
             delay(1000L)
             now = System.currentTimeMillis() / 1000L
@@ -237,56 +255,18 @@ internal fun MacPairingDialog(
     }
     LaunchedEffect(link, action, status) {
         val issued = status ?: return@LaunchedEffect
-        if (link == null || action != null || issued.expiresAt == 0L) return@LaunchedEffect
+        if (link == null || action != null || issued.code == null || issued.expiresAt <= 0L) {
+            return@LaunchedEffect
+        }
         while (now < issued.expiresAt) {
             delay((issued.expiresAt - now).coerceIn(1L, 8L) * 1000L)
-            if (now < issued.expiresAt) {
+            val checkedNow = System.currentTimeMillis() / 1000L
+            now = checkedNow
+            if (checkedNow < issued.expiresAt) {
                 try {
                     val latest = link.request(MacAction.STATUS)
-                    when (macTicketOutcome(issued, latest)) {
-                        MacTicketOutcome.PENDING -> {
-                            status = MacStatus(
-                                enabled = latest.enabled,
-                                expiresAt = issued.expiresAt,
-                                code = issued.code,
-                                grants = issued.grants,
-                                devices = latest.devices,
-                                pending = latest.pending,
-                                legacy = latest.legacy,
-                                supported = latest.supported,
-                                unsupported = latest.unsupported,
-                                ticketId = issued.ticketId,
-                                pendingIds = latest.pendingIds,
-                            )
-                            warning = ""
-                            hint = ""
-                            return@LaunchedEffect
-                        }
-                        MacTicketOutcome.GONE -> {
-                            status = latest
-                            warning = ""
-                            hint = "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
-                            return@LaunchedEffect
-                        }
-                        MacTicketOutcome.UNKNOWN -> {
-                            status = MacStatus(
-                                enabled = latest.enabled,
-                                expiresAt = issued.expiresAt,
-                                code = issued.code,
-                                grants = issued.grants,
-                                devices = latest.devices,
-                                pending = latest.pending,
-                                legacy = latest.legacy,
-                                supported = latest.supported,
-                                unsupported = latest.unsupported,
-                                ticketId = issued.ticketId,
-                                pendingIds = latest.pendingIds,
-                            )
-                            hint = ""
-                            warning = "服务器未提供当前待用码的票据编号，无法确认是否已使用、失效或撤销；不会自动作废其他待用码，请查看设备列表核对。"
-                            return@LaunchedEffect
-                        }
-                    }
+                    applyTicketStatus(issued, latest)
+                    return@LaunchedEffect
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
