@@ -347,7 +347,14 @@ fn b2_local_favorites_write_target_and_remote_heart_stay_separate() {
             texts.push(text.galley.text().to_owned());
         }
     }
-    assert!(texts.iter().any(|text| text.contains("仅写入本机收藏库")));
+    assert!(texts.iter().any(|text| {
+        text.contains("本机写入")
+            && text.contains("开启收藏同步后")
+            && text.contains("匹配")
+            && text.contains("跨设备")
+            && text.contains("网易云红心")
+    }));
+    assert!(!texts.iter().any(|text| text.contains("仅写入本机收藏库")));
     assert!(app.db.hearts.contains(&track.id));
     // A same-title track with another stable identity stays unliked and never aliases.
     assert_ne!(other.id, track.id);

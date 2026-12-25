@@ -91,8 +91,27 @@ internal fun MacPairingDialog(
         val selected = selectedGrants.toSet()
         val target = revokeTarget
         confirmRevoke = null
+        val prior = status
+        val actionNow = System.currentTimeMillis() / 1000L
+        val active = prior?.takeIf { it.code != null && it.expiresAt > actionNow }
+        val replaceId = if (op == MacAction.ISSUE) active?.ticketId else null
+        val cancelId = if (op == MacAction.CANCEL) active?.ticketId else null
+        if (op == MacAction.CANCEL && active == null) {
+            warning = "当前没有可定位的待用作废票据；不会默认作废其他待用码，请刷新状态核对。"
+            revokeTarget = null
+            action = null
+            return@LaunchedEffect
+        }
+        // Another phone may issue a code after our last poll. Even a previous
+        // count of one cannot make a server-wide cancellation safe.
+        if (op == MacAction.CANCEL && cancelId == null) {
+            warning = "无法只作废当前配对码：服务器未提供票据编号，不会默认作废其他待用码。请刷新状态或等待到期。"
+            revokeTarget = null
+            action = null
+            return@LaunchedEffect
+        }
         try {
-            val next = link.request(op, selected, target)
+            val next = link.request(op, selected, target, replaceId = replaceId, ticketId = cancelId)
             now = System.currentTimeMillis() / 1000L
             when (op) {
                 MacAction.REVOKE -> {
@@ -110,6 +129,9 @@ internal fun MacPairingDialog(
                             unsupported = it.unsupported,
                             revoked = next.revoked,
                             revokedFor = removed,
+                            ticketId = it.ticketId,
+                            pendingIds = it.pendingIds,
+                            cancelled = it.cancelled,
                         )
                     } ?: MacStatus(false, 0, revoked = next.revoked, revokedFor = removed)
                     hint = if (next.revoked == true) {
@@ -119,22 +141,75 @@ internal fun MacPairingDialog(
                     }
                 }
                 MacAction.ISSUE -> {
+                    val old = prior
+                    val oldPending = old?.pending ?: 0
+                    val pending = when {
+                        old == null -> 1
+                        replaceId != null -> oldPending.coerceAtLeast(1)
+                        else -> oldPending + 1
+                    }.coerceAtMost(49)
+                    val oldIds = old?.pendingIds
+                    val pendingIds = if (oldIds != null && next.ticketId != null) {
+                        buildSet {
+                            addAll(oldIds)
+                            if (replaceId != null) remove(replaceId)
+                            add(next.ticketId)
+                        }
+                    } else {
+                        null
+                    }
                     status = MacStatus(
-                        enabled = false,
+                        enabled = old?.enabled ?: false,
                         expiresAt = next.expiresAt,
                         code = next.code,
                         grants = next.grants,
-                        devices = status?.devices.orEmpty(),
-                        pending = next.pending,
-                        legacy = status?.legacy == true,
+                        devices = old?.devices.orEmpty(),
+                        pending = pending,
+                        legacy = old?.legacy == true,
                         supported = next.supported,
                         unsupported = next.unsupported,
+                        ticketId = next.ticketId,
+                        pendingIds = pendingIds,
                     )
-                    hint = "配对码已生成；服务端已确认只授予所选类别。"
+                    hint = when {
+                        replaceId != null && next.ticketId != null ->
+                            "已原子替换当前待用配对码；其他待用码不受影响。"
+                        replaceId != null ->
+                            "新配对码已生成；服务器未提供替换票据编号，请核对设备列表。"
+                        oldPending > 0 ->
+                            "配对码已生成；未替换已有待用码，旧码仍可能有效，请核对设备列表。"
+                        old?.pendingIds != null && next.ticketId != null ->
+                            "配对码已生成；服务端已确认只授予所选类别。"
+                        else ->
+                            "配对码已生成；旧服务未提供票据编号，新码不会自动作废旧待用码。"
+                    }
                 }
                 MacAction.CANCEL -> {
-                    status = status?.copyForReadOnly() ?: next
-                    hint = "已作废待用配对码。"
+                    val old = prior
+                    val count = next.cancelled ?: 0
+                    if (old == null) {
+                        status = next
+                    } else {
+                        checkNotNull(cancelId)
+                        val remaining = (old.pending - maxOf(count, 1)).coerceAtLeast(0)
+                        val pendingIds = old.pendingIds?.minus(cancelId)
+                        status = MacStatus(
+                            enabled = old.devices.isNotEmpty() || old.legacy || remaining > 0,
+                            expiresAt = 0,
+                            devices = old.devices,
+                            pending = remaining,
+                            legacy = old.legacy,
+                            supported = old.supported,
+                            unsupported = old.unsupported,
+                            pendingIds = pendingIds,
+                            cancelled = count,
+                        )
+                        hint = when {
+                            count > 1 -> "服务器已作废 $count 张待用票据；请查看设备列表核对其他待用码。"
+                            count > 0 -> "已作废当前配对码（仅此码）；其他待用码不受影响。"
+                            else -> "当前配对码此前已使用、失效或撤销；未改动其他待用码，请查看设备列表。"
+                        }
+                    }
                 }
                 MacAction.STATUS, MacAction.DEVICES -> {
                     status = next
@@ -143,7 +218,6 @@ internal fun MacPairingDialog(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            status = null
             warning = (e as? MacLinkFailure)?.hint
                 ?: "未能确认当前状态，请检查网络后重新查询。"
         } finally {
@@ -169,17 +243,49 @@ internal fun MacPairingDialog(
             if (now < issued.expiresAt) {
                 try {
                     val latest = link.request(MacAction.STATUS)
-                    if (latest.expiresAt != issued.expiresAt || latest.enabled != issued.enabled ||
-                        latest.code != issued.code) {
-                        status = latest
-                        warning = ""
-                        hint = when {
-                            latest.code != null -> "配对码已更新。"
-                            latest.enabled && !issued.enabled -> "Mac 已使用配对码连接，可在设备列表查看授权。"
-                            latest.enabled -> "配对码已失效，当前设备授权状态已更新。"
-                            else -> "配对码已失效。"
+                    when (macTicketOutcome(issued, latest)) {
+                        MacTicketOutcome.PENDING -> {
+                            status = MacStatus(
+                                enabled = latest.enabled,
+                                expiresAt = issued.expiresAt,
+                                code = issued.code,
+                                grants = issued.grants,
+                                devices = latest.devices,
+                                pending = latest.pending,
+                                legacy = latest.legacy,
+                                supported = latest.supported,
+                                unsupported = latest.unsupported,
+                                ticketId = issued.ticketId,
+                                pendingIds = latest.pendingIds,
+                            )
+                            warning = ""
+                            hint = ""
+                            return@LaunchedEffect
                         }
-                        return@LaunchedEffect
+                        MacTicketOutcome.GONE -> {
+                            status = latest
+                            warning = ""
+                            hint = "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
+                            return@LaunchedEffect
+                        }
+                        MacTicketOutcome.UNKNOWN -> {
+                            status = MacStatus(
+                                enabled = latest.enabled,
+                                expiresAt = issued.expiresAt,
+                                code = issued.code,
+                                grants = issued.grants,
+                                devices = latest.devices,
+                                pending = latest.pending,
+                                legacy = latest.legacy,
+                                supported = latest.supported,
+                                unsupported = latest.unsupported,
+                                ticketId = issued.ticketId,
+                                pendingIds = latest.pendingIds,
+                            )
+                            hint = ""
+                            warning = "服务器未提供当前待用码的票据编号，无法确认是否已使用、失效或撤销；不会自动作废其他待用码，请查看设备列表核对。"
+                            return@LaunchedEffect
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -189,8 +295,8 @@ internal fun MacPairingDialog(
             }
         }
         if (issued.code != null) {
-            status = issued.copyForReadOnly()
-            hint = "配对码已过期，请重新生成。"
+            status = issued.expiredTicket()
+            hint = "配对码已过期、失效或已使用；请重新生成或查看设备列表核对。"
         }
     }
 
@@ -322,12 +428,22 @@ internal fun MacPairingDialog(
                             }, Modifier.fillMaxWidth(), enabled = !busy && selectedGrants.isNotEmpty()) {
                                 Text("重新生成配对码")
                             }
-                            Small("15 分钟内有效，仅可使用一次；新码会让旧待用码失效。", lines = 3)
+                            if (code != null && current.ticketId != null) {
+                                Small("15 分钟内有效，仅可使用一次；重新生成会原子替换当前待用码，不影响其他待用码。", lines = 3)
+                            } else if (code != null) {
+                                Small("15 分钟内有效，仅可使用一次；服务器未提供票据编号，重新生成不会自动作废旧待用码，请核对设备列表。", lines = 4)
+                            } else {
+                                Small("15 分钟内有效，仅可使用一次；当前待用码未在本机保存，新码不会作废已有待用码，请核对设备列表。", lines = 4)
+                            }
                         }
                         TextButton({ action = MacAction.STATUS }, enabled = !busy) { Text("刷新授权状态") }
                         if (pending) {
                             OutlinedButton({ action = MacAction.CANCEL }, Modifier.fillMaxWidth(), enabled = !busy) {
                                 Text("作废配对码")
+                            }
+                            if (current.ticketId == null) {
+                                Small("服务器或旧票据未提供票据编号，无法只作废当前码；不会默认作废其他待用码，请等待到期或更新服务端后重试。",
+                                    Copper, lines = 3)
                             }
                         }
                         if (current.revokedFor != null && current.revoked == true) {
@@ -345,14 +461,22 @@ internal fun MacPairingDialog(
     }
 }
 
-private fun MacStatus.copyForReadOnly() = MacStatus(
-    enabled = enabled,
-    expiresAt = 0,
-    devices = devices,
-    pending = 0,
-    legacy = legacy,
-    supported = supported,
-    unsupported = unsupported,
-    revoked = revoked,
-    revokedFor = revokedFor,
-)
+private fun MacStatus.expiredTicket(): MacStatus {
+    val removed = ticketId
+    val remaining = (pending - 1).coerceAtLeast(0)
+    return MacStatus(
+        enabled = devices.isNotEmpty() || legacy || remaining > 0,
+        expiresAt = 0,
+        code = null,
+        grants = emptySet(),
+        devices = devices,
+        pending = remaining,
+        legacy = legacy,
+        supported = supported,
+        unsupported = unsupported,
+        revoked = revoked,
+        revokedFor = revokedFor,
+        ticketId = null,
+        pendingIds = pendingIds?.let { if (removed != null) it - removed else it },
+    )
+}

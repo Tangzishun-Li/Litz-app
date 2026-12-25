@@ -52,9 +52,11 @@ fn defaults_off_and_account_switch_cannot_send() {
 fn new_selection_stays_empty_and_old_binding_is_display_only() {
     let mut page = SyncPage::default();
     assert!(page.server_grants.is_empty());
+    assert!(page.recovery_grants.is_empty());
     let mut store = Store::memory();
     page.progress(&mut store).unwrap();
     assert!(page.server_grants.is_empty());
+    assert!(page.recovery_grants.is_empty());
     let session = Session {
         root: "https://sync.example.invalid/litz-sync/v1/".into(),
         token: "A".repeat(43),
@@ -76,10 +78,121 @@ fn new_selection_stays_empty_and_old_binding_is_display_only() {
     reopened.load(&store).unwrap();
     assert!(reopened.session.as_ref().unwrap().grants.is_none());
     assert!(reopened.server_grants.is_empty());
+    assert!(reopened.recovery_grants.is_empty());
     // Clearing a draft never repopulates all nine kinds.
     reopened.server_grants.push("read".into());
     reopened.server_grants.clear();
     assert!(reopened.server_grants.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn member_recovery_selects_grants_separately_and_preserves_state_on_rejection() {
+    let server = Relay::start();
+    let http = wire::client().unwrap();
+    let secret = wire::new_secret().unwrap();
+    let all: Vec<String> = schema::KINDS
+        .iter()
+        .map(|&(kind, _, _)| kind.to_owned())
+        .collect();
+    let owner = wire::pair_scoped(
+        &http,
+        server.root.clone(),
+        server.first.clone(),
+        secret.clone(),
+        &all,
+    )
+    .await
+    .unwrap();
+    let remote = Remote::new(&http, &owner).unwrap();
+    let invite = remote
+        .invite_scoped(&vec!["read".to_owned()])
+        .await
+        .unwrap();
+    let feed_scope = "a".repeat(64);
+    let mut store = Store::memory();
+    store.put("feeds.sync.scope.v1", &feed_scope).unwrap();
+    store
+        .publish("music", &id(), Some(list("恢复前本机修改")))
+        .unwrap();
+    let mut page = SyncPage::default();
+    page.loaded = true;
+    page.session = Some(owner.clone());
+    page.settings = Settings {
+        running: true,
+        vault: owner.vault.clone(),
+        device: owner.device.clone(),
+        ..Default::default()
+    };
+    page.settings
+        .grants
+        .insert("read".into(), feed_scope.clone());
+    page.server_grants = vec!["star".into()];
+    page.code = invite.code.clone();
+    assert!(page.recovery_grants.is_empty());
+
+    page.start(
+        &mut store,
+        Command::PairScoped(
+            server.root.clone(),
+            invite.code.clone(),
+            secret.clone(),
+            page.recovery_grants.clone(),
+        ),
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(12);
+    let failure = loop {
+        match page.progress(&mut store) {
+            Ok(()) => {
+                assert!(
+                    Instant::now() < end,
+                    "empty recovery scope was not rejected"
+                );
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(failure, Fault::Access);
+    assert!(page.session.as_ref().unwrap().owner);
+    assert!(page.settings.running);
+    assert_eq!(
+        page.settings.grants.get("read").map(String::as_str),
+        Some(feed_scope.as_str())
+    );
+    assert_eq!(page.server_grants, vec!["star".to_string()]);
+    assert!(page.recovery_grants.is_empty());
+    assert_eq!(page.code, invite.code);
+    assert_eq!(store.pending().len(), 1);
+
+    page.recovery_grants = vec!["read".into()];
+    page.start(
+        &mut store,
+        Command::PairScoped(
+            server.root.clone(),
+            invite.code.clone(),
+            secret.clone(),
+            page.recovery_grants.clone(),
+        ),
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(12);
+    loop {
+        page.progress(&mut store).unwrap();
+        if page.job.is_none() && page.session.as_ref().is_some_and(|session| !session.owner) {
+            break;
+        }
+        assert!(Instant::now() < end, "member recovery timed out");
+        thread::sleep(Duration::from_millis(15));
+    }
+    let member = page.session.as_ref().unwrap();
+    assert!(!member.owner);
+    assert_eq!(member.grants, Some(vec!["read".into()]));
+    assert!(page.recovery_grants.is_empty());
+    assert!(page.server_grants.is_empty());
+    assert!(!page.settings.running && page.settings.grants.is_empty());
+    assert!(page.code.is_empty());
+    assert_eq!(store.pending().len(), 1);
 }
 
 #[test]

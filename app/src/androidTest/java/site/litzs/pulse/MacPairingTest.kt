@@ -32,9 +32,11 @@ class MacPairingTest {
         expiresAt: Long = 0,
         enabled: Boolean = devices.isNotEmpty() || pending > 0,
         legacy: Boolean = devices.any { it.getBoolean("legacy") },
+        pendingIds: List<String>? = null,
     ) = JSONObject().put("v", 2).put("enabled", enabled).put("expiresAt", expiresAt)
         .put("pending", pending).put("legacy", legacy).put("devices", JSONArray(devices))
         .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
+        .apply { if (pendingIds != null) put("pendingIds", strings(pendingIds)) }
 
     @Test fun unpairedPhoneStillShowsEntryButCannotIssueCodes() {
         val settings = SettingsState()
@@ -51,6 +53,7 @@ class MacPairingTest {
 
     @Test fun codeIsExplicitlyCopiedThenCancelledWithoutRevokingCurrentMac() {
         val actions = mutableListOf<String>()
+        val issuedId = "b".repeat(32)
         val endpoint = MacLink(edge) { body ->
             val obj = JSONObject(body)
             assertEquals(2, obj.getInt("v"))
@@ -62,10 +65,14 @@ class MacPairingTest {
                     val asked = (0 until obj.getJSONArray("grants").length())
                         .map { obj.getJSONArray("grants").getString(it) }
                     JSONObject().put("v", 2).put("code", code).put("expiresAt", expiry)
+                        .put("ticketId", issuedId)
                         .put("grants", strings(asked)).put("supported", strings(supported))
                         .put("unsupported", strings(listOf("nodes"))).toString()
                 }
-                "cancel" -> JSONObject().put("v", 2).put("cancelled", true).toString()
+                "cancel" -> {
+                    assertEquals(issuedId, obj.getString("ticketId"))
+                    JSONObject().put("v", 2).put("cancelled", 1).toString()
+                }
                 "revoke" -> JSONObject().put("v", 2)
                     .put("device", obj.getString("device")).put("revoked", true).toString()
                 else -> error("unexpected action $name")
@@ -218,5 +225,230 @@ class MacPairingTest {
         assertTrue(asked.contains("netease"))
         assertTrue(asked.contains("usage"))
         assertTrue(asked.contains("unread"))
+    }
+
+    @Test fun ticketStatusAndIssueRequireStrictIdsIntegersAndBounds() = runBlocking {
+        val ids = (0 until 32).map { "%032x".format(it + 1) }
+        val pending = statusJson(pending = 49).put("pendingIds", strings(ids))
+        val parsed = MacLink(edge) { pending.toString() }.request(MacAction.STATUS)
+        assertEquals(49, parsed.pending)
+        assertEquals(ids.toSet(), parsed.pendingIds)
+        assertNull(MacLink(edge) { statusJson(pending = 1).toString() }
+            .request(MacAction.STATUS).pendingIds)
+        for (bad in listOf(
+            statusJson(pending = 50),
+            statusJson(pending = -1),
+            statusJson(pending = 1).put("pending", 1.5),
+            statusJson(pending = 1).put("pending", true),
+            statusJson(pending = 1).put("expiresAt", 1.5),
+            statusJson(pending = 1).put("pendingIds", "not-an-array"),
+            statusJson(pending = 2, pendingIds = listOf("a".repeat(31))),
+            statusJson(pending = 2, pendingIds = listOf("A".repeat(32))),
+            statusJson(pending = 2, pendingIds = listOf("a".repeat(32), "a".repeat(32))),
+            statusJson(pending = 1, pendingIds = listOf("a".repeat(32), "b".repeat(32))),
+            statusJson(pending = 33, pendingIds = ids + "f".repeat(32)),
+        )) {
+            assertTrue("bad status must fail: $bad",
+                runCatching { MacLink(edge) { bad.toString() }.request(MacAction.STATUS) }.isFailure)
+        }
+
+        fun issueReply(ticket: Any?, include: Boolean = true): JSONObject =
+            JSONObject().put("v", 2).put("code", code).put("expiresAt", expiry)
+                .put("grants", strings(listOf("monitor")))
+                .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
+                .apply { if (include) put("ticketId", ticket) }
+        val ticket = "a".repeat(32)
+        val issued = MacLink(edge) { issueReply(ticket).toString() }
+            .request(MacAction.ISSUE, setOf(MacGrant.MONITOR))
+        assertEquals(ticket, issued.ticketId)
+        assertNull(MacLink(edge) { issueReply(null, include = false).toString() }
+            .request(MacAction.ISSUE, setOf(MacGrant.MONITOR)).ticketId)
+        for (bad in listOf(
+            "a".repeat(31), "A".repeat(32), "a".repeat(33), "a".repeat(64),
+            code, 123,
+        )) {
+            assertTrue("bad issue ticketId must fail: $bad",
+                runCatching {
+                    MacLink(edge) { issueReply(bad).toString() }
+                        .request(MacAction.ISSUE, setOf(MacGrant.MONITOR))
+                }.isFailure)
+        }
+
+        val bodies = mutableListOf<JSONObject>()
+        val link = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            bodies += body
+            when (body.getString("action")) {
+                "issue" -> issueReply(ticket).toString()
+                "cancel" -> JSONObject().put("v", 2).put("cancelled", 1).toString()
+                else -> error("unexpected ${body.getString("action")}")
+            }
+        }
+        link.request(MacAction.ISSUE, setOf(MacGrant.MONITOR))
+        link.request(MacAction.ISSUE, setOf(MacGrant.MONITOR), replaceId = ticket)
+        val targeted = link.request(MacAction.CANCEL, ticketId = ticket)
+        val legacy = link.request(MacAction.CANCEL)
+        assertEquals(1, targeted.cancelled ?: -1)
+        assertEquals(1, legacy.cancelled ?: -1)
+        assertFalse(bodies[0].has("replaceId"))
+        assertEquals(ticket, bodies[1].getString("replaceId"))
+        assertEquals(ticket, bodies[2].getString("ticketId"))
+        assertFalse(bodies[3].has("ticketId"))
+        assertTrue(runCatching { link.request(MacAction.ISSUE, replaceId = "short") }.isFailure)
+        assertTrue(runCatching { link.request(MacAction.CANCEL, ticketId = "A".repeat(32)) }.isFailure)
+        assertTrue(runCatching { link.request(MacAction.STATUS, ticketId = ticket) }.isFailure)
+
+        for (bad in listOf<Any>(
+            true, false, 1.5, -1, 49, "1", JSONObject.NULL,
+        )) {
+            assertTrue("non-real or out-of-range cancel must fail: $bad",
+                runCatching {
+                    MacLink(edge) {
+                        JSONObject().put("v", 2).put("cancelled", bad).toString()
+                    }.request(MacAction.CANCEL)
+                }.isFailure)
+        }
+        assertEquals(0, MacLink(edge) {
+            JSONObject().put("v", 2).put("cancelled", 0).toString()
+        }.request(MacAction.CANCEL).cancelled ?: -1)
+        assertEquals(48, MacLink(edge) {
+            JSONObject().put("v", 2).put("cancelled", 48).toString()
+        }.request(MacAction.CANCEL).cancelled ?: -1)
+
+        val newTicket = "b".repeat(32)
+        val otherTicket = "c".repeat(32)
+        val active = MacStatus(true, expiry, code = code, ticketId = ticket)
+        assertEquals(MacTicketOutcome.PENDING, macTicketOutcome(
+            active, MacStatus(true, expiry, pending = 1, pendingIds = setOf(ticket)),
+        ))
+        assertEquals(MacTicketOutcome.GONE, macTicketOutcome(
+            active, MacStatus(true, expiry, pending = 1, pendingIds = setOf(otherTicket)),
+        ))
+        assertEquals(MacTicketOutcome.UNKNOWN, macTicketOutcome(
+            active, MacStatus(false, expiry, pending = 1),
+        ))
+        val legacyTicket = MacStatus(false, expiry, code = code)
+        assertEquals(MacTicketOutcome.PENDING, macTicketOutcome(
+            legacyTicket, MacStatus(true, expiry, pending = 1),
+        ))
+        assertEquals(MacTicketOutcome.UNKNOWN, macTicketOutcome(
+            legacyTicket, MacStatus(true, expiry, pending = 2),
+        ))
+        assertEquals(MacTicketOutcome.GONE, macTicketOutcome(
+            legacyTicket, MacStatus(false, 0, pending = 0),
+        ))
+        assertEquals(MacTicketOutcome.PENDING, macTicketOutcome(
+            MacStatus(false, expiry, code = code, ticketId = ticket),
+            MacStatus(true, expiry, pending = 2,
+                pendingIds = setOf(ticket, otherTicket)),
+        ))
+        assertNull(MacStatus(false, 0).ticketId)
+        assertNotEquals(newTicket, otherTicket)
+    }
+
+    @Test fun reissueReplacesCurrentTicketAndCancelTargetsOnlyIt() {
+        val first = "a".repeat(32)
+        val second = "b".repeat(32)
+        val other = "c".repeat(32)
+        val secondCode = "QRSTABCDEFGHIJKLMNOP"
+        val bodies = mutableListOf<JSONObject>()
+        val endpoint = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            bodies += body
+            when (body.getString("action")) {
+                "status" -> statusJson(pending = 2, enabled = true, pendingIds = listOf(other)).toString()
+                "issue" -> {
+                    val replacing = body.has("replaceId")
+                    val asked = (0 until body.getJSONArray("grants").length())
+                        .map { body.getJSONArray("grants").getString(it) }
+                    JSONObject().put("v", 2)
+                        .put("code", if (replacing) secondCode else code)
+                        .put("ticketId", if (replacing) second else first)
+                        .put("expiresAt", expiry).put("grants", strings(asked))
+                        .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
+                        .toString()
+                }
+                "cancel" -> {
+                    assertEquals(second, body.getString("ticketId"))
+                    JSONObject().put("v", 2).put("cancelled", 1).toString()
+                }
+                else -> error("unexpected action")
+            }
+        }
+        ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, {}) } }
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            val shown = ui.onAllNodesWithText("QRST ABCD EFGH IJKL MNOP").fetchSemanticsNodes()
+            shown.isNotEmpty() && ui.onAllNodesWithText("已原子替换当前待用配对码",
+                substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("作废配对码").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            val codeGone = ui.onAllNodesWithText("QRST ABCD EFGH IJKL MNOP")
+                .fetchSemanticsNodes().isEmpty()
+            codeGone && ui.onAllNodesWithText("已作废当前配对码（仅此码）",
+                substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        val issues = bodies.filter { it.getString("action") == "issue" }
+        assertEquals(2, issues.size)
+        assertFalse(issues[0].has("replaceId"))
+        assertEquals(first, issues[1].getString("replaceId"))
+        val cancel = bodies.single { it.getString("action") == "cancel" }
+        assertEquals(second, cancel.getString("ticketId"))
+        assertTrue(bodies.none { it.optString("ticketId") == other })
+    }
+
+    @Test fun oldServerMultiPendingCodeRefusesBlanketCancel() {
+        checkLegacyCancelGuard(2)
+    }
+
+    @Test fun oldServerSingleCodeCannotCancelOtherPhonesLaterInvites() {
+        checkLegacyCancelGuard(0)
+    }
+
+    private fun checkLegacyCancelGuard(previous: Int) {
+        val issueLabel = if (previous == 0) "生成配对码" else "重新生成配对码"
+        val actions = mutableListOf<String>()
+        val endpoint = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            val action = body.getString("action")
+            actions += action
+            when (action) {
+                "status" -> statusJson(pending = previous, expiresAt = if (previous == 0) 0L else expiry).toString()
+                "issue" -> {
+                    val asked = (0 until body.getJSONArray("grants").length())
+                        .map { body.getJSONArray("grants").getString(it) }
+                    JSONObject().put("v", 2).put("code", code).put("expiresAt", expiry)
+                        .put("grants", strings(asked)).put("supported", strings(supported))
+                        .put("unsupported", strings(listOf("nodes"))).toString()
+                }
+                "cancel" -> error("must not cancel untracked other tickets")
+                else -> error("unexpected action")
+            }
+        }
+        ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, {}) } }
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText(issueLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText(issueLabel).performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("作废配对码").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("无法只作废当前配对码", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(listOf("status", "issue"), actions)
+        ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertExists()
     }
 }

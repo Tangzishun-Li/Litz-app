@@ -176,6 +176,7 @@ pub struct SyncPage {
     staged: Grants,
     active: Grants,
     server_grants: Vec<String>,
+    recovery_grants: Vec<String>,
     initial_input: String,
     root: String,
     code: String,
@@ -319,6 +320,7 @@ impl SyncPage {
                 self.staged.clear();
                 // Selection drafts never carry over into a new account.
                 self.server_grants.clear();
+                self.recovery_grants.clear();
                 self.session = Some(s);
                 self.save(store)?;
                 self.initial_input.zeroize();
@@ -646,11 +648,7 @@ impl SyncPage {
         }
         Ok(())
     }
-    fn server_scope(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            "新邀请/新配对设备允许的同步类别（不预选；请显式勾选；旧绑定仅显示，保留九类兼容）",
-        );
-        let grants = &mut self.server_grants;
+    fn scope_choices(ui: &mut egui::Ui, grants: &mut Vec<String>) {
         ui.horizontal_wrapped(|ui| {
             for (kind, _, label) in schema::KINDS {
                 let mut checked = grants.iter().any(|g| g.as_str() == kind);
@@ -664,8 +662,21 @@ impl SyncPage {
                 }
             }
         });
+    }
+    fn server_scope(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            "新邀请/新配对设备允许的同步类别（不预选；请显式勾选；旧绑定仅显示，保留九类兼容）",
+        );
+        Self::scope_choices(ui, &mut self.server_grants);
         if self.server_grants.is_empty() {
             ui.weak("未选择任何类别：新设备不会获得同步读写权限。");
+        }
+    }
+    fn recovery_scope(&mut self, ui: &mut egui::Ui) {
+        ui.label("恢复后允许的同步类别（独立显式选择，不预选；不会自动全选）");
+        Self::scope_choices(ui, &mut self.recovery_grants);
+        if self.recovery_grants.is_empty() {
+            ui.weak("未选择任何类别：恢复配对不会默认全选；非空邀请或要求权限的服务端会拒绝，请按原邀请核对。");
         }
     }
     fn pair_form(&mut self, ui: &mut egui::Ui, store: &mut Store) -> Result<()> {
@@ -940,13 +951,12 @@ impl SyncPage {
             ui.collapsing("服务恢复后重新配对",|ui|->Result<()>{
                 ui.label("只用于原服务恢复或原授权失效。保留本机数据与原密钥，重新核对版本。成功后请重新选择同步范围。");
                 private_edit(ui,egui::TextEdit::singleline(&mut self.code).char_limit(64).password(true).hint_text("R- 恢复码或 M- 新邀请"));
+                self.recovery_scope(ui);
                 let valid=wire::valid_code(self.code.trim()) && !self.code.trim().starts_with("O-");
                 if ui.add_enabled(valid,egui::Button::new("使用原密钥重新配对")).clicked(){
-                    self.settings.running=false;
-                    self.save(store)?;
                     self.start(store,Command::PairScoped(
                         s.root.clone(),self.code.trim().into(),s.secret.clone(),
-                        self.server_grants.clone()))?;
+                        self.recovery_grants.clone()))?;
                 }
                 Ok(())
             }).body_returned.transpose()?;

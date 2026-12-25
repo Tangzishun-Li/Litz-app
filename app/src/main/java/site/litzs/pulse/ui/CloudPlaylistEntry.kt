@@ -361,9 +361,10 @@ private fun ColumnScope.CloudSongs(
         scope.launch {
             try {
                 ListeningLibrary.like(c, song, !liked)
-                note = if (liked) "已从本机收藏中移除" else "已加入本机收藏，网易云歌单保持不变"
+                note = if (liked) "已从本机收藏中移除（本机写入；开启收藏同步后匹配项可跨设备；网易云红心只读且不变）"
+                else "已加入本机收藏（本机写入；开启收藏同步后匹配项可跨设备；网易云歌单只读且保持不变）"
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { note = "未能更新本机收藏（仅本机），再次点按红心重试；网易云红心不受影响" }
+            catch (_: Exception) { note = "未能更新本机收藏（本机写入未完成），再次点按红心重试；开启收藏同步后匹配项可跨设备；网易云红心只读且不受影响" }
             finally { savingLike = false }
         }
     }
@@ -427,7 +428,7 @@ private fun ColumnScope.CloudSongs(
         }
         if (note.isNotEmpty()) Small(note, Tide)
         Small(
-            "写入位置：网易云红心在网易云账号中只读，取消请在网易云操作；本机收藏只写本机曲库，离线可保存，失败可再次点按红心重试。取消只影响所选来源。",
+            "写入位置：网易云红心在网易云账号中只读，取消请在网易云操作；本机收藏本机写入本机曲库（离线可保存，失败可再次点按红心重试）；开启收藏同步后匹配项可跨设备；取消只影响所选来源。",
             Quiet, lines = 3,
         )
         if (card.count > 0 && card.count != total && !loading) {

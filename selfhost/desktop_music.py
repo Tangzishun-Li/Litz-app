@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import threading
 
@@ -51,13 +52,40 @@ def allow(root, library):
                 os.replace(temp, root / GRANT)
             finally:
                 temp.unlink(missing_ok=True)
-        desktop_grants.enable_netease_locked(root)
+        desktop_grants.enable_netease_locked(root, scope)
 
 
 def disable(root):
     with desktop._file(root, "desktop.lock", lock=True):
         (root / GRANT).unlink(missing_ok=True)
         desktop_grants.disable_netease_locked(root)
+
+
+def sync_scope(root, owner):
+    """Keep the desktop grant store aligned with the current NetEase binding."""
+
+    try:
+        with owner.connect() as conn:
+            rows = dict(conn.execute(
+                "SELECT k, value FROM options WHERE k IN "
+                "('netease_changing','netease_bound','netease_scope')"))
+    except (OSError, ValueError, sqlite3.Error):
+        return
+    if not any(key in rows for key in
+               ("netease_changing", "netease_bound", "netease_scope")):
+        return
+    try:
+        if "netease_changing" in rows:
+            desktop_grants.invalidate_netease_generation(root, "")
+        elif (rows.get("netease_bound") == "1"
+              and re.fullmatch("[0-9a-f]{32}", rows.get("netease_scope") or "")):
+            desktop_grants.sync_netease_scope(root, rows["netease_scope"])
+        else:
+            # Missing legacy generation or unbound account: old v2 netease
+            # grants/pending tickets cannot survive into another account.
+            desktop_grants.invalidate_netease_generation(root, "")
+    except (OSError, ValueError):
+        pass
 
 
 def _check(root, auth, scope):
@@ -74,11 +102,9 @@ def _allowed(root, auth, scope, principal):
     if principal.legacy:
         _check(root, auth, scope)
         return principal
-    current = desktop_grants.authenticate(root, auth)
-    check(current is not None, 401)
-    check(current.device == principal.device
-          and desktop_grants.netease_enabled(root)
-          and current.allows("netease"), 403)
+    status, current = desktop_grants.reauthorize_netease(
+        root, auth, scope, principal.device)
+    check(status == 200, status)
     return current
 
 

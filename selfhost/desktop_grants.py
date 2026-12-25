@@ -123,13 +123,17 @@ def _read_state(root):
         raise ValueError("state") from None
     if (not isinstance(state, dict)
             or not {"v", "devices", "pending"} <= set(state)
-            or not set(state) <= {"v", "devices", "pending", "netease"}
+            or not set(state) <= {"v", "devices", "pending", "netease", "neteaseScope"}
             or type(state["v"]) is not int or state["v"] != 1
             or not isinstance(state["devices"], dict) or not isinstance(state["pending"], dict)
             or len(state["devices"]) > MAX_DEVICES
             or len(state["pending"]) > LEGACY_PENDING_LIMIT):
         raise ValueError("state")
     if "netease" in state and type(state["netease"]) is not bool:
+        raise ValueError("state")
+    if ("neteaseScope" in state
+            and (not isinstance(state["neteaseScope"], str)
+                 or not re.fullmatch(r"(?:[a-f0-9]{32})?", state["neteaseScope"]))):
         raise ValueError("state")
     state["netease"] = state.get("netease", True)
     # Older v2 stores had no admin kill-switch field; absence means enabled.
@@ -140,13 +144,23 @@ def _read_state(root):
             raise ValueError("device")
         if tuple(_grant_list(row["grants"])) != tuple(row["grants"]):
             raise ValueError("grants")
+    ticket_ids = set()
     for digest, row in state["pending"].items():
         if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
-                or not isinstance(row, dict) or set(row) != {"grants", "expires"}
+                or not isinstance(row, dict)
+                or not {"grants", "expires"} <= set(row)
+                or not set(row) <= {"grants", "expires", "ticketId"}
                 or type(row["expires"]) is not int or not 0 < row["expires"] <= 253402300799):
             raise ValueError("pending")
         if tuple(_grant_list(row["grants"])) != tuple(row["grants"]):
             raise ValueError("grants")
+        if "ticketId" in row:
+            ticket = row["ticketId"]
+            if not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{32}", ticket):
+                raise ValueError("ticket")
+            if ticket in ticket_ids:
+                raise ValueError("ticket")
+            ticket_ids.add(ticket)
     return state
 
 
@@ -222,6 +236,46 @@ def _prune(state, now):
     return bool(expired)
 
 
+def _shrink_netease(state):
+    """Remove only netease grants/pending; keep every other capability."""
+
+    changed = False
+    for row in state["devices"].values():
+        if "netease" in row["grants"]:
+            row["grants"] = [grant for grant in row["grants"] if grant != "netease"]
+            changed = True
+    kept = {}
+    for digest, row in state["pending"].items():
+        if "netease" in row["grants"]:
+            changed = True
+        else:
+            kept[digest] = row
+    if len(kept) != len(state["pending"]):
+        state["pending"] = kept
+    return changed
+
+
+def _validate_scope(scope):
+    if not isinstance(scope, str) or not re.fullmatch(r"(?:[a-f0-9]{32})?", scope):
+        raise ValueError("scope")
+    return scope
+
+
+def _new_ticket_id(state):
+    used = {row.get("ticketId") for row in state["pending"].values() if "ticketId" in row}
+    while True:
+        ticket = secrets.token_hex(16)
+        if ticket not in used:
+            return ticket
+
+
+def _pending_by_ticket(state, ticket):
+    for digest, row in state["pending"].items():
+        if row.get("ticketId") == ticket:
+            return digest, row
+    return None, None
+
+
 def _issue_code():
     while True:
         code = secrets.token_bytes(12)
@@ -248,8 +302,24 @@ def handle_link(root, raw):
             "cancel": {"v", "action"},
             "revoke": {"v", "action", "device"},
         }[action]
-        if set(body) != allowed:
+        if action == "issue":
+            if not allowed <= set(body) or not set(body) <= allowed | {"replaceId"}:
+                raise InvalidGrant("invalid_fields")
+        elif action == "cancel":
+            if not allowed <= set(body) or not set(body) <= allowed | {"ticketId"}:
+                raise InvalidGrant("invalid_fields")
+        elif set(body) != allowed:
             raise InvalidGrant("invalid_fields")
+        replace_id = None
+        cancel_ticket = None
+        if action == "issue" and "replaceId" in body:
+            replace_id = body["replaceId"]
+            if not isinstance(replace_id, str) or not re.fullmatch("[0-9a-f]{32}", replace_id):
+                raise InvalidGrant("invalid_fields")
+        if action == "cancel" and "ticketId" in body:
+            cancel_ticket = body["ticketId"]
+            if not isinstance(cancel_ticket, str) or not re.fullmatch("[0-9a-f]{32}", cancel_ticket):
+                raise InvalidGrant("invalid_fields")
         now = int(time.time())
         with _locked(root):
             state = _read_state(root)
@@ -266,6 +336,9 @@ def handle_link(root, raw):
                     "enabled": bool(devices or state["pending"] or active_legacy),
                     "expiresAt": min((row["expires"] for row in state["pending"].values()), default=0),
                     "pending": len(state["pending"]) + int(pending_legacy and not active_legacy),
+                    "pendingIds": sorted(
+                        row["ticketId"] for row in state["pending"].values()
+                        if "ticketId" in row),
                     "legacy": active_legacy,
                     "devices": devices,
                     "supported": list(SUPPORTED),
@@ -278,26 +351,45 @@ def handle_link(root, raw):
                 grants = _grant_list(body.get("grants"))
                 if "netease" in grants and not state.get("netease", True):
                     return 403, _error("netease_disabled")
-                if len(state["pending"]) >= MAX_PENDING:
+                replace_key = None
+                if replace_id is not None:
+                    replace_key, _ = _pending_by_ticket(state, replace_id)
+                    if replace_key is None:
+                        return 409, _error("not_found")
+                elif len(state["pending"]) >= MAX_PENDING:
                     raise InvalidGrant("capacity")
                 code = _issue_code()
                 digest = _digest(code)
                 while digest in state["pending"]:
                     code = _issue_code()
                     digest = _digest(code)
+                ticket_id = _new_ticket_id(state)
+                if replace_key is not None:
+                    del state["pending"][replace_key]
                 until = now + 900
-                state["pending"][digest] = {"grants": list(grants), "expires": until}
+                state["pending"][digest] = {
+                    "grants": list(grants), "expires": until, "ticketId": ticket_id}
                 _write_state(root, state)
                 return 200, {
                     "v": 2, "code": code, "expiresAt": until,
-                    "grants": list(grants), "supported": list(SUPPORTED),
+                    "ticketId": ticket_id, "grants": list(grants),
+                    "supported": list(SUPPORTED),
                     "unsupported": list(UNSUPPORTED),
                 }
             if action == "cancel":
-                count = len(state["pending"])
-                state["pending"].clear()
-                _write_state(root, state)
-                return 200, {"v": 2, "cancelled": count}
+                if cancel_ticket is None:
+                    count = len(state["pending"])
+                    state["pending"].clear()
+                    _write_state(root, state)
+                    return 200, {"v": 2, "cancelled": count}
+                key, _ = _pending_by_ticket(state, cancel_ticket)
+                if key is not None:
+                    del state["pending"][key]
+                    _write_state(root, state)
+                    return 200, {"v": 2, "cancelled": 1}
+                if dirty:
+                    _write_state(root, state)
+                return 200, {"v": 2, "cancelled": 0}
             device = body.get("device")
             if not isinstance(device, str) or not (
                     device == "legacy" or re.fullmatch("[0-9a-f]{16}", device)):
@@ -392,6 +484,77 @@ def netease_enabled(root):
         return False
 
 
+def sync_netease_scope(root, scope):
+    """Adopt the current gateway NetEase generation; unknown grants shrink."""
+
+    if not isinstance(scope, str) or not re.fullmatch("[0-9a-f]{32}", scope):
+        raise ValueError("scope")
+    with _locked(root):
+        state = _read_state(root)
+        stored = state.get("neteaseScope")
+        if stored == scope:
+            return False
+        _shrink_netease(state)
+        state["neteaseScope"] = scope
+        _write_state(root, state)
+        return True
+
+
+def invalidate_netease_generation(root, scope):
+    """Binding changed/unbound/missing: shrink netease, keep other grants."""
+
+    _validate_scope(scope)
+    root = Path(root)
+    if not (root / FILE).is_file():
+        return False
+    with _locked(root):
+        state = _read_state(root)
+        changed = _shrink_netease(state)
+        if state.get("neteaseScope") != scope:
+            state["neteaseScope"] = scope
+            changed = True
+        if changed:
+            _write_state(root, state)
+        return changed
+
+
+def reauthorize_netease(root, auth, scope, device):
+    """Atomically reconcile binding generation and re-check a v2 grant."""
+
+    if (not isinstance(auth, str)
+            or not re.fullmatch("Bearer [A-Za-z0-9_-]{43}", auth)):
+        return 401, None
+    digest = _digest(auth[7:])
+    try:
+        if not isinstance(scope, str) or not re.fullmatch("[0-9a-f]{32}", scope):
+            return 403, None
+        with _locked(root):
+            state = _read_state(root)
+            current = None
+            for device_id, row in state["devices"].items():
+                if hmac.compare_digest(row["token"], digest):
+                    current = (device_id, row)
+                    break
+            if current is None:
+                return 401, None
+            stored = state.get("neteaseScope")
+            # A direct first read after upgrade can precede any link/status
+            # request. A missing generation cannot prove who granted access.
+            if stored != scope:
+                _shrink_netease(state)
+                state["neteaseScope"] = scope
+                _write_state(root, state)
+                return 403, None
+            device_id, row = current
+            if (device_id != device or not state.get("netease", True)
+                    or "netease" not in row["grants"]):
+                return 403, None
+            return 200, Principal(
+                device=device_id, grants=tuple(row["grants"]), legacy=False)
+    except (OSError, ValueError):
+        return 401, None
+
+
 def disable_netease_locked(root):
     """Admin kill-switch; caller holds the desktop lock.
 
@@ -402,21 +565,29 @@ def disable_netease_locked(root):
 
     state = _read_state(root)
     state["netease"] = False
-    for row in state["devices"].values():
-        row["grants"] = [g for g in row["grants"] if g != "netease"]
-    state["pending"] = {
-        digest: row for digest, row in state["pending"].items()
-        if "netease" not in row["grants"]
-    }
+    _shrink_netease(state)
     _write_state(root, state)
 
 
-def enable_netease_locked(root):
+def enable_netease_locked(root, scope=None):
     """Admin re-enable for legacy/new grants; never revives stripped devices."""
 
     state = _read_state(root)
+    changed = False
+    if scope is not None:
+        if not isinstance(scope, str) or not re.fullmatch("[0-9a-f]{32}", scope):
+            raise ValueError("scope")
+        stored = state.get("neteaseScope")
+        if stored is None or stored != scope:
+            # Old/unknown or previous-generation netease grants must be
+            # explicitly re-issued, never silently attached to a new account.
+            _shrink_netease(state)
+            state["neteaseScope"] = scope
+            changed = True
     if not state.get("netease", True):
         state["netease"] = True
+        changed = True
+    if changed:
         _write_state(root, state)
 
 
