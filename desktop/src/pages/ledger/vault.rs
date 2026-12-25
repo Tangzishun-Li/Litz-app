@@ -104,7 +104,13 @@ struct Borrowed<'a> {
 pub fn load_library(store: &Store) -> Result<(LocalBook, Library)> {
     let count = size(store)?;
     if count == 0 {
-        return Ok((LocalBook { id: "local-v1".into(), ..Default::default() }, Library::default()));
+        return Ok((
+            LocalBook {
+                id: "local-v1".into(),
+                ..Default::default()
+            },
+            Library::default(),
+        ));
     }
     let mut data = String::new();
     for i in 0..count {
@@ -119,11 +125,16 @@ pub fn load_library(store: &Store) -> Result<(LocalBook, Library)> {
         Err(_) => {
             let original: Original = serde_json::from_str(&data).map_err(|_| STORAGE)?;
             let v1 = LocalBook {
-                rows: original.rows, first: original.first, budget: original.budget,
-                id: "local-v1".into(), ..Default::default()
+                rows: original.rows,
+                first: original.first,
+                budget: original.budget,
+                id: "local-v1".into(),
+                ..Default::default()
             };
             require(
-                v1.rows.iter().all(|r| r.currency == "CNY" && r.kind != Kind::Transfer),
+                v1.rows
+                    .iter()
+                    .all(|r| r.currency == "CNY" && r.kind != Kind::Transfer),
                 STORAGE,
             )?;
             (v1, Library::default())
@@ -152,8 +163,12 @@ pub fn save(store: &mut Store, book: &LocalBook) -> Result<()> {
 pub fn save_library(store: &mut Store, book: &LocalBook, library: &Library) -> Result<()> {
     library.validate(book)?;
     let previous = size(store)?;
-    let data = serde_json::to_string(&Borrowed { schema: 2, active: book, library })
-        .map_err(|_| STORAGE)?;
+    let data = serde_json::to_string(&Borrowed {
+        schema: 2,
+        active: book,
+        library,
+    })
+    .map_err(|_| STORAGE)?;
     let mut values = vec![];
     let mut rest = data.as_str();
     while !rest.is_empty() {

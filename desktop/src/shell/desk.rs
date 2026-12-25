@@ -368,9 +368,16 @@ impl Shell {
             ui.spacing_mut().item_spacing = vec2(14., 14.);
             for row in items.chunks(columns) {
                 ui.columns(columns, |cells| {
-                    let cards: Vec<_> = row.iter().map(|p| if *p == Ledger {
-                        self.ledger_preview.clone()
-                    } else { p.card_summary(&self.store) }).collect();
+                    let cards: Vec<_> = row
+                        .iter()
+                        .map(|p| {
+                            if *p == Ledger {
+                                self.ledger_preview.clone()
+                            } else {
+                                p.card_summary(&self.store)
+                            }
+                        })
+                        .collect();
                     let height = if cards.iter().flatten().any(|(_, detail)| !detail.is_empty()) {
                         128.
                     } else {
@@ -405,7 +412,11 @@ impl Shell {
             if !live(&self.store, p) {
                 continue;
             }
-            let summary = if p == Ledger { self.ledger_preview.clone() } else { p.card_summary(&self.store) };
+            let summary = if p == Ledger {
+                self.ledger_preview.clone()
+            } else {
+                p.card_summary(&self.store)
+            };
             let mut create = false;
             let id = egui::ViewportId::from_hash_of(("litz-card", p.id()));
             let mut close = false;

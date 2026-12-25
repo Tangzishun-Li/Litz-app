@@ -58,6 +58,7 @@ internal fun PreviewDesk(
                 PreviewChannel.READER -> Triple(Mark.READ, Tide, SoftSea)
                 PreviewChannel.INTERESTS -> Triple(Mark.BOOKMARK, Plum, SoftPlum)
                 PreviewChannel.RSS -> Triple(Mark.RSS, Lime, SoftBlue)
+                PreviewChannel.INTEGRATED -> Triple(Mark.SERVER, Tide, SoftSea)
             }
             Spacer(Modifier.height(8.dp))
             Row(

@@ -295,7 +295,10 @@ impl Shell {
         self.sidebar(ctx);
         self.top(ctx);
         self.messages(ctx);
-        if self.current != Page::Ledger && live(&self.store, Page::Ledger) && !self.store.is_preview() {
+        if self.current != Page::Ledger
+            && live(&self.store, Page::Ledger)
+            && !self.store.is_preview()
+        {
             if self.next_ledger <= Instant::now() {
                 self.next_ledger = Instant::now() + Duration::from_secs(300);
                 match crate::pages::ledger::background(&mut self.store) {
@@ -303,7 +306,8 @@ impl Shell {
                     Ok(None) => (),
                     Err(_) => self.notify("本机账本未能更新，请打开蜜蜂记账核对。"),
                 }
-                self.ledger_preview = crate::pages::ledger::Ledger::widget(&self.store, self.prefs.ledger_card);
+                self.ledger_preview =
+                    crate::pages::ledger::Ledger::widget(&self.store, self.prefs.ledger_card);
             }
             ctx.request_repaint_after(self.next_ledger.saturating_duration_since(Instant::now()));
         }
@@ -320,9 +324,26 @@ impl Shell {
                 ledger.quick_entry(ctx, cx.store);
             }
             if ledger.needs_renewals() {
-                let sources = self.sessions.devices.as_deref().into_iter().flat_map(|x| x.renewals())
-                    .chain(self.sessions.ai.as_deref().into_iter().flat_map(|x| x.renewals()))
-                    .chain(self.sessions.nodes.as_deref().into_iter().flat_map(|x| x.renewals()));
+                let sources = self
+                    .sessions
+                    .devices
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(|x| x.renewals())
+                    .chain(
+                        self.sessions
+                            .ai
+                            .as_deref()
+                            .into_iter()
+                            .flat_map(|x| x.renewals()),
+                    )
+                    .chain(
+                        self.sessions
+                            .nodes
+                            .as_deref()
+                            .into_iter()
+                            .flat_map(|x| x.renewals()),
+                    );
                 ledger.renewals(sources.collect());
             }
             // Hide previously rendered totals while changing the book or its privacy settings.

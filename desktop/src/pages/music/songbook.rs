@@ -8,8 +8,8 @@ use super::{
     *,
 };
 use egui::{
-    pos2, vec2, Align2, Button, Color32, FontId, Painter, Pos2, Rect, RichText, Sense,
-    Shape, Stroke, Ui, Vec2,
+    pos2, vec2, Align2, Button, Color32, FontId, Painter, Pos2, Rect, RichText, Sense, Shape,
+    Stroke, Ui, Vec2,
 };
 
 #[derive(Default, PartialEq, Eq, Hash, Clone, Copy)]

@@ -33,8 +33,14 @@ PREVIEWS = {f"5.2.4-{module}": (38, *STABLE["5.3.0"][1:])
             for module in ("music", "reader", "interests", "rss")}
 
 
+# Integrated previews install over the last stable APK and do not advance Latest.
+INTEGRATED = {
+    "5.3.14-preview.1": (53, "5.3.13", "61a83cc85f1dc3d878b8f8568bb31fa82e08c8c4918c10e43f99db3b1bbccf04"),
+}
+
+
 def version_row(version, code):
-    row = STABLE.get(version) or PREVIEWS.get(version) or TRIALS.get(version)
+    row = STABLE.get(version) or PREVIEWS.get(version) or INTEGRATED.get(version) or TRIALS.get(version)
     if not row or str(row[0]) != str(code):
         raise ValueError("Unexpected release name or versionCode. Check release_history.py")
     return row
@@ -72,6 +78,13 @@ def check_history():
     if set(STABLE) & set(PREVIEWS) or {r[0] for r in STABLE.values()} & {r[0] for r in PREVIEWS.values()}:
         raise ValueError("Preview conflicts with stable channel")
     public = {**STABLE, **PREVIEWS}
+    for version, (code, predecessor, digest) in INTEGRATED.items():
+        if (not re.fullmatch(r"5[.]3[.][0-9]+-preview[.][1-9][0-9]*", version)
+                or predecessor not in STABLE or STABLE[predecessor][0] >= code
+                or not re.fullmatch("[0-9a-f]{64}", digest)
+                or code in {row[0] for row in public.values()}):
+            raise ValueError("Invalid integrated preview or public predecessor")
+        public[version] = (code, predecessor, digest)
     for version, (code, predecessor, digest) in TRIALS.items():
         if (version in public or code in {r[0] for r in public.values()} or
                 predecessor not in STABLE or not any(

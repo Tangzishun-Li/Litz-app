@@ -5,14 +5,15 @@ internal enum class PreviewChannel(val suffix: String, val title: String, val su
     MUSIC("music", "音乐", "收藏集、播放队列和歌词"),
     READER("reader", "阅读", "书架、订阅搜书和换源"),
     INTERESTS("interests", "兴趣馆", "跨平台收藏和兴趣回顾"),
-    RSS("rss", "RSS", "来源维护、健康与文章预览")
+    RSS("rss", "RSS", "来源维护、健康与文章预览"),
+    INTEGRATED("preview.1", "整合预览", "音乐、设备、飞牛网关与蜜蜂记账")
 }
 
 internal data class LitzVersion private constructor(
     val major: Int, val minor: Int, val patch: Int, val channel: PreviewChannel?
 ) {
     companion object {
-        private val format = Regex("""(0|[1-9][0-9]{0,4})[.](0|[1-9][0-9]{0,4})(?:[.](0|[1-9][0-9]{0,4})(?:-([a-z]{1,10}))?)?""")
+        private val format = Regex("""(0|[1-9][0-9]{0,4})[.](0|[1-9][0-9]{0,4})(?:[.](0|[1-9][0-9]{0,4})(?:-([a-z]{1,10}|preview[.]1))?)?""")
 
         fun read(name: String): LitzVersion? {
             val (major, minor, patch, suffix) = format.matchEntire(name)?.destructured ?: return null
@@ -26,7 +27,9 @@ internal data class LitzVersion private constructor(
         compareValuesBy(this, other, LitzVersion::major, LitzVersion::minor, LitzVersion::patch)
 
     fun isSiblingOf(other: LitzVersion) =
-        channel != null && other.channel != null && channel != other.channel && compareBase(other) == 0
+        channel != null && other.channel != null && channel != other.channel &&
+            channel != PreviewChannel.INTEGRATED && other.channel != PreviewChannel.INTEGRATED &&
+            compareBase(other) == 0
 
     fun eligibleFrom(current: LitzVersion): Boolean {
         val delta = compareBase(current)

@@ -23,7 +23,7 @@ if not preview and not update_cache.STABLE.fullmatch(tag):
 import release_history
 release_history.check_history()
 stable_kits = {"v" + name for name in release_history.STABLE}
-install = tag in stable_kits or tag[1:] in release_history.PREVIEWS
+install = tag in stable_kits or tag[1:] in release_history.PREVIEWS or tag[1:] in release_history.INTEGRATED
 if not install and (preview or tuple(map(int, tag[1:].split("."))) >= (5, 2)):
     raise ValueError("New releases must include a verified upgrade path")
 tools=Path(os.environ["ANDROID_HOME"])/"build-tools"/"36.0.0"

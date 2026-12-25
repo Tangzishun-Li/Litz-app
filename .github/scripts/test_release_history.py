@@ -75,6 +75,16 @@ class PublishedVersions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 releases.version_row(name, 38)
 
+    def test_integrated_preview_has_its_own_code_and_signed_predecessor(self):
+        version = "5.3.14-preview.1"
+        self.assertEqual("5.3.13", releases.version_row(version, 53)[1])
+        self.assertNotIn(version, releases.STABLE)
+        with self.assertRaises(ValueError):
+            releases.version_row(version, 52)
+        with patch.dict(releases.INTEGRATED, {version: releases.STABLE["5.3.13"]}):
+            with self.assertRaises(ValueError):
+                releases.check_history()
+
     def test_mismatched_package_digest_or_broken_upgrade_chain(self):
         with self.assertRaises(ValueError):
             releases.check_apk("package: name='site.example.alt' versionCode='40' versionName='5.3.1'")

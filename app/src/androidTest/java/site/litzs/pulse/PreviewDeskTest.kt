@@ -18,7 +18,7 @@ class PreviewDeskTest {
     @get:Rule val ui = createComposeRule()
 
     @Test fun onlyExplicitConfirmationCanChooseAValidSibling() {
-        val builds = PreviewChannel.entries.map {
+        val builds = PreviewChannel.entries.filterNot { it == PreviewChannel.INTEGRATED }.map {
             Release("5.2.4-" + it.suffix, "https://example.invalid", "0".repeat(64), 1234)
         }
         val installed = mutableStateOf("5.2.4-music")
@@ -47,6 +47,6 @@ class PreviewDeskTest {
             installed.value = "5.3.0"
             catalog.value = catalog.value.copy(unavailable = false)
         }
-        for (lane in PreviewChannel.entries) item(lane.suffix).assertIsNotEnabled()
+        for (build in builds) item(requireNotNull(build.channel).suffix).assertIsNotEnabled()
     }
 }

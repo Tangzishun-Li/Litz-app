@@ -4,8 +4,8 @@ use super::{
     *,
 };
 use egui::{
-    vec2, Align, Button, Color32, Frame, Label, Layout, Response, RichText, Sense,
-    TextureHandle, Ui, Vec2,
+    vec2, Align, Button, Color32, Frame, Label, Layout, Response, RichText, Sense, TextureHandle,
+    Ui, Vec2,
 };
 
 pub(super) const CONTENT_MAX_WIDTH: f32 = 960.;

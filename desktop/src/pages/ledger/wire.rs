@@ -370,11 +370,17 @@ impl<W: Wire> Session<W> {
         Ok(reply["result"].take())
     }
     pub async fn resource(&mut self, group: &str, id: &str) -> Result<V> {
-        require(matches!(group, "attachments" | "exports") && super::cloud_ops::safe_id(id), INVALID)?;
+        require(
+            matches!(group, "attachments" | "exports") && super::cloud_ops::safe_id(id),
+            INVALID,
+        )?;
         let uri = format!("beecount://{group}/{id}");
         let mut reply = self.rpc("resources/read", json!({"uri":uri})).await?;
-        require(reply["contents"].as_array().is_some_and(|v| v.len() == 1)
-            && reply["contents"][0]["uri"] == uri, INVALID)?;
+        require(
+            reply["contents"].as_array().is_some_and(|v| v.len() == 1)
+                && reply["contents"][0]["uri"] == uri,
+            INVALID,
+        )?;
         Ok(reply["contents"][0].take())
     }
     pub async fn call(&mut self, tool: Tool, args: V) -> Result<V> {
