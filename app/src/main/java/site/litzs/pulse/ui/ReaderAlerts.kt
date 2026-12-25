@@ -84,7 +84,7 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
     AlertRecordsPanel(
         records = remember(owner, partRevision) {
             owner?.let {
-                AlertRecordStore.read(context, AlertKind.RSS, AlertRecordStore.scope(it), Part.READ_YOU.enabled(context))
+                AlertRecordStore.read(context, AlertKind.RSS, it, Part.READ_YOU.enabled(context))
             }.orEmpty()
         },
         title = "RSS 提醒记录",
