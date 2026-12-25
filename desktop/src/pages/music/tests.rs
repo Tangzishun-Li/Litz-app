@@ -331,11 +331,11 @@ fn b2_local_favorites_write_target_and_remote_heart_stay_separate() {
         }
     }
     assert!(texts.iter().any(|text| {
-        text.contains("本机写入") &&
-            text.contains("开启收藏同步后") &&
-            text.contains("匹配") &&
-            text.contains("跨设备") &&
-            text.contains("网易云红心")
+        text.contains("本机写入")
+            && text.contains("开启收藏同步后")
+            && text.contains("匹配")
+            && text.contains("跨设备")
+            && text.contains("网易云红心")
     }));
     assert!(!texts.iter().any(|text| text.contains("仅写入本机收藏库")));
     assert!(app.db.hearts.contains(&track.id));

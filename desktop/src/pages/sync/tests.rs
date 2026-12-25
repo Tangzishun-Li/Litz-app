@@ -123,7 +123,9 @@ async fn member_recovery_selects_grants_separately_and_preserves_state_on_reject
         device: owner.device.clone(),
         ..Default::default()
     };
-    page.settings.grants.insert("read".into(), feed_scope.clone());
+    page.settings
+        .grants
+        .insert("read".into(), feed_scope.clone());
     page.server_grants = vec!["star".into()];
     page.code = invite.code.clone();
     assert!(page.recovery_grants.is_empty());
@@ -142,7 +144,10 @@ async fn member_recovery_selects_grants_separately_and_preserves_state_on_reject
     let failure = loop {
         match page.progress(&mut store) {
             Ok(()) => {
-                assert!(Instant::now() < end, "empty recovery scope was not rejected");
+                assert!(
+                    Instant::now() < end,
+                    "empty recovery scope was not rejected"
+                );
                 thread::sleep(Duration::from_millis(15));
             }
             Err(error) => break error,
@@ -174,12 +179,7 @@ async fn member_recovery_selects_grants_separately_and_preserves_state_on_reject
     let end = Instant::now() + Duration::from_secs(12);
     loop {
         page.progress(&mut store).unwrap();
-        if page.job.is_none()
-            && page
-                .session
-                .as_ref()
-                .is_some_and(|session| !session.owner)
-        {
+        if page.job.is_none() && page.session.as_ref().is_some_and(|session| !session.owner) {
             break;
         }
         assert!(Instant::now() < end, "member recovery timed out");
