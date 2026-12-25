@@ -4,10 +4,22 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 
 import playlist_follow
 import music_quality
 from music_shelf import check
+
+
+def _invalidate_desktop_netease(owner, scope):
+    db = getattr(owner, "db", None)
+    if not isinstance(db, str) or not db:
+        return
+    try:
+        import desktop_grants
+        desktop_grants.invalidate_netease_generation(Path(db).parent, scope)
+    except (OSError, ValueError):
+        pass
 
 
 class AccountPlaylists:
@@ -26,16 +38,24 @@ class AccountPlaylists:
 
     def account_scope(self, owner, *, reject_changing=False):
         """Opaque local generation. Never derived from a credential or platform ID."""
-        with self.session_lock, owner.connect() as conn:
-            if conn.execute("SELECT 1 FROM options WHERE k='netease_changing'").fetchone():
-                check(not reject_changing, 503, "netease_review")
-                return ""
-            record = conn.execute("SELECT value FROM options WHERE k='netease_scope'").fetchone()
-            if record is not None:
-                return record[0]
-            # Existing private installations can have an account before this upgrade.
-            conn.execute("INSERT OR IGNORE INTO options VALUES('netease_scope',?)", (secrets.token_hex(16),))
-            return conn.execute("SELECT value FROM options WHERE k='netease_scope'").fetchone()[0]
+        with self.session_lock:
+            observed_missing = False
+            with owner.connect() as conn:
+                if conn.execute("SELECT 1 FROM options WHERE k='netease_changing'").fetchone():
+                    check(not reject_changing, 503, "netease_review")
+                    return ""
+                record = conn.execute("SELECT value FROM options WHERE k='netease_scope'").fetchone()
+                if record is not None:
+                    return record[0]
+                # Existing private installations can have an account before this upgrade.
+                observed_missing = True
+                conn.execute("INSERT OR IGNORE INTO options VALUES('netease_scope',?)",
+                             (secrets.token_hex(16),))
+                scope = conn.execute(
+                    "SELECT value FROM options WHERE k='netease_scope'").fetchone()[0]
+            if observed_missing:
+                _invalidate_desktop_netease(owner, scope)
+            return scope
 
     def begin_change(self, owner):
         # Fence the old generation before touching the external service. A crash
@@ -50,15 +70,18 @@ class AccountPlaylists:
             conn.execute("DELETE FROM options WHERE k='netease_changing'")
 
     def finish_change(self, owner, linked):
-        with self.session_lock, owner.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("INSERT OR REPLACE INTO options VALUES('netease_scope',?)",
-                         (secrets.token_hex(16) if linked else "",))
-            conn.execute("INSERT OR REPLACE INTO options VALUES('netease_bound',?)", ('1' if linked else '0',))
-            conn.execute("DELETE FROM options WHERE k='netease_changing'")
-            playlist_follow.invalidate(conn)
+        scope = secrets.token_hex(16) if linked else ""
+        with self.session_lock:
+            with owner.connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("INSERT OR REPLACE INTO options VALUES('netease_scope',?)", (scope,))
+                conn.execute("INSERT OR REPLACE INTO options VALUES('netease_bound',?)",
+                             ('1' if linked else '0',))
+                conn.execute("DELETE FROM options WHERE k='netease_changing'")
+                playlist_follow.invalidate(conn)
             with self.lock:
                 self.recent.clear()
+            _invalidate_desktop_netease(owner, scope)
 
     @staticmethod
     def safe(item):

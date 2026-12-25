@@ -111,8 +111,8 @@ def revoke(root):
         try:
             import desktop_grants
             desktop_grants.revoke_all_locked(root)
-        except (OSError, ValueError):
-            pass
+        except Exception:
+            raise OSError("desktop revoke failed") from None
 
 
 def authorized(root, authorization):
@@ -156,8 +156,8 @@ def link(root, body):
                 try:
                     import desktop_grants
                     desktop_grants.revoke_all_locked(root)
-                except (OSError, ValueError):
-                    pass
+                except Exception:
+                    return 503, None
                 return 200, dict(enabled=False, expiresAt=0)
             active, pending, until = _state(root)
             now = int(time.time())

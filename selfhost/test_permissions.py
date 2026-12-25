@@ -3,6 +3,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import hashlib
 from http.server import BaseHTTPRequestHandler
 import io
 import json
@@ -450,6 +451,295 @@ class DesktopGrantTests(unittest.TestCase):
                          self.link(v=2, action="issue", grants=[]))
         self.assertEqual(after, path.read_bytes())
         self.assertEqual(200, self.get(token)[0])
+
+
+    def music_owner(self, library, cards, songs):
+        return SimpleNamespace(
+            connect=library.connect,
+            engine=SimpleNamespace(
+                limit=threading.Semaphore(1), start=lambda: None,
+                query=lambda action, params: list(songs)),
+            personal=SimpleNamespace(
+                session_lock=library.personal.session_lock,
+                cards=lambda _owner: list(cards), MAX=3000),
+        )
+
+    @staticmethod
+    def set_netease(library, scope, bound="1"):
+        with library.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO options VALUES('netease_bound',?)", (bound,))
+            conn.execute("INSERT OR REPLACE INTO options VALUES('netease_scope',?)", (scope,))
+
+    def test_v2_ticket_contract_multi_code_replace_precise_cancel_and_old_state(self):
+        first_status, first = self.link(v=2, action="issue", grants=["monitor"])
+        self.assertEqual(200, first_status)
+        self.assertRegex(first["ticketId"], "^[0-9a-f]{32}$")
+        self.assertNotIn(first["ticketId"],
+                         hashlib.sha256(first["code"].encode()).hexdigest())
+        second_status, second = self.link(v=2, action="issue", grants=["usage"])
+        self.assertEqual(200, second_status)
+        self.assertNotEqual(first["ticketId"], second["ticketId"])
+        summary = self.link(v=2, action="status")[1]
+        self.assertEqual(2, summary["pending"])
+        self.assertEqual(sorted([first["ticketId"], second["ticketId"]]),
+                         summary["pendingIds"])
+        # Replace exactly one valid ticket atomically; old code/ticket die.
+        status, replaced = self.link(
+            v=2, action="issue", grants=["unread"], replaceId=first["ticketId"])
+        self.assertEqual(200, status)
+        self.assertNotIn(replaced["ticketId"], (first["ticketId"], second["ticketId"]))
+        self.assertEqual((401, None), self.pair(
+            v=2, code=first["code"], grants=["monitor"]))
+        summary = self.link(v=2, action="status")[1]
+        self.assertEqual(2, summary["pending"])
+        self.assertEqual(sorted([replaced["ticketId"], second["ticketId"]]),
+                         summary["pendingIds"])
+        path = self.root / desktop_grants.FILE
+        before = path.read_bytes()
+        status, reply = self.link(
+            v=2, action="issue", grants=["monitor"], replaceId=first["ticketId"])
+        self.assertEqual((409, {"v": 2, "error": "not_found"}), (status, reply))
+        self.assertEqual(before, path.read_bytes())
+        # Strict field and id validation preserves existing 400 semantics.
+        for payload in (
+            {"v": 2, "action": "issue", "grants": [], "replaceId": "A" * 32},
+            {"v": 2, "action": "issue", "grants": [], "replaceId": "a" * 31},
+            {"v": 2, "action": "issue", "grants": [], "replaceId": 1},
+            {"v": 2, "action": "issue", "grants": [], "replaceId": "a" * 32,
+             "extra": True},
+            {"v": 2, "action": "cancel", "ticketId": "A" * 32},
+            {"v": 2, "action": "cancel", "ticketId": "a" * 31},
+            {"v": 2, "action": "cancel", "ticketId": 1},
+            {"v": 2, "action": "cancel", "ticketId": "a" * 32, "extra": True},
+        ):
+            self.assertEqual(400, self.link(payload)[0], payload)
+        # Precise cancel removes only that ticket; unknown id is an idempotent 0.
+        status, cancelled = self.link(
+            v=2, action="cancel", ticketId=replaced["ticketId"])
+        self.assertEqual((200, 1), (status, cancelled["cancelled"]))
+        self.assertEqual((401, None), self.pair(
+            v=2, code=replaced["code"], grants=["unread"]))
+        status, cancelled = self.link(
+            v=2, action="cancel", ticketId="f" * 32)
+        self.assertEqual((200, 0), (status, cancelled["cancelled"]))
+        summary = self.link(v=2, action="status")[1]
+        self.assertEqual((1, [second["ticketId"]]),
+                         (summary["pending"], summary["pendingIds"]))
+        status, cancelled = self.link(v=2, action="cancel")
+        self.assertEqual((200, 1), (status, cancelled["cancelled"]))
+        self.assertEqual((401, None), self.pair(
+            v=2, code=second["code"], grants=["usage"]))
+        self.assertEqual((0, []), (lambda s: (s["pending"], s["pendingIds"]))(
+            self.link(v=2, action="status")[1]))
+        # Old tickets without ticketId stay redeemable, count in pending, and
+        # never appear in pendingIds or get removed by precise cancel.
+        now = int(time.time())
+        old_codes = ["A" * 20, "B" * 20]
+        state = desktop_grants._read_state(self.root)
+        for code in old_codes:
+            state["pending"][desktop_grants._digest(code)] = {
+                "grants": ["monitor"], "expires": now + 900}
+        desktop_grants._write_state(self.root, state)
+        fresh = self.issue(["unread"])
+        fresh_id = self.link(v=2, action="status")[1]["pendingIds"][0]
+        summary = self.link(v=2, action="status")[1]
+        self.assertEqual((3, [fresh_id]), (summary["pending"], summary["pendingIds"]))
+        self.assertEqual(200, self.pair(
+            v=2, code=old_codes[0], grants=["monitor"])[0])
+        status, cancelled = self.link(v=2, action="cancel", ticketId=fresh_id)
+        self.assertEqual((200, 1), (status, cancelled["cancelled"]))
+        self.assertEqual(200, self.pair(
+            v=2, code=old_codes[1], grants=["monitor"])[0])
+        self.assertEqual(0, self.link(v=2, action="status")[1]["pending"])
+
+    def test_replace_at_pending_cap_is_atomic_and_concurrent_safe(self):
+        issued = []
+        for _ in range(32):
+            status, reply = self.link(v=2, action="issue", grants=[])
+            self.assertEqual(200, status)
+            issued.append(reply)
+        target = issued[0]
+        status, replaced = self.link(
+            v=2, action="issue", grants=["monitor"], replaceId=target["ticketId"])
+        self.assertEqual(200, status)
+        self.assertEqual(32, self.link(v=2, action="status")[1]["pending"])
+        self.assertEqual((401, None), self.pair(
+            v=2, code=target["code"], grants=[]))
+        before = (self.root / desktop_grants.FILE).read_bytes()
+        self.assertEqual((400, {"v": 2, "error": "capacity"}),
+                         self.link(v=2, action="issue", grants=[]))
+        self.assertEqual(before, (self.root / desktop_grants.FILE).read_bytes())
+
+        def replace_once(_):
+            return desktop_grants.handle_link(self.root, field(
+                v=2, action="issue", grants=["usage"],
+                replaceId=replaced["ticketId"]))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(replace_once, range(2)))
+        self.assertEqual([200, 409], sorted(status for status, _ in outcomes))
+        loser = next(reply for status, reply in outcomes if status == 409)
+        self.assertEqual({"v": 2, "error": "not_found"}, loser)
+        summary = self.link(v=2, action="status")[1]
+        self.assertEqual(32, summary["pending"])
+        self.assertNotIn(replaced["ticketId"], summary["pendingIds"])
+        self.assertEqual(32, len(summary["pendingIds"]))
+
+    def test_netease_rebind_and_restart_invalidate_only_old_v2_grants(self):
+        library = self.app.db
+        self.set_netease(library, "a" * 32)
+        desktop_music.allow(self.root, library)
+        cards_a = [{"key": "1" * 24, "name": "Account A", "id": "31", "duration": 1}]
+        cards_b = [{"key": "2" * 24, "name": "Account B", "id": "32", "duration": 1}]
+        owner_a = self.music_owner(library, cards_a, [])
+        device, _ = self.enroll(["monitor", "netease"])
+        legacy = desktop.issue(self.root)
+        desktop_music.allow(self.root, library)
+        pending_net = self.issue(["netease", "unread"])
+        pending_monitor = self.issue(["monitor"])
+        state = desktop_grants._read_state(self.root)
+        net_ticket = state["pending"][desktop_grants._digest(pending_net)]["ticketId"]
+        self.assertEqual(200, self.get(device)[0])
+        status, data = desktop_music.handle(
+            self.root, owner_a, "Bearer " + device, b'{"op":"lists"}')
+        self.assertEqual((200, [{"key": "1" * 24, "name": "Account A", "count": 1}]),
+                         (status, data["items"]))
+        self.assertEqual(200, desktop_music.handle(
+            self.root, owner_a, "Bearer " + legacy, b'{"op":"lists"}')[0])
+        # A -> B rotates the gateway generation and shrinks every old netease
+        # grant/ticket while preserving monitor/unread and other pending codes.
+        library.personal.finish_change(library, True)
+        status, listed = self.get(device)
+        self.assertEqual((200, ["monitor"]), (status, listed["grants"]))
+        status, _ = desktop_music.handle(
+            self.root, owner_a, "Bearer " + device, b'{"op":"lists"}')
+        self.assertEqual(403, status)
+        status, _ = desktop_music.handle(
+            self.root, owner_a, "Bearer " + legacy, b'{"op":"lists"}')
+        self.assertEqual(403, status)
+        self.assertEqual(401, self.pair(
+            v=2, code=pending_net, grants=["netease", "unread"])[0])
+        summary = self.link(v=2, action="status")[1]
+        self.assertNotIn(net_ticket, summary["pendingIds"])
+        self.assertEqual(1, summary["pending"])
+        self.assertEqual(200, self.pair(
+            v=2, code=pending_monitor, grants=["monitor"])[0])
+        # Explicit admin re-enable only permits new explicit grants; old v2
+        # device remains stripped and new v2 device reads B.
+        desktop_music.allow(self.root, library)
+        owner_b = self.music_owner(library, cards_b, [])
+        self.assertEqual(403, desktop_music.handle(
+            self.root, owner_b, "Bearer " + device, b'{"op":"lists"}')[0])
+        new_code = self.issue(["monitor", "netease"])
+        status, paired = self.pair(
+            v=2, code=new_code, grants=["monitor", "netease"])
+        self.assertEqual(200, status)
+        status, data = desktop_music.handle(
+            self.root, owner_b, "Bearer " + paired["token"], b'{"op":"lists"}')
+        self.assertEqual((200, [{"key": "2" * 24, "name": "Account B", "count": 1}]),
+                         (status, data["items"]))
+        restarted = gateway.Gateway(self.root, monitor=False)
+        self.app = restarted
+        library = restarted.db
+        owner_b = self.music_owner(library, cards_b, [])
+        self.assertEqual(200, self.get(paired["token"])[0])
+        self.assertEqual(403, desktop_music.handle(
+            self.root, owner_b, "Bearer " + device, b'{"op":"lists"}')[0])
+        # Admin disable then restart stays revoked and does not revive.
+        pending_b_net = self.issue(["netease"])
+        desktop_music.disable(self.root)
+        restarted = gateway.Gateway(self.root, monitor=False)
+        self.app = restarted
+        library = restarted.db
+        owner_b = self.music_owner(library, cards_b, [])
+        status, data = self.get(paired["token"])
+        self.assertEqual((200, ["monitor"]), (status, data["grants"]))
+        self.assertEqual(403, desktop_music.handle(
+            self.root, owner_b, "Bearer " + paired["token"], b'{"op":"lists"}')[0])
+        self.assertEqual(403, self.pair(
+            v=2, code=pending_b_net, grants=["netease"])[0])
+
+    def test_missing_netease_generation_cannot_authorize_old_v2_device(self):
+        library = self.app.db
+        self.set_netease(library, "a" * 32)
+        desktop_music.allow(self.root, library)
+        cards = [{"key": "1" * 24, "name": "A", "id": "31", "duration": 1}]
+        owner = self.music_owner(library, cards, [])
+        device, _ = self.enroll(["monitor", "netease"])
+        pending_net = self.issue(["netease"])
+        pending_monitor = self.issue(["monitor"])
+        state = desktop_grants._read_state(self.root)
+        state.pop("neteaseScope", None)
+        desktop_grants._write_state(self.root, state)
+        with library.connect() as conn:
+            conn.execute("DELETE FROM options WHERE k='netease_scope'")
+        # Missing generation is denied immediately, never treated as match.
+        self.assertEqual(403, desktop_music.handle(
+            self.root, owner, "Bearer " + device, b'{"op":"lists"}')[0])
+        # Creating the generation for an old installation still cannot bind
+        # pre-existing v2 netease grants or tickets to the new account.
+        scope = library.personal.account_scope(library)
+        self.assertRegex(scope, "^[0-9a-f]{32}$")
+        self.assertNotEqual("a" * 32, scope)
+        status, data = self.get(device)
+        self.assertEqual((200, ["monitor"]), (status, data["grants"]))
+        self.assertEqual(403, desktop_music.handle(
+            self.root, owner, "Bearer " + device, b'{"op":"lists"}')[0])
+        self.assertEqual(401, self.pair(
+            v=2, code=pending_net, grants=["netease"])[0])
+        self.assertEqual(200, self.pair(
+            v=2, code=pending_monitor, grants=["monitor"])[0])
+
+    def test_old_global_revoke_failure_is_visible_retryable_and_has_no_secret(self):
+        token, _ = self.enroll(["monitor", "netease"])
+        legacy = desktop.issue(self.root)
+        code = self.issue(["monitor"])
+        path = self.root / desktop_grants.FILE
+        before = path.read_bytes()
+        with patch.object(desktop_grants, "revoke_all_locked",
+                          side_effect=RuntimeError("synthetic-secret-marker")):
+            status, raw = self.signed_link(field(action="revoke"))
+        self.assertEqual(503, status)
+        self.assertNotIn(b"synthetic-secret-marker", raw)
+        self.assertEqual(before, path.read_bytes())
+        self.assertEqual(200, self.get(token)[0])
+        self.assertFalse(desktop.authorized(self.root, "Bearer " + legacy))
+        # Retry is idempotent and now clears v2 devices/tickets.
+        status, raw = self.signed_link(field(action="revoke"))
+        self.assertEqual(200, status)
+        self.assertEqual({"enabled": False, "expiresAt": 0}, json.loads(raw))
+        self.assertEqual(401, self.get(token)[0])
+        self.assertEqual(401, self.pair(v=2, code=code, grants=["monitor"])[0])
+        self.assertEqual(200, self.signed_link(field(action="revoke"))[0])
+        # CLI revoke also propagates generically and can be retried.
+        token2, _ = self.enroll(["monitor"])
+        with patch.object(desktop_grants, "revoke_all_locked",
+                          side_effect=ValueError("second-synthetic-secret")):
+            with self.assertRaises(OSError) as error:
+                desktop.revoke(self.root)
+            self.assertNotIn("second-synthetic-secret", str(error.exception))
+        self.assertEqual(200, self.get(token2)[0])
+        desktop.revoke(self.root)
+        self.assertEqual(401, self.get(token2)[0])
+        desktop.revoke(self.root)
+
+    def test_status_pending_upper_bound_with_old_no_id_and_legacy_code(self):
+        now = int(time.time())
+        state = desktop_grants._read_state(self.root)
+        for index in range(48):
+            state["pending"][f"{index:064x}"] = {
+                "grants": [], "expires": now + 900}
+        desktop_grants._write_state(self.root, state)
+        status, offer = desktop.link(self.root, field(action="issue"))
+        self.assertEqual(200, status)
+        self.assertRegex(offer["code"], "^[A-Z2-7]{20}$")
+        status, summary = self.link(v=2, action="status")
+        self.assertEqual((200, 49, [], True),
+                         (status, summary["pending"], summary["pendingIds"],
+                          summary["enabled"]))
+        self.assertEqual(48, len(desktop_grants._read_state(self.root)["pending"]))
+        self.assertEqual((200, {"v": 2, "cancelled": 48}),
+                         self.link(v=2, action="cancel"))
 
 
 class SyncGrantTests(unittest.TestCase):

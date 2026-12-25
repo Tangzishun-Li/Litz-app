@@ -143,7 +143,10 @@ def main():
         print("仅供 Mac 读取状态。旧的 Mac 令牌及待用配对码已失效。请勿分享或截图。")
         print(token)
     elif args.action == "desktop-revoke":
-        desktop.revoke(root)
+        try:
+            desktop.revoke(root)
+        except (OSError, ValueError):
+            raise SystemExit("撤销桌面访问失败，请稍后重试。")
         print("已撤销 Mac 访问及待用配对码，手机绑定不受影响。")
     elif args.action == "library-token":
         key=secrets.token_hex(32)
