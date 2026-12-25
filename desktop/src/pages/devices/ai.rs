@@ -287,6 +287,11 @@ pub struct Ai {
 }
 
 impl Ai {
+    pub(crate) fn renewals(&self) -> Vec<(&'static str, String, Option<NaiveDate>)> {
+        self.items.iter().filter(|item| !item.hidden)
+            .map(|item| ("订阅", item.name.clone(), item.expiry.parse().ok())).collect()
+    }
+
     fn commit(&mut self, store: &mut Store, new: Vec<Account>) -> Result<()> {
         save(store, KEY, Some(&new))?;
         self.items = new;

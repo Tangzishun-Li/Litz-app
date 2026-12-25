@@ -615,6 +615,11 @@ pub struct Devices {
 }
 
 impl Devices {
+    pub(crate) fn renewals(&self) -> Vec<(&'static str, String, Option<chrono::NaiveDate>)> {
+        self.report.iter().flat_map(|r| r.nodes.iter())
+            .map(|n| ("设备", n.name.clone(), None)).collect()
+    }
+
     pub(crate) fn pairing(&self) -> bool {
         self.pairing
     }

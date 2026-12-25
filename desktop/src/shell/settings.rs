@@ -350,7 +350,7 @@ impl Shell {
                                 self.prefs.cards.swap(i, i + 1);
                             }
                         }
-                        if p != Ledger {
+                        {
                             let mut show = self.prefs.floating.contains(&p);
                             let allowed =
                                 !self.store.is_preview() && (show || self.prefs.floating.len() < 4);
@@ -360,6 +360,16 @@ impl Shell {
                             {
                                 toggle(&mut self.prefs.floating, p);
                             }
+                        }
+                        if p == Ledger && live(&self.store, p) {
+                            ui.label("本机账本摘要");
+                            for (i, text) in ["隐藏金额", "本期收支", "预算", "净资产"].iter().enumerate() {
+                                if ui.selectable_value(&mut self.prefs.ledger_card, i as u8, *text).changed() {
+                                    self.ledger_preview = None;
+                                    self.next_ledger = std::time::Instant::now();
+                                }
+                            }
+                            ui.weak("工作台和独立窗口共用此设置。开启后旁人可看到金额。");
                         }
                     });
                 });
