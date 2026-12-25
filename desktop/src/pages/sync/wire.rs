@@ -131,7 +131,9 @@ impl Drop for Session {
 }
 impl Session {
     pub fn allows(&self, kind: &str) -> bool {
-        self.grants.as_ref().is_none_or(|g| g.iter().any(|k| k.as_str() == kind))
+        self.grants
+            .as_ref()
+            .is_none_or(|g| g.iter().any(|k| k.as_str() == kind))
     }
     pub fn valid(&self) -> bool {
         endpoint(&self.root).as_ref() == Ok(&self.root)
@@ -164,7 +166,9 @@ pub(super) struct Ticket {
 
 pub(super) fn valid_grants(list: &[String]) -> bool {
     list.len() <= KINDS.len()
-        && list.iter().all(|g| KINDS.iter().any(|&(k, _, _)| k == g.as_str()))
+        && list
+            .iter()
+            .all(|g| KINDS.iter().any(|&(k, _, _)| k == g.as_str()))
         && list.iter().enumerate().all(|(i, g)| !list[..i].contains(g))
 }
 
@@ -535,12 +539,9 @@ impl<'a> Remote<'a> {
         }
         let list: Vec<Device> = decode(data["devices"].take())?;
         if list.len() > 16
-            || list.iter().any(|d| {
-                !hex(&d.device, 16)
-                    || d.grants
-                        .as_ref()
-                        .is_some_and(|g| !valid_grants(g))
-            })
+            || list
+                .iter()
+                .any(|d| !hex(&d.device, 16) || d.grants.as_ref().is_some_and(|g| !valid_grants(g)))
             || !list.iter().any(|d| d.device == self.session.device)
         {
             return Err(Fault::Data);

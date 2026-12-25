@@ -85,9 +85,7 @@ fn daily_selection_is_bounded_by_current_device_grants_and_fails_closed() {
         .unwrap();
     let all: Grants = schema::KINDS
         .iter()
-        .map(|&(kind, module, _)| {
-            (kind.to_owned(), engine::scope(&store, module).unwrap())
-        })
+        .map(|&(kind, module, _)| (kind.to_owned(), engine::scope(&store, module).unwrap()))
         .collect();
     assert_eq!(all.len(), schema::KINDS.len());
     let keys = |grants: &Grants| {

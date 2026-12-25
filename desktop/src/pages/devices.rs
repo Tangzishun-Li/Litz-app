@@ -557,7 +557,10 @@ impl Form {
             if self.mode == Mode::Pair && self.grants.is_empty() {
                 muted(ui, "请先显式选择至少一项只读范围；不会默认全选。");
             }
-            if ui.add_enabled_ui(can_check, |ui| primary(ui, "核对地址")).inner {
+            if ui
+                .add_enabled_ui(can_check, |ui| primary(ui, "核对地址"))
+                .inner
+            {
                 let parsed = if self.mode == Mode::Pair {
                     Pairing::new_scoped(&self.address, &self.input, self.mode, &self.grants)
                 } else {
@@ -1102,7 +1105,10 @@ fn first_launch_guides_fit_both_shell_widths_and_hide_empty_totals() {
 fn replacing_legacy_read_access_is_optional_and_specific_to_one_exchange() {
     let ctx = tests::ui_context();
     let mut form = Form::default();
-    assert!(form.grants.is_empty(), "new read-only issuance must default to no grants");
+    assert!(
+        form.grants.is_empty(),
+        "new read-only issuance must default to no grants"
+    );
     let pair =
         |mode| Pairing::new("https://device.example.invalid", &"A".repeat(20), mode).unwrap();
     form.confirm = Some(pair(Mode::Pair));

@@ -128,9 +128,7 @@ impl SyncPage {
             .as_ref()
             .and_then(|session| session.grants.as_ref())
             .map(|grants| grants.iter().cloned().collect());
-        let server_allows = |kind: &str| {
-            allowed.as_ref().map_or(true, |set| set.contains(kind))
-        };
+        let server_allows = |kind: &str| allowed.as_ref().map_or(true, |set| set.contains(kind));
         let available: Grants = all
             .iter()
             .filter(|(kind, _)| server_allows(kind))
@@ -174,8 +172,7 @@ impl SyncPage {
                     let scope = all.get(kind);
                     let granted = server_allows(kind);
                     let available_here = scope.is_some() && granted;
-                    let mut checked =
-                        available_here && self.staged.get(kind) == scope;
+                    let mut checked = available_here && self.staged.get(kind) == scope;
                     if ui
                         .add_enabled(available_here, egui::Checkbox::new(&mut checked, label))
                         .changed()
