@@ -49,16 +49,11 @@ fn main() -> eframe::Result<()> {
     let done = Arc::new(AtomicBool::new(false));
     let completed = done.clone();
     let small = preview && std::env::var_os("LITZ_PREVIEW_COMPACT").is_some();
+    let renderer = renderer();
     let options = eframe::NativeOptions {
-        renderer: renderer(),
-        // Move and wheel events use the same thread as presentation. Avoid
-        // waiting on a queue of older frames during interactive redraws.
+        renderer,
         #[cfg(windows)]
-        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            present_mode: wgpu::PresentMode::AutoNoVsync,
-            desired_maximum_frame_latency: Some(1),
-            ..Default::default()
-        },
+        wgpu_options: local_windows::graphics(renderer),
         viewport: egui::ViewportBuilder::default()
             .with_app_id("site.litzs.desktop")
             .with_title(if preview {
