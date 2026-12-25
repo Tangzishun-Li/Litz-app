@@ -52,6 +52,10 @@ class PublishedVersions(unittest.TestCase):
             (51, "5.3.11", "e347c1cb5a6498839d337a51c5bfdccf25a667a57fd5172e2f437f508cab2823"),
             releases.version_row("5.3.12", 51),
         )
+        self.assertEqual(
+            (52, "5.3.12", "3f50cc3ddd773aa324495823669c11b99b2421d0501882978d9399ddeb417cf0"),
+            releases.version_row("5.3.13", 52),
+        )
         with patch.dict(releases.TRIALS, {"5.3.7": releases.STABLE["5.3.8"]}):
             with self.assertRaises(ValueError):
                 releases.check_history()

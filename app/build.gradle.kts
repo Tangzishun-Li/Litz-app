@@ -27,8 +27,8 @@ android {
         applicationId = "site.litzs.pulse"
         minSdk = 26
         targetSdk = 36
-        versionCode = if (migrationFile == null) 51 else 18
-        versionName = if (migrationFile == null) "5.3.12" else "4.1"
+        versionCode = if (migrationFile == null) 52 else 18
+        versionName = if (migrationFile == null) "5.3.13" else "4.1"
         for (key in listOf("HUB","EDGE","RELAY","PC_NAME","LINUX","WINDOWS","BLOG")) {
             val value = migration.getProperty(key, "")
             require(value.none { it == '"' || it == '\\' || it.code < 32 })
