@@ -149,8 +149,8 @@ internal fun MacPairingDialog(
                         else -> oldPending + 1
                     }.coerceAtMost(49)
                     val oldIds = old?.pendingIds
-                    val pendingIds = if (oldIds != null && next.ticketId != null) {
-                        buildSet {
+                    val pendingIds: Set<String>? = if (oldIds != null && next.ticketId != null) {
+                        buildSet<String> {
                             addAll(oldIds)
                             if (replaceId != null) remove(replaceId)
                             add(next.ticketId)
