@@ -39,20 +39,29 @@ private tailrec fun Context.beeActivity(): Activity? = when (this) {
 }
 
 @Composable
-internal fun BeeCountDesk(active: Boolean) {
+internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
     val context = LocalContext.current
     val app = context.applicationContext
     val owner = LocalLifecycleOwner.current
     val visible = active && Part.BEECOUNT.enabled(app)
+    val prefs = remember(app) { app.getSharedPreferences("bee-workspace", 0) }
+    var consumed by remember { mutableLongStateOf(prefs.getLong("quick", 0L)) }
+    val quick = quickEntry != 0L && quickEntry != consumed
+    var local by remember { mutableStateOf(quick || prefs.getBoolean("local", false)) }
+    val cloudFiles = rememberBeeCloudFiles(visible && !local)
+    fun selectLocal(value: Boolean) {
+        local = value
+        prefs.edit().putBoolean("local", value).apply()
+    }
     var current by remember(owner, visible) { mutableStateOf<BeeLease?>(null) }
-    if (visible) DisposableEffect(context, owner) {
+    if (visible) DisposableEffect(context, owner, local) {
         val window = context.beeActivity()?.window
         val secure = WindowManager.LayoutParams.FLAG_SECURE
         val existing = ((window?.attributes?.flags ?: 0) and secure) != 0
         window?.addFlags(secure)
         // Cancel inside the lifecycle callback. Compose can pause frame delivery while stopped.
         val observer = LifecycleEventObserver { _, _ ->
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && Part.BEECOUNT.enabled(app)) {
+            if (!local && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && Part.BEECOUNT.enabled(app)) {
                 if (current == null) current = BeeSessions.open(app)
             } else {
                 current?.cancel()
@@ -67,6 +76,21 @@ internal fun BeeCountDesk(active: Boolean) {
             if (!existing) window?.clearFlags(secure)
         }
     }
+    // Keep the document picker registered across an external file chooser. Local drafts are
+    // memory-only and never enter saved instance state. Do not start a cloud session here.
+    if (visible && local) {
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            BeeLocalDesk(
+                quickEntry = if (quick) quickEntry else 0L,
+                consumed = {
+                    consumed = it
+                    prefs.edit().putLong("quick", it).apply()
+                },
+                cloud = { selectLocal(false) },
+            )
+        }
+        return
+    }
     val lease = current
     if (!visible || lease == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Strong("蜜蜂记账", 22) }
@@ -78,8 +102,16 @@ internal fun BeeCountDesk(active: Boolean) {
             BeeState(scope, BeeVault(app, lease), { BeeClient(BeeProtocol(it, BeeHttp(lease))) })
         }
         LaunchedEffect(model) { model.open() }
+        LaunchedEffect(quickEntry, model.busy, model.sheet) {
+            if (quick && !model.busy && model.sheet == null) selectLocal(true)
+        }
         // Even internal text-field selection state should not be restored across accounts.
-        CompositionLocalProvider(LocalSaveableStateRegistry provides null) { BeePage(model) }
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            Column(Modifier.fillMaxSize()) {
+                BeePlaces(local = false, enabled = !model.busy && model.sheet == null) { selectLocal(true) }
+                Box(Modifier.weight(1f)) { BeePage(model, cloudFiles) }
+            }
+        }
     }
 }
 
@@ -124,7 +156,7 @@ internal fun BeeAction(
 }
 
 @Composable
-internal fun BeePage(model: BeeState) {
+internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
     val set = model.books
     val book = set?.current
     val summary = model.summary
@@ -132,6 +164,12 @@ internal fun BeePage(model: BeeState) {
     val period = model.window
     val review = model.pending?.takeIf { model.tab == BeeTab.FLOW && model.filter.reviewInstant == it.instant }
     val ready = !model.busy
+    LaunchedEffect(model, model.automatic, book?.id) {
+        if (model.automatic && book != null) while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            model.poll()
+        }
+    }
     val list = rememberLazyListState()
     val context = LocalContext.current
     LaunchedEffect(model.tab, book?.id, period?.month, model.filter) {
@@ -195,6 +233,7 @@ internal fun BeePage(model: BeeState) {
                 }
             } else if (book == null || period == null) {
                 item { Section(if (set.ledgers.isEmpty()) "还没有可用账本" else "选择账本") }
+                item { BeeShareLinks(model) }
                 if (set.conflicts > 0) item { BeeConflicts(set.conflicts) }
                 if (set.ledgers.isEmpty() && set.conflicts == 0) {
                     item { Notice("请在原版创建账本或检查访问权限，再回到这里刷新。") }
@@ -205,6 +244,22 @@ internal fun BeePage(model: BeeState) {
             } else {
                 item {
                     BeeBook(book, enabled = ready, selected = true) { model.sheet = BeeSheet.LEDGERS }
+                }
+                if (set.verifiedOwner != null) item {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BeeAction("云账本工具", Modifier.weight(1f), SoftSea, Tide, ready) { model.panel() }
+                            BeeAction(if (model.automatic) "自动更新 · 开" else "自动更新 · 关",
+                                Modifier.weight(1f), Panel, Print, ready) { model.automatic = !model.automatic }
+                        }
+                        Small(if (model.syncNote.isNotEmpty() && model.automatic) model.syncNote
+                            else if (model.automatic) "停留本页时每分钟检查云端更新" else "仅手动刷新")
+                        if (cloudFiles?.pendingFor(model) == true) {
+                            BeeAction("已选择文件 · 返回导入与附件", Modifier.fillMaxWidth(), Panel, Tide, ready) {
+                                model.panel(BeePanel(BeeRoute.FILES))
+                            }
+                        }
+                    }
                 }
                 item {
                     Row(Modifier.fillMaxWidth().clip(Corners).background(Panel).padding(4.dp),
@@ -287,7 +342,7 @@ internal fun BeePage(model: BeeState) {
                 .fillMaxWidth().testTag("bee-add"), Navy, Foam, ready, Mark.ADD, model::newEntry)
         }
     }
-    if (model.sheet != null) BeeOverlay(model)
+    if (model.sheet != null) BeeOverlay(model, cloudFiles)
 }
 
 @Composable

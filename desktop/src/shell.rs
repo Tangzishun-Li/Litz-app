@@ -43,6 +43,9 @@ pub struct Shell {
     notice: Option<(String, Instant)>,
     save_error: Option<String>,
     last_flush: Instant,
+    next_ledger: Instant,
+    ledger_preview: Option<(String, String)>,
+    quick_ledger: bool,
     exit: Exit,
 }
 
@@ -76,6 +79,9 @@ impl Shell {
             notice: None,
             save_error: None,
             last_flush: Instant::now(),
+            next_ledger: Instant::now(),
+            ledger_preview: None,
+            quick_ledger: false,
             exit: Exit::Running,
         }
     }
@@ -171,6 +177,12 @@ impl Shell {
         if let Err(e) = prefs::set_enabled(&mut self.store, page, active) {
             self.save_error = Some(e);
             return;
+        }
+        if page == Page::Ledger {
+            self.prefs.ledger_card = 0;
+            self.ledger_preview = None;
+            self.next_ledger = Instant::now();
+            self.quick_ledger = false;
         }
         if !active {
             self.stop(page);
@@ -283,6 +295,18 @@ impl Shell {
         self.sidebar(ctx);
         self.top(ctx);
         self.messages(ctx);
+        if self.current != Page::Ledger && live(&self.store, Page::Ledger) && !self.store.is_preview() {
+            if self.next_ledger <= Instant::now() {
+                self.next_ledger = Instant::now() + Duration::from_secs(300);
+                match crate::pages::ledger::background(&mut self.store) {
+                    Ok(Some(msg)) => self.notify(msg),
+                    Ok(None) => (),
+                    Err(_) => self.notify("本机账本未能更新，请打开蜜蜂记账核对。"),
+                }
+                self.ledger_preview = crate::pages::ledger::Ledger::widget(&self.store, self.prefs.ledger_card);
+            }
+            ctx.request_repaint_after(self.next_ledger.saturating_duration_since(Instant::now()));
+        }
         let mut cx = Context {
             store: &mut self.store,
             query: &self.query,
@@ -290,6 +314,20 @@ impl Shell {
             notice: None,
         };
         self.sessions.prepare(ctx, &mut cx, self.current);
+        if let Some(ledger) = self.sessions.ledger.as_mut() {
+            self.next_ledger = Instant::now();
+            if std::mem::take(&mut self.quick_ledger) {
+                ledger.quick_entry(ctx, cx.store);
+            }
+            if ledger.needs_renewals() {
+                let sources = self.sessions.devices.as_deref().into_iter().flat_map(|x| x.renewals())
+                    .chain(self.sessions.ai.as_deref().into_iter().flat_map(|x| x.renewals()))
+                    .chain(self.sessions.nodes.as_deref().into_iter().flat_map(|x| x.renewals()));
+                ledger.renewals(sources.collect());
+            }
+            // Hide previously rendered totals while changing the book or its privacy settings.
+            self.ledger_preview = None;
+        }
         if let Some(player) = self.sessions.music.as_mut() {
             egui::TopBottomPanel::bottom("player")
                 .min_height(0.)

@@ -34,6 +34,24 @@ internal enum class BeeTool(val method: String) {
     BALANCES("get_account_balances"),
     BUDGETS("list_budgets"),
     CREATE("create_transaction"),
+    GET_ENTRY("get_transaction"),
+    UPDATE("update_transaction"),
+    DELETE("delete_transaction"),
+    LEDGER("manage_ledger"),
+    ACCOUNT("manage_account"),
+    CATEGORY("manage_category"),
+    TAG("manage_tag"),
+    BUDGET("manage_budget"),
+    MEMBERS("list_ledger_members"),
+    ANALYZE("analyze_transactions"),
+    UPLOAD("upload_attachment"),
+    PLAN("preview_import"),
+    PLAN_FILE("preview_import_file"),
+    HISTORY("list_workflow_records"),
+    RECORD("get_workflow_record"),
+    IMPORT("execute_import_plan"),
+    UNDO("undo_import_plan"),
+    EXPORT("export_transactions"),
 }
 
 internal fun interface BeeWire {
@@ -191,11 +209,20 @@ internal class BeeProtocol(private val connection: BeeConnection, private val wi
         payload(result)
     }
 
+    // Resource paths are constructed locally. Do not follow a service-provided URL.
+    suspend fun resource(group: String, id: String): JSONObject = withContext(Dispatchers.IO) {
+        beeCheck(negotiated != null && group in setOf("exports", "attachments") && beeSafeId(id))
+        val uri = "beecount://$group/$id"
+        val values = rpc("resources/read", JSONObject().put("uri", uri)).getJSONArray("contents")
+        beeCheck(values.length() == 1 && values.getJSONObject(0).getString("uri") == uri)
+        values.getJSONObject(0)
+    }
+
     companion object {
         private fun failure(message: String): BeeFailure = BeeFailure(when {
             message.contains("Ledger not found", true) || message.contains("ledger_not_found", true) ||
                 message.contains("Ambiguous ledger identifier", true) -> BeeProblem.LEDGER_UNAVAILABLE
-            "CURSOR_INVALIDATED" in message -> BeeProblem.CHANGED
+            "CURSOR_INVALIDATED" in message || "REVISION_CONFLICT" in message -> BeeProblem.CHANGED
             message.contains("required scope", true) || message.contains("insufficient ledger role", true) ||
                 message.contains("permission denied", true) -> BeeProblem.DENIED
             else -> BeeProblem.RESPONSE

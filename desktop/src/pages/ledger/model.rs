@@ -3,7 +3,7 @@ use chrono::{
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub const INVALID: &str = "服务返回的内容不完整，请核对 BeeCount Cloud 版本。";
@@ -251,6 +251,11 @@ pub struct Filter {
     pub category: String,
     pub tag: String,
     pub minute: Option<DateTime<Utc>>,
+    // Date fields apply only to the offline book. Both calendar endpoints are inclusive.
+    pub date_from: String,
+    pub date_to: String,
+    pub all_dates: bool,
+    pub sort: u8,
 }
 impl Filter {
     pub fn bounds(&self) -> Result<(Option<Amount>, Option<Amount>)> {
@@ -288,6 +293,12 @@ pub struct Row {
     pub at: DateTime<Utc>,
     pub category: String,
     pub account: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to_account: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to_currency: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_amount: Option<Amount>,
     pub note: String,
     pub tags: Vec<String>,
     pub no_stats: bool,
@@ -315,7 +326,7 @@ impl Row {
     pub fn matches(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         q.is_empty()
-            || [&self.note, &self.category, &self.account]
+            || [&self.note, &self.category, &self.account, &self.to_account]
                 .into_iter()
                 .chain(&self.tags)
                 .any(|s| s.to_lowercase().contains(&q))
@@ -420,7 +431,7 @@ impl Draft {
     pub fn edit(row: &Row) -> Self {
         Self {
             kind: row.kind,
-            amount: number(row.amount, scale(&row.currency)),
+            amount: number(row.amount, row.places()),
             category: row.category.clone(),
             account: row.account.clone(),
             tag: row.tags.first().cloned().unwrap_or_default(),
@@ -498,6 +509,9 @@ impl Draft {
             at,
             category,
             account,
+            to_account: String::new(),
+            to_currency: String::new(),
+            to_amount: None,
             note: self.note.trim().to_owned(),
             tags: if tag.is_empty() { vec![] } else { vec![tag] },
             no_stats: self.no_stats,
@@ -506,122 +520,4 @@ impl Draft {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct LocalBook {
-    pub rows: Vec<Row>,
-    pub first: u32,
-    pub budget: Option<Amount>,
-}
-impl Default for LocalBook {
-    fn default() -> Self {
-        Self {
-            rows: vec![],
-            first: 1,
-            budget: None,
-        }
-    }
-}
-impl LocalBook {
-    pub fn save(&mut self, row: Row, editing: bool) -> Result<()> {
-        let index = self.rows.iter().position(|r| r.id == row.id);
-        match (editing, index) {
-            (false, None) => self.rows.push(row),
-            (true, Some(i)) => self.rows[i] = row,
-            _ => return Err(CHANGED),
-        }
-        self.rows.sort_by_key(|r| std::cmp::Reverse(r.at));
-        Ok(())
-    }
-    pub fn find(&self, w: Window, f: &Filter) -> Result<Page> {
-        let (min, max) = f.bounds()?;
-        let rows: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|r| {
-                w.contains(r.at)
-                    && f.kind.is_none_or(|k| k == r.kind)
-                    && (f.account.is_empty() || f.account == r.account)
-                    && (f.category.is_empty() || f.category == r.category)
-                    && (f.tag.is_empty() || r.tags.contains(&f.tag))
-                    && r.matches(&f.text)
-                    && min.is_none_or(|m| m <= r.amount)
-                    && max.is_none_or(|m| m >= r.amount)
-            })
-            .cloned()
-            .collect();
-        Ok(Page {
-            total: rows.len(),
-            rows,
-            ..Default::default()
-        })
-    }
-    pub fn report(&self, w: Window) -> Report {
-        let mut d = Report::default();
-        let mut cats = BTreeMap::<_, Amount>::new();
-        let mut days = BTreeMap::<_, (Amount, Amount)>::new();
-        for day in w.first.iter_days().take_while(|day| *day < w.limit) {
-            days.insert(day, (0, 0));
-        }
-        for row in self.rows.iter().filter(|r| w.contains(r.at) && !r.no_stats) {
-            let bucket = days.entry(Zone::Local.show(row.at).date()).or_default();
-            if row.kind == Kind::Expense {
-                bucket.1 += row.amount;
-                d.expense += row.amount;
-                *cats.entry(row.category.clone()).or_default() += row.amount;
-            } else if row.kind == Kind::Income {
-                bucket.0 += row.amount;
-                d.income += row.amount;
-            }
-            d.count += 1;
-        }
-        d.balance = d.income - d.expense;
-        d.series = days
-            .into_iter()
-            .map(|(day, (i, e))| (day.to_string(), i, e))
-            .collect();
-        d.ranks = cats.into_iter().collect();
-        d.ranks
-            .sort_by_key(|(_, amount)| std::cmp::Reverse(*amount));
-        d.ranks.truncate(10);
-        d
-    }
-    pub fn profile(&self, w: Window) -> Profile {
-        let mut out = Profile::default();
-        let mut balances = BTreeMap::<_, (Amount, Amount)>::new();
-        let mut spent = 0;
-        for r in &self.rows {
-            if !r.account.is_empty() {
-                let b = balances.entry(r.account.clone()).or_default();
-                if r.kind == Kind::Expense {
-                    b.1 += r.amount;
-                } else if r.kind == Kind::Income {
-                    b.0 += r.amount;
-                }
-            }
-            if w.contains(r.at) && r.kind == Kind::Expense && !r.no_budget {
-                spent += r.amount;
-            }
-        }
-        for (label, (income, expense)) in balances {
-            out.balances.push(Balance {
-                id: label.clone(),
-                label,
-                amount: income - expense,
-                income,
-                expense,
-                currency: "CNY".to_owned(),
-                hidden: false,
-            });
-        }
-        if let Some(amount) = self.budget {
-            out.budgets.push(Budget {
-                name: "本期预算".into(),
-                period: w.month.format(MONTH).to_string(),
-                amount,
-                spent,
-                enabled: true,
-            });
-        }
-        out
-    }
-}
+pub use super::local::LocalBook;

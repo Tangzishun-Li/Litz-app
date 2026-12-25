@@ -1,5 +1,5 @@
 //! Only desktop private storage is used here. No shared sync records.
-use super::{cloud::Pending, model::*, wire::Login};
+use super::{cloud::Pending, local::Library, model::*, wire::Login};
 use crate::shared::Store;
 use serde::{Deserialize, Serialize};
 
@@ -78,37 +78,88 @@ fn size(store: &Store) -> Result<usize> {
         None => Err(STORAGE),
     }
 }
-pub fn load(store: &Store) -> Result<LocalBook> {
+// Keep the existing page keys. The v2 envelope intentionally lacks a top-level
+// "rows" field so an older client will refuse to open it rather than lose the
+// other books on its next write. v1 remains readable until the first change.
+#[derive(Deserialize)]
+struct Envelope {
+    schema: u8,
+    active: LocalBook,
+    library: Library,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Original {
+    rows: Vec<Row>,
+    first: u32,
+    budget: Option<Amount>,
+}
+#[derive(Serialize)]
+struct Borrowed<'a> {
+    schema: u8,
+    active: &'a LocalBook,
+    library: &'a Library,
+}
+
+pub fn load_library(store: &Store) -> Result<(LocalBook, Library)> {
     let count = size(store)?;
     if count == 0 {
-        return Ok(LocalBook::default());
+        return Ok((LocalBook { id: "local-v1".into(), ..Default::default() }, Library::default()));
     }
     let mut data = String::new();
     for i in 0..count {
         data.push_str(&store.secret(&slot(i)).ok_or(STORAGE)?);
     }
-    let local: LocalBook = serde_json::from_str(&data).map_err(|_| STORAGE)?;
-    require(
-        (1..=28).contains(&local.first)
-            && local.rows.iter().all(|r| {
-                r.amount > 0
-                    && r.amount < 100_000_000_000_000
-                    && r.currency == "CNY"
-                    && r.kind != Kind::Transfer
-            }),
-        STORAGE,
-    )?;
-    Ok(local)
+    // Deserialize directly rather than through serde_json::Value to keep i128 precision.
+    let (mut local, mut shelf) = match serde_json::from_str::<Envelope>(&data) {
+        Ok(envelope) => {
+            require(envelope.schema == 2, STORAGE)?;
+            (envelope.active, envelope.library)
+        }
+        Err(_) => {
+            let original: Original = serde_json::from_str(&data).map_err(|_| STORAGE)?;
+            let v1 = LocalBook {
+                rows: original.rows, first: original.first, budget: original.budget,
+                id: "local-v1".into(), ..Default::default()
+            };
+            require(
+                v1.rows.iter().all(|r| r.currency == "CNY" && r.kind != Kind::Transfer),
+                STORAGE,
+            )?;
+            (v1, Library::default())
+        }
+    };
+    for item in std::iter::once(&mut local).chain(&mut shelf.others) {
+        item.adopt_labels()?;
+    }
+    shelf.validate(&local)?;
+    if !shelf.pinned.is_empty() {
+        let pinned = shelf.pinned.clone();
+        shelf.switch(&mut local, &pinned)?;
+    }
+    Ok((local, shelf))
 }
+
+pub fn load(store: &Store) -> Result<LocalBook> {
+    load_library(store).map(|(book, _)| book)
+}
+
+#[cfg(test)]
 pub fn save(store: &mut Store, book: &LocalBook) -> Result<()> {
+    save_library(store, book, &Library::default())
+}
+
+pub fn save_library(store: &mut Store, book: &LocalBook, library: &Library) -> Result<()> {
+    library.validate(book)?;
     let previous = size(store)?;
-    let data = serde_json::to_string(book).map_err(|_| STORAGE)?;
+    let data = serde_json::to_string(&Borrowed { schema: 2, active: book, library })
+        .map_err(|_| STORAGE)?;
     let mut values = vec![];
     let mut rest = data.as_str();
     while !rest.is_empty() {
         require(
             values.len() < MAX_PAGES,
-            "本机账本超出 32 MiB，原记录已保留。",
+            "本机账本与附件合计超出 32 MiB，原记录已保留。",
         )?;
         let mut end = rest.len().min(PAGE_BYTES);
         while !rest.is_char_boundary(end) {

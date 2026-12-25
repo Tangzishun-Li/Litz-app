@@ -81,6 +81,7 @@ pub enum View {
     Profile(Profile),
 }
 pub struct Loaded {
+    pub local_currency: String,
     pub context: Option<Context>,
     pub query: Query,
     pub window: Window,
@@ -96,6 +97,7 @@ impl Loaded {
             Tab::Profile => View::Profile(book.profile(w)),
         };
         Ok(Self {
+            local_currency: book.currency.clone(),
             context: None,
             query,
             window: w,
@@ -110,7 +112,7 @@ impl Loaded {
     pub fn currency(&self) -> &str {
         self.context
             .as_ref()
-            .map_or("CNY", |c| c.book.currency.as_str())
+            .map_or(self.local_currency.as_str(), |c| c.book.currency.as_str())
     }
 }
 
@@ -125,6 +127,7 @@ pub struct Read {
     pub previous: Option<(Context, Page)>,
 }
 pub enum Task {
+    Operations(Box<(Context, super::cloud_ops::Request)>),
     List,
     Read(Box<Read>),
     Review(Pending),
@@ -132,6 +135,7 @@ pub enum Task {
     Post(Box<Write>, Pending),
 }
 pub enum Reply {
+    Operations(Box<super::cloud_ops::Outcome>),
     Catalog(Catalog),
     Loaded(Box<Loaded>),
     Checked(Box<Write>, Pending),
@@ -189,6 +193,7 @@ async fn read<W: Wire>(
         }
     };
     Ok(Reply::Loaded(Box::new(Loaded {
+        local_currency: String::new(),
         context: Some(ctx),
         query,
         window: w,
@@ -199,6 +204,11 @@ async fn read<W: Wire>(
 async fn execute<W: Wire>(wire: W, task: Task) -> Result<Reply> {
     let mut s = Session::open(wire).await?;
     match task {
+        Task::Operations(job) => {
+            let (ctx, request) = *job;
+            let result = super::cloud_ops::run(&mut s, &ctx, request).await?;
+            Ok(Reply::Operations(Box::new(result)))
+        }
         Task::List => Ok(Reply::Catalog(data::catalog(
             &s.call(Tool::Context, json!({})).await?,
         )?)),

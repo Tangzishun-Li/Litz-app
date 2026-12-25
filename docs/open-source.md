@@ -67,7 +67,9 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 
 ## 外部程序
 
-[蜜蜂记账](beecount.md)按 BeeCount Cloud [1.11.0 的 MCP 协议](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/docs/MCP.md)独立实现客户端，原版 App 和云端服务由用户单独取得。Litz 未复制或分发上游实现、图标或程序。服务使用条件见 [BeeCount Cloud 许可](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/LICENSE)。
+[蜜蜂记账](beecount.md)的 [Android 客户端](../app/src/main/java/site/litzs/pulse/beecount/)和 [Rust 桌面客户端](../desktop/src/pages/ledger/)独立实现本机多账本、周期记账、文件交换与小组件。云端接入依据 BeeCount Cloud [1.11.0 的 MCP 协议](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/docs/MCP.md)及该版本的[工具与资源定义](https://github.com/TNT-Likely/BeeCount-Cloud/tree/7335486757c5f30cfbe3eb6d3c640e39cb24800e/src/mcp)。具体权限与调用范围见[协议说明](beecount.md#协议与验收)。原版 App 和云端服务由用户单独取得。Litz 未复制或分发上游实现、图标或程序。服务使用条件见 [BeeCount Cloud 许可](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/LICENSE)。
+
+本机账本的[跨端加密流水同步](beecount.md#跨端加密流水同步)可选用用户自行配置的 HTTPS WebDAV 文件或 S3 兼容对象。该文件采用 Litz 自己的交换格式，不依赖 BeeCount Cloud。存储服务及对应账号由用户自行提供。
 
 服务端镜像的 Python 依赖列在 [requirements.txt](../selfhost/requirements.txt)。可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 通过单独的容器运行。RustDesk、FreshRSS、RSSHub、Codex 客户端与各用量服务由用户自行配置。请遵守其许可、账号条件和内容授权范围。
 

@@ -430,6 +430,15 @@ fn setup_choices(ui: &mut Ui) -> Option<Setup> {
 }
 
 impl Nodes {
+    pub(crate) fn renewals(&self) -> Vec<(&'static str, String, Option<NaiveDate>)> {
+        self.data.plans.iter().map(|plan| {
+            let day = plan.expires().filter(|&at| at > 0)
+                .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                .map(|at| at.with_timezone(&Local).date_naive());
+            ("节点", plan.label.clone(), day)
+        }).chain(self.data.owned.iter().map(|item| ("设备", item.label.clone(), None))).collect()
+    }
+
     pub fn back(&mut self) -> bool {
         self.edit.take().is_some() || self.import.take().is_some() || self.delete.take().is_some()
     }

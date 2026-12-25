@@ -227,7 +227,7 @@ fn remote_failure(v: &V) -> &'static str {
     .any(|s| message.contains(s))
     {
         OWNER
-    } else if message.contains("cursor_invalidated") {
+    } else if message.contains("cursor_invalidated") || message.contains("revision_conflict") {
         CHANGED
     } else if [
         "required scope",
@@ -273,6 +273,7 @@ fn payload(mut v: V) -> Result<V> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Context,
     Month,
@@ -280,6 +281,24 @@ pub enum Tool {
     Balances,
     Budgets,
     Create,
+    Entry,
+    Update,
+    Delete,
+    Account,
+    Category,
+    Tag,
+    Budget,
+    Ledger,
+    Members,
+    Analyze,
+    Upload,
+    Plan,
+    PlanFile,
+    History,
+    Record,
+    Import,
+    Undo,
+    Export,
 }
 impl Tool {
     fn name(self) -> &'static str {
@@ -290,6 +309,24 @@ impl Tool {
             Self::Balances => "get_account_balances",
             Self::Budgets => "list_budgets",
             Self::Create => "create_transaction",
+            Self::Entry => "get_transaction",
+            Self::Update => "update_transaction",
+            Self::Delete => "delete_transaction",
+            Self::Account => "manage_account",
+            Self::Category => "manage_category",
+            Self::Tag => "manage_tag",
+            Self::Budget => "manage_budget",
+            Self::Ledger => "manage_ledger",
+            Self::Members => "list_ledger_members",
+            Self::Analyze => "analyze_transactions",
+            Self::Upload => "upload_attachment",
+            Self::Plan => "preview_import",
+            Self::PlanFile => "preview_import_file",
+            Self::History => "list_workflow_records",
+            Self::Record => "get_workflow_record",
+            Self::Import => "execute_import_plan",
+            Self::Undo => "undo_import_plan",
+            Self::Export => "export_transactions",
         }
     }
 }
@@ -331,6 +368,14 @@ impl<W: Wire> Session<W> {
         }
         require(reply["result"].is_object(), INVALID)?;
         Ok(reply["result"].take())
+    }
+    pub async fn resource(&mut self, group: &str, id: &str) -> Result<V> {
+        require(matches!(group, "attachments" | "exports") && super::cloud_ops::safe_id(id), INVALID)?;
+        let uri = format!("beecount://{group}/{id}");
+        let mut reply = self.rpc("resources/read", json!({"uri":uri})).await?;
+        require(reply["contents"].as_array().is_some_and(|v| v.len() == 1)
+            && reply["contents"][0]["uri"] == uri, INVALID)?;
+        Ok(reply["contents"][0].take())
     }
     pub async fn call(&mut self, tool: Tool, args: V) -> Result<V> {
         payload(

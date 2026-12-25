@@ -194,6 +194,10 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".widget.ReadingPin" android:exported="false" />
+        <receiver android:name=".widget.BeeWidget" android:label="蜜蜂记账 · 快速记一笔" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_bee"/>
+        </receiver>
         <receiver android:name=".widget.QuotaRefreshReceiver" android:exported="false"/>
         <receiver android:name=".widget.QuotaWidgetProvider" android:label="@string/quota_widget" android:exported="true">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>

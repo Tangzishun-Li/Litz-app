@@ -20,7 +20,7 @@ enum class Part(val title: String, val explanation: String) {
     BLOG("博客工作室", "文章、草稿与发布记录"),
     INTERESTS("兴趣馆", "跨平台收藏、项目动态与兴趣时间线"),
     READ_YOU("RSS 阅读", "最新文章、离线阅读、星标与发现"),
-    BEECOUNT("蜜蜂记账", "自建账本、收支统计、租金流水与记一笔");
+    BEECOUNT("蜜蜂记账", "本机和云端账本、资产、预算、周期账单与桌面速记");
 
     fun enabled(ctx: Context): Boolean {
         val parts = ctx.getSharedPreferences("sections_v3", 0)
@@ -42,6 +42,8 @@ enum class Part(val title: String, val explanation: String) {
         if (this == BEECOUNT) {
             site.litzs.pulse.beecount.BeeSessions.change(app, enabled)
             revision.update { it + 1 }
+            site.litzs.pulse.beecount.BeeLocalSchedule.change(app, enabled)
+            BeeWidget.changed(app, enabled)
             return
         }
         val repo = SettingsRepository(app)

@@ -19,6 +19,7 @@ pub(super) struct Prefs {
     pub dock: [Page; 3],
     pub cards: Vec<Page>,
     pub floating: Vec<Page>,
+    pub ledger_card: u8,
     pub start: Page,
     pub recent: Vec<Page>,
     pub theme: Theme,
@@ -34,6 +35,7 @@ impl Default for Prefs {
             dock: DEFAULT_DOCK,
             cards: vec![Books, Music, Feeds, Interests, Devices, Ai],
             floating: Vec::new(),
+            ledger_card: 0,
             start: Home,
             recent: Vec::new(),
             theme: Theme::Auto,
@@ -65,7 +67,9 @@ impl Prefs {
                 keep
             });
         }
-        prefs.floating.retain(|p| *p != Ledger);
+        if prefs.ledger_card > 3 || !store.enabled("ledger") {
+            prefs.ledger_card = 0;
+        }
         prefs.floating.truncate(4);
         prefs.recent.truncate(8);
         prefs.zoom = prefs.zoom.clamp(85, 140);

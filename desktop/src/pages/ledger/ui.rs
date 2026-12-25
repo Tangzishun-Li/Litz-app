@@ -1,6 +1,27 @@
 use super::*;
+mod home;
+mod input_form;
+mod insights;
+mod manager;
+mod transactions;
 use egui::{vec2, Align2, Button, Color32, FontId, Frame, RichText, Sense, TextEdit, Ui};
 use std::collections::BTreeSet;
+
+/// Data-only summaries live in the current page session. Never persist them in egui memory.
+#[derive(Default)]
+pub struct LocalCache {
+    overview: Option<home::Overview>,
+    analysis: Option<insights::Analysis>,
+    transactions: Option<transactions::Matches>,
+}
+
+fn named(icon: &str, name: &str) -> String {
+    if icon.is_empty() || name.contains(icon) {
+        name.to_owned()
+    } else {
+        format!("{icon}  {name}")
+    }
+}
 
 const TEAL: Color32 = Color32::from_rgb(16, 121, 105);
 const SEA: Color32 = Color32::from_rgb(99, 217, 185);
@@ -21,16 +42,16 @@ fn expense(ui: &Ui) -> Color32 {
         CLAY
     }
 }
-fn muted(ui: &mut Ui, text: impl Into<String>) {
+pub(super) fn muted(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).size(13.).weak());
 }
-fn title(ui: &mut Ui, text: impl Into<String>) {
+pub(super) fn title(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).size(18.).strong());
 }
-fn button(ui: &mut Ui, label: &str) -> bool {
+pub(super) fn button(ui: &mut Ui, label: &str) -> bool {
     ui.add(Button::new(label).min_size(vec2(0., 30.))).clicked()
 }
-fn primary(ui: &mut Ui, label: &str) -> bool {
+pub(super) fn primary(ui: &mut Ui, label: &str) -> bool {
     ui.add(
         Button::new(RichText::new(label).strong().color(Color32::WHITE))
             .fill(TEAL)
@@ -39,7 +60,7 @@ fn primary(ui: &mut Ui, label: &str) -> bool {
     )
     .clicked()
 }
-fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     let fill = if ui.visuals().dark_mode {
         ui.visuals().faint_bg_color
     } else {
@@ -62,7 +83,7 @@ fn private_edit(ui: &mut Ui, edit: TextEdit<'_>) -> egui::Response {
     output.state.store(ui.ctx(), output.response.id);
     output.response
 }
-fn input(ui: &mut Ui, name: &str, s: &mut String, hint: &str, limit: usize) {
+pub(super) fn input(ui: &mut Ui, name: &str, s: &mut String, hint: &str, limit: usize) {
     muted(ui, name);
     private_edit(
         ui,
@@ -72,7 +93,7 @@ fn input(ui: &mut Ui, name: &str, s: &mut String, hint: &str, limit: usize) {
             .char_limit(limit),
     );
 }
-fn select(
+pub(super) fn select(
     ui: &mut Ui,
     name: &str,
     selected: &mut String,
@@ -95,7 +116,7 @@ fn select(
             }
         });
 }
-fn pair(ui: &mut Ui, name: &str, value: &str) {
+pub(super) fn pair(ui: &mut Ui, name: &str, value: &str) {
     ui.horizontal_wrapped(|ui| {
         muted(ui, name);
         ui.label(value);
@@ -111,7 +132,10 @@ impl Ledger {
         let busy = self.worker.is_some();
         let id = (
             self.sheet,
+            self.desk.panel,
+            self.local.id.clone(),
             self.loaded.as_ref().map(|v| (v.query.tab, v.window.month)),
+            self.cloud_ops.scroll_id(),
         );
         egui::ScrollArea::vertical()
             .id_salt(("ledger", id))
@@ -140,6 +164,15 @@ impl Ledger {
                     muted(ui, "资料已保留。请检查存储后离开并重新进入。");
                     return;
                 }
+                if self.sheet == Sheet::Exchange {
+                    if !matches!(action, Action::Back) {
+                        self.exchange_ui(ui, cx.store);
+                    }
+                    return;
+                }
+                if self.cloud_controls(ui, cx.store) {
+                    return;
+                }
                 let Some(view) = self.loaded.as_deref() else {
                     return;
                 };
@@ -154,6 +187,26 @@ impl Ledger {
                         });
                     }
                     match self.sheet {
+                        Sheet::Exchange => {}
+                        Sheet::Manage => {
+                            manager::editor(ui, &mut self.desk, &self.local, &mut action)
+                        }
+                        Sheet::Main if view.context.is_none() => {
+                            home::workspace(
+                                ui,
+                                view,
+                                &self.local,
+                                &self.library,
+                                &mut self.desk,
+                                &mut self.form,
+                                self.saved.as_ref(),
+                                pending.is_some(),
+                                self.synthetic,
+                                cx.query,
+                                self.shown,
+                                &mut action,
+                            );
+                        }
                         Sheet::Main => {
                             ui.horizontal_wrapped(|ui| {
                                 if view.context.is_some() && button(ui, "回到本机") {
@@ -213,10 +266,29 @@ impl Ledger {
                                 action = Action::Unlink;
                             }
                         }),
-                        Sheet::Choose => choose(ui, &self.catalog, &mut action),
+                        Sheet::Choose => {
+                            choose(ui, &self.catalog, &mut action);
+                            if let Some(saved) = &self.saved {
+                                cloud_ops::shared_ledger_links(ui, &saved.login, self.synthetic);
+                            }
+                        }
                         Sheet::Settings => card(ui, |ui| {
-                            title(ui, "本机账本");
-                            muted(ui, "人民币 · 系统时区 · 仅保存在这台电脑");
+                            title(ui, &self.local.name);
+                            muted(
+                                ui,
+                                format!("{} · 系统时区 · 仅保存在这台电脑", self.local.currency),
+                            );
+                            let mut on = self.form.reminder.is_some();
+                            if ui.checkbox(&mut on, "当天未记账时提醒我").changed() {
+                                self.form.reminder = on.then_some(20);
+                            }
+                            if let Some(hour) = &mut self.form.reminder {
+                                ui.horizontal_wrapped(|ui| {
+                                    muted(ui, "每天");
+                                    ui.add(egui::DragValue::new(hour).range(0..=23));
+                                    muted(ui, "时后，应用运行期间提醒一次");
+                                });
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("每月开始日");
                                 ui.add(egui::DragValue::new(&mut self.form.first).range(1..=28));
@@ -226,7 +298,7 @@ impl Ledger {
                                 "每期支出预算",
                                 &mut self.form.budget,
                                 "留空取消预算",
-                                13,
+                                15,
                             );
                             if primary(ui, "保存并回到本期") {
                                 action = Action::Apply;
@@ -234,11 +306,36 @@ impl Ledger {
                         }),
                         Sheet::Edit => {
                             if let Some(d) = &mut self.form.draft {
-                                editor(ui, d, view, &self.local, &mut action);
+                                if view.context.is_some() {
+                                    editor(ui, d, view, &self.local, &mut action);
+                                } else {
+                                    input_form::edit(
+                                        ui,
+                                        d,
+                                        &mut self.form.entry,
+                                        &self.local,
+                                        self.synthetic,
+                                        &mut action,
+                                    );
+                                }
                             }
                         }
                         Sheet::Filter => {
                             filters(ui, &mut self.form.filter, view, &self.local, &mut action)
+                        }
+                        Sheet::Detail | Sheet::Preview | Sheet::Remove
+                            if view.context.is_none() =>
+                        {
+                            if let Some(row) = &self.form.row {
+                                input_form::detail(
+                                    ui,
+                                    row,
+                                    &self.form.entry,
+                                    &self.local,
+                                    self.sheet,
+                                    &mut action,
+                                );
+                            }
                         }
                         Sheet::Detail | Sheet::Preview | Sheet::Remove => {
                             if let Some(row) = &self.form.row {
@@ -750,7 +847,7 @@ fn options(v: &Loaded, local: &LocalBook, draft_kind: Option<Kind>) -> Options {
                     .map(|r| &r.category)
                     .collect(),
             ),
-            accounts: list(local.rows.iter().map(|r| &r.account).collect()),
+            accounts: list(local.accounts.iter().map(|r| &r.name).collect()),
             tags: list(local.rows.iter().flat_map(|r| &r.tags).collect()),
         }
     }
@@ -876,9 +973,7 @@ fn filters(ui: &mut Ui, f: &mut Filter, v: &Loaded, local: &LocalBook, a: &mut A
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut f.kind, None, "全部");
             for k in [Kind::Expense, Kind::Income, Kind::Transfer] {
-                if k != Kind::Transfer || v.context.is_some() {
-                    ui.selectable_value(&mut f.kind, Some(k), k.label());
-                }
+                ui.selectable_value(&mut f.kind, Some(k), k.label());
             }
         });
         ui.checkbox(&mut f.rent, "只看租金流水");
@@ -892,6 +987,8 @@ fn filters(ui: &mut Ui, f: &mut Filter, v: &Loaded, local: &LocalBook, a: &mut A
         muted(ui, "原币金额绝对值，含上下限。");
         if v.context.is_some() {
             muted(ui, "点击查询将向账本服务发送关键词及筛选条件。");
+        } else {
+            transactions::dates(ui, f);
         }
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "查询流水") {
@@ -1060,7 +1157,7 @@ fn detail(ui: &mut Ui, r: &Row, v: &Loaded, sheet: Sheet, saved: Option<&Saved>,
                     *a = Action::Remove;
                 }
             }
-            _ => muted(ui, "如需修改或删除，请在原版操作。"),
+            _ => muted(ui, "可在上方查看云端最新记录与附件。"),
         });
     });
 }
@@ -1150,7 +1247,7 @@ fn login(ui: &mut Ui, login: &mut Login, a: &mut Action, linked: bool, synthetic
             }
         });
         ui.collapsing("如何获取令牌与私有连接串",|ui|{
-            ui.label("在 BeeCount Cloud 的设置 → 开发者中为本机新建令牌。查账只需 mcp:read，个人账本记账另需 mcp:write。共享账本只读。");
+            ui.label("在 BeeCount Cloud 的设置 → 开发者中为本机新建令牌。查账只需 mcp:read。个人账本管理另需 mcp:write，可修改或删除记录。共享账本只读。");
             ui.label("私有直连仅接受 LITZBEE1|IPv4|47127|叶证书 SHA-256 小写十六进制指纹。请先从可信渠道核对 IP 和指纹。");
             ui.label("更换目标后请重新输入令牌。验证通过才保存，浏览器不会收到令牌。");
         });
@@ -1159,18 +1256,40 @@ fn login(ui: &mut Ui, login: &mut Login, a: &mut Action, linked: bool, synthetic
 
 fn review(ui: &mut Ui, p: &Pending, checked: &mut bool, a: &mut Action) {
     card(ui, |ui| {
-        title(ui, "核对云账本流水");
+        let operation = p.key.starts_with("cloud:");
+        title(
+            ui,
+            if operation {
+                "核对云端操作"
+            } else {
+                "核对云账本流水"
+            },
+        );
         pair(ui, "账本", &p.title);
-        pair(ui, p.kind.label(), &money(p.amount, &p.currency));
+        if !operation {
+            pair(ui, p.kind.label(), &money(p.amount, &p.currency));
+        }
         let at = p
             .zone
             .parse()
             .map(Zone::Service)
             .map(|z| format!("{}  {}", z.show(p.at).format(FORMAT), p.zone))
             .unwrap_or_else(|_| p.at.to_rfc3339());
-        pair(ui, "发生时间", &at);
-        ui.label("提交结果未确认。请核对原始流水，查无记录不代表未入账。");
-        if button(ui, "查看交易当分钟的流水") {
+        pair(
+            ui,
+            if operation {
+                "提交时间"
+            } else {
+                "发生时间"
+            },
+            &at,
+        );
+        ui.label(if operation {
+            "请核对原账本的流水或管理项。附件可能已上传，导入可能部分完成。请勿直接重复操作。"
+        } else {
+            "提交结果未确认。请核对原始流水，查无记录不代表未入账。"
+        });
+        if !operation && button(ui, "查看交易当分钟的流水") {
             *a = Action::Review;
         }
         ui.checkbox(checked, "我已核对原账本并确认结果");
