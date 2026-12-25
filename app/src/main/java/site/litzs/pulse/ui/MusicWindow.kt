@@ -287,7 +287,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                         alpha = window.coverAlpha
                     }) { key(song.key) { Cover(song, 44.dp) } }
                 }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).testTag("player-strip-meta")) {
                     Strong(song.name, 15, Color.White)
                     Small(when {
                         held && tucked >= .78f -> "松开隐藏"
@@ -299,7 +299,9 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                         deck.loading -> "正在缓冲"
                         deck.ended -> "播放结束"
                         else -> song.artist.ifBlank { song.provider } +
-                            if (width > 354.dp && density.fontScale < 1.2f) "  ·  " + clockText(deck.position) else ""
+                            if (width > 354.dp && density.fontScale < 1.2f)
+                                "  ·  " + clockText(deck.position) + " / " + clockText(deck.duration)
+                            else ""
                     }, if (deck.error.isEmpty()) Cloud else Apricot, lines = 1)
                 }
             }
@@ -333,7 +335,8 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().padding(horizontal = 15.dp).align(Alignment.BottomCenter).height(2.dp).background(Color.White.copy(.14f))) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 15.dp).align(Alignment.BottomCenter).height(2.dp)
+            .background(Color.White.copy(.14f)).testTag("player-strip-progress")) {
             val position = if (deck.duration > 0) deck.position.toFloat() / deck.duration else 0f
             Box(Modifier.fillMaxHeight().fillMaxWidth(position.coerceIn(0f,1f)).background(Foam))
         }

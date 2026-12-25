@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
@@ -20,6 +21,11 @@ import kotlinx.coroutines.runBlocking
 import org.junit.*
 import okhttp3.ResponseBody.Companion.toResponseBody
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.FlagBatch
+import site.litzs.pulse.rss.ReaderRemote
+import site.litzs.pulse.rss.ReaderSession
+import site.litzs.pulse.rss.readerDatabase
+import site.litzs.pulse.rss.readerScope
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 import site.litzs.pulse.reader.RuleStore
@@ -135,6 +141,13 @@ class GalleryTest {
             }
         }
         val status=PulseUi(fresh=true,index=PulseService.cachedFeeds(c))
+        val rssAccount = readerScope("gallery", "synthetic", java.util.UUID.randomUUID().toString())
+        val rssSession = runBlocking {
+            ReaderSession(c, GalleryRssRemote(rssAccount)).also {
+                it.sync(rssAccount, null)
+                it.open()
+            }
+        }
         val images=linkedMapOf("home" to Destination.HOME,"devices" to Destination.DEVICES,
             "library" to Destination.LIBRARY,"widgets" to Destination.WIDGETS,"settings" to Destination.SETTINGS,
             "feeds" to Destination.RSS,"books" to Destination.BOOKS,"traffic" to Destination.TRAFFIC,
@@ -173,6 +186,58 @@ class GalleryTest {
                 }
                 else if(extra==3) NasListening({}) {_,_->}
                 else if(extra==4) OfflinePanel(demos){}
+                else if(extra==5) {
+                    val now = remember { System.currentTimeMillis() / 1000 }
+                    val detailUi = remember {
+                        PulseUi(
+                            fresh = true,
+                            fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
+                        )
+                    }
+                    Box(Modifier.fillMaxSize().testTag("b5-device-detail-page")) {
+                        DeviceDetail(
+                            SettingsState(
+                                fleet = Fleet.parse(
+                                    """{"now":$now,"nodes":{"seoul":{"seen":$now,"online":true,"cpu":37.5,"memory":62,"disk":48,"cores":8,"memory_gb":16,"disk_gb":512,"uptime":123456,"rx":1024,"tx":2048}}}"""
+                                ),
+                                loaded = true,
+                                serverLabels = mapOf("seoul" to "合成首尔节点"),
+                            ),
+                            "seoul",
+                            {},
+                            detailUi,
+                        )
+                    }
+                }
+                else if(extra==6) {
+                    key("b5-playback-home") {
+                        CompositionLocalProvider(LocalMusicWindow provides musicWindow) {
+                            GlobalPlayback(musicWindow, root = true, musicPage = false) {
+                                Column(
+                                    Modifier.fillMaxSize().background(Paper)
+                                        .testTag("b5-playback-home")
+                                        .windowInsetsPadding(WindowInsets.systemBars.only(
+                                            WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                                ) {
+                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                        Workspace(state, status, {}, false)
+                                    }
+                                    Dock(Destination.HOME) {}
+                                }
+                            }
+                        }
+                    }
+                }
+                else if(extra==7) {
+                    Box(
+                        Modifier.fillMaxSize().background(Paper)
+                            .windowInsetsPadding(WindowInsets.systemBars)
+                            .testTag("b5-rss-list-page"),
+                    ) {
+                        ReaderInbox(rssSession, "合成阅读", {}, embedded = true, resume = false,
+                            syncFirst = false, consumed = {}, accounts = {})
+                    }
+                }
                 else if (start) StartingPanel()
                 else key(target) {
                     Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
@@ -208,6 +273,21 @@ class GalleryTest {
                 }
             }
         }
+        val capturedFrameDigests = mutableMapOf<String, String>()
+        fun frameDigest(image: Bitmap): String {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val stepX = maxOf(1, image.width / 48)
+            val stepY = maxOf(1, image.height / 80)
+            val pixel = java.nio.ByteBuffer.allocate(4)
+            for (y in 0 until image.height step stepY) {
+                for (x in 0 until image.width step stepX) {
+                    pixel.clear()
+                    pixel.putInt(image.getPixel(x, y))
+                    md.update(pixel.array())
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
         fun capture(name:String){
             // The source-management bottom sheet owns its own window and focus.
             if (name=="home") ui.waitUntil(12_000L) {
@@ -237,8 +317,21 @@ class GalleryTest {
                 try {
                     val colors=mutableSetOf<Int>()
                     for(y in 1..22) for(x in 1..14) colors+=bmp.getPixel(bmp.width*x/15,bmp.height*y/23)
-                    if (colors.size>=6 && readableStatus(bmp)) {
-                        File(output,"$name.png").outputStream().use{bmp.compress(Bitmap.CompressFormat.PNG,100,it)}
+                    val minimumColors = if (name.startsWith("b5-")) 12 else 6
+                    if (colors.size >= minimumColors && readableStatus(bmp)) {
+                        val digest = frameDigest(bmp)
+                        if (name.startsWith("b5-")) {
+                            val duplicate = capturedFrameDigests.entries.firstOrNull { it.value == digest }
+                            check(duplicate == null) {
+                                "Duplicate frame for $name matches ${duplicate?.key}"
+                            }
+                        }
+                        capturedFrameDigests[name] = digest
+                        File(output,"$name.png").outputStream().use {
+                            check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) {
+                                "PNG encode failed for $name"
+                            }
+                        }
                         return
                     }
                 } finally { bmp.recycle() }
@@ -332,7 +425,22 @@ class GalleryTest {
         ui.onNodeWithText("潮间带").assertIsDisplayed()
         homePlaylists.performScrollToIndex(0)
         ui.onNodeWithText("夜航电台").assertIsDisplayed()
+        ui.onNodeWithTag("player-strip-meta", useUnmergedTree = true).assertIsDisplayed()
         capture("music")
+        ui.runOnIdle { extra = 6 }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("b5-playback-home").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("music-strip").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("b5-playback-home").assertIsDisplayed()
+        ui.onNodeWithTag("music-home-mixes").assertDoesNotExist()
+        ui.onNodeWithTag("music-strip", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithTag("player-strip-meta", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithTag("player-strip-progress", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNode(
+            hasText("潮汐信笺") and hasAnyAncestor(hasTestTag("music-strip")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        capture("b5-playback-bar")
+        ui.runOnIdle { extra = 0 }
         ui.runOnIdle { musicWindow.hide() }
         ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-strip").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithTag("music-reveal").assertIsDisplayed()
@@ -493,6 +601,41 @@ class GalleryTest {
             PlaybackTransport.fixture=null
             NasAccess.forget(c,NasRoute.HOME)
         }
+        ui.runOnIdle { extra = 5 }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("b5-device-detail-page").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("device-detail").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("合成首尔节点").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("device-detail").assertIsDisplayed()
+        ui.onNodeWithText("合成首尔节点").assertIsDisplayed()
+        ui.onNodeWithTag("device-detail-summary").assertIsDisplayed()
+        assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().all { it.boundsInRoot.height > 0f })
+        ui.onNodeWithText("已离线").assertDoesNotExist()
+        ui.onNodeWithText("上次记录").assertDoesNotExist()
+        ui.onNodeWithText("采样已过期").assertDoesNotExist()
+        assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
+        capture("b5-device-detail")
+        ui.onNodeWithTag("device-detail").performScrollToNode(hasText("资源明细"))
+        ui.onNodeWithText("资源明细").assertIsDisplayed()
+        ui.onNodeWithText("处理器").assertIsDisplayed()
+        assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
+        ui.runOnIdle { extra = 0 }
+        ui.runOnIdle { extra = 7 }
+        ui.waitUntil(12_000) { ui.onAllNodesWithTag("b5-rss-list-page").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-inbox").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(12_000) { ui.onAllNodesWithText(GalleryRssRemote.TITLE).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("b5-rss-list-page").assertIsDisplayed()
+        ui.onNodeWithTag("rss-inbox").assertIsDisplayed()
+        ui.onNodeWithTag("rss-list-count").assertIsDisplayed().assertTextContains("1 未读 · 1 篇")
+        ui.onNodeWithText(GalleryRssRemote.TITLE).assertIsDisplayed()
+        ui.onAllNodesWithTag("rss-story-row").assertCountEquals(1)
+        ui.onNodeWithText("这里还没有文章").assertDoesNotExist()
+        ui.onNodeWithText("从喜欢的来源开始").assertDoesNotExist()
+        ui.onNodeWithText("此范围暂时没有更多文章").assertDoesNotExist()
+        capture("b5-rss-list")
+        ui.runOnIdle { extra = 0 }
+        runCatching { rssSession.stop() }
+        android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, rssAccount))
         ui.runOnIdle { target = Destination.HOME }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("查看统计").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("查看统计").performScrollTo().performClick()
@@ -613,4 +756,25 @@ class GalleryTest {
             check(text.contains(required)) { "widget gallery missing $required" }
         }
     }
+}
+
+private class GalleryRssRemote(override val account: String) : ReaderRemote {
+    override var writable: Boolean = true
+    override val localOnly: Boolean = true
+    override fun current(): Boolean = true
+    private val now = System.currentTimeMillis() / 1000
+    private val story = RssEntry(
+        "gallery-story-1", 81L, TITLE, "",
+        now - 300, "合成摘要：沿着河岸记录清晨的光线与潮位。仅用于界面截图。", true, false,
+    )
+
+    override suspend fun directory() = RssSnapshot(
+        listOf(FeedCategory(9, "自然笔记")),
+        listOf(Feed(81, "河岸观察", "", 0, false, 9)),
+        now,
+    )
+    override suspend fun fetch(query: RssQuery, directory: RssSnapshot) = RssBatch(listOf(story), null)
+    override suspend fun submit(batch: FlagBatch): Set<String> = batch.ids
+
+    companion object { const val TITLE = "初冬，跟着潮水去看白鹭" }
 }

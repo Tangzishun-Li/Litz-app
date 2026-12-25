@@ -13,6 +13,23 @@ fn context(store: &mut Store) -> Context<'_> {
         query: "",
     }
 }
+
+#[test]
+fn b5_mini_player_fixture_reports_playback_state_without_audio_device() {
+    assert_eq!(
+        super::controls::mini_byline("合成歌手", true, false, "本地"),
+        "合成歌手  ·  正在缓冲",
+    );
+    assert_eq!(
+        super::controls::mini_byline("", false, true, "本地"),
+        "播放中 · 本地",
+    );
+    assert_eq!(
+        super::controls::mini_byline("合成歌手", false, false, "飞牛"),
+        "合成歌手  ·  已暂停 · 飞牛",
+    );
+}
+
 fn recording(title: &str) -> Track {
     let mut t = fixture(title);
     t.source = Source::Local("synthetic-do-not-export/song.wav".into());

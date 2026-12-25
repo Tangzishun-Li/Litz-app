@@ -721,6 +721,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, cx));
             });
             assert!(!output.shapes.is_empty());
+            output
         };
         for panel in [
             Panel::Articles,
@@ -731,6 +732,12 @@ mod tests {
             feeds.panel = panel;
             frame(&mut feeds, &mut cx, 520.);
         }
+        feeds.panel = Panel::Articles;
+        let out = frame(&mut feeds, &mut cx, 520.);
+        assert!(out.shapes.iter().any(|item| match &item.shape {
+            egui::Shape::Text(text) => text.galley.text() == "当前 1 篇 · 未读 1 篇",
+            _ => false,
+        }));
         feeds.open_article(&ctx, cx.store, &key, vec![key.clone()]);
         frame(&mut feeds, &mut cx, 860.);
         assert!(feeds.reader.is_some());

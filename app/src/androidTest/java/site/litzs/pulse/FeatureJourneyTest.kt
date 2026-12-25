@@ -91,6 +91,8 @@ class FeatureJourneyTest {
         up()
         enter("桌面小组件","款样式",true)
         up()
+        ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText("设备与巡检"))
+        ui.onNodeWithText("设备与巡检").assertIsDisplayed()
         enter("设备管理","台已登记",true)
         up()
         enter("模块与底部导航","点名称进入",true)
