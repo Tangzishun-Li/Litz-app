@@ -81,6 +81,7 @@ pub enum View {
     Profile(Profile),
 }
 pub struct Loaded {
+    pub local_currency: String,
     pub context: Option<Context>,
     pub query: Query,
     pub window: Window,
@@ -96,6 +97,7 @@ impl Loaded {
             Tab::Profile => View::Profile(book.profile(w)),
         };
         Ok(Self {
+            local_currency: book.currency.clone(),
             context: None,
             query,
             window: w,
@@ -110,7 +112,7 @@ impl Loaded {
     pub fn currency(&self) -> &str {
         self.context
             .as_ref()
-            .map_or("CNY", |c| c.book.currency.as_str())
+            .map_or(self.local_currency.as_str(), |c| c.book.currency.as_str())
     }
 }
 
@@ -189,6 +191,7 @@ async fn read<W: Wire>(
         }
     };
     Ok(Reply::Loaded(Box::new(Loaded {
+        local_currency: String::new(),
         context: Some(ctx),
         query,
         window: w,

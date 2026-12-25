@@ -351,6 +351,7 @@ pub fn page(data: &V, ctx: &Context, w: Window, f: &Filter) -> Result<Page> {
             },
             category: field(item, "category_name").into(),
             account,
+            to_account: String::new(),
             note: field(item, "note").into(),
             tags: tags.into_iter().collect(),
             no_stats: item["exclude_from_stats"] == true,

@@ -1,0 +1,211 @@
+//! Local input helpers. Cloud drafts continue to use the server dictionary and scope checks.
+use super::{
+    local::{id, Plan, Receipt, CYCLES, MONEY_LIMIT},
+    model::*,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use chrono::{NaiveDate, Utc};
+use std::io::{Cursor, Read};
+
+const IMAGE_ERROR: &str = "请选择不超过 4 MiB 且可解码的 PNG、JPEG 或 WebP 小票。";
+const CALC_ERROR: &str = "请输入正数，或用加、减、乘、除计算金额。";
+const LIMIT: usize = 4 * 1024 * 1024;
+
+/// Checked integer math with four internal decimal places and standard operator precedence.
+pub fn calculate(expression: &str, precision: usize) -> Result<Amount> {
+    let raw = expression.trim().replace('×', "*").replace('÷', "/");
+    require(raw.len() <= 150 && !raw.is_empty(), CALC_ERROR)?;
+    if !raw.contains(['+', '-', '*', '/']) {
+        let value = decimal(&raw, precision, 10).map_err(|_| "请核对币种和金额小数位数。")?;
+        require(value > 0, "金额必须大于零。")?;
+        return Ok(value);
+    }
+    let mut total: Amount = 0;
+    let mut term: Amount = 0;
+    let mut operator = '+';
+    let mut start = 0;
+    for (i, next) in raw.char_indices().chain(std::iter::once((raw.len(), '='))) {
+        if !matches!(next, '+' | '-' | '*' | '/' | '=') {
+            continue;
+        }
+        let n = decimal(raw[start..i].trim(), 4, 10).map_err(|_| CALC_ERROR)?;
+        match operator {
+            '+' | '-' => {
+                total = total.checked_add(term).ok_or(CALC_ERROR)?;
+                term = if operator == '+' { n } else { -n };
+            }
+            '*' => term = term.checked_mul(n).ok_or(CALC_ERROR)? / 10_000,
+            '/' => {
+                require(n != 0, "除数不能为零。")?;
+                term = term.checked_mul(10_000).ok_or(CALC_ERROR)? / n;
+            }
+            _ => return Err(CALC_ERROR),
+        }
+        require(term.unsigned_abs() < (MONEY_LIMIT * MONEY_LIMIT) as u128, CALC_ERROR)?;
+        operator = next;
+        start = i + 1;
+    }
+    let unit = 10_i128.pow((4 - precision) as u32);
+    let value = total.checked_add(term).ok_or(CALC_ERROR)?;
+    require((1..MONEY_LIMIT).contains(&value), "计算结果应为正数且不超过十位整数。")?;
+    let rounded = ((value + unit / 2) / unit) * unit;
+    require((1..MONEY_LIMIT).contains(&rounded), "计算结果超出币种精度。")?;
+    Ok(rounded)
+}
+
+fn thumbnail(data: &[u8]) -> Result<egui::ColorImage> {
+    require(data.len() <= LIMIT, IMAGE_ERROR)?;
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format().map_err(|_| IMAGE_ERROR)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(7000);
+    limits.max_image_height = Some(7000);
+    limits.max_alloc = Some(72 << 20);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|_| IMAGE_ERROR)?.thumbnail(900, 900).into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    require(size[0] != 0 && size[1] != 0, IMAGE_ERROR)?;
+    Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+}
+
+impl Receipt {
+    pub fn pick() -> Result<Option<Self>> {
+        let Some(file) = rfd::FileDialog::new().add_filter("小票", &["jpg","jpeg","png","webp"]).pick_file() else {
+            return Ok(None);
+        };
+        let mut data = Vec::new();
+        let file = std::fs::File::open(file).map_err(|_| IMAGE_ERROR)?;
+        require(file.metadata().is_ok_and(|m| m.is_file()), IMAGE_ERROR)?;
+        file.take((LIMIT + 1) as u64).read_to_end(&mut data).map_err(|_| IMAGE_ERROR)?;
+        let format = match image::guess_format(&data).map_err(|_| IMAGE_ERROR)? {
+            image::ImageFormat::Jpeg => "jpg",
+            image::ImageFormat::Png => "png",
+            image::ImageFormat::WebP => "webp",
+            _ => return Err(IMAGE_ERROR),
+        };
+        thumbnail(&data)?;
+        Ok(Some(Self { format: format.into(), content: STANDARD.encode(data) }))
+    }
+
+    pub fn image(&self, ctx: &egui::Context) -> Result<egui::TextureHandle> {
+        let bytes = STANDARD.decode(&self.content).map_err(|_| IMAGE_ERROR)?;
+        let thumb = thumbnail(&bytes)?;
+        Ok(ctx.load_texture("private-receipt", thumb, egui::TextureOptions::LINEAR))
+    }
+}
+
+#[derive(Default)]
+pub struct Entry {
+    pub currency: String,
+    pub to: String,
+    pub tags: Vec<String>,
+    pub receipt: Option<Receipt>,
+    pub preview: Option<egui::TextureHandle>,
+    pub plan: Option<String>,
+    pub repeat: bool,
+    pub cycle: u8,
+    pub keep_writing: bool,
+    pub error: Option<&'static str>,
+}
+
+impl Entry {
+    pub fn new(book: &LocalBook) -> Self {
+        Self { currency: book.currency.clone(), cycle: 2, ..Default::default() }
+    }
+
+    pub fn edit(book: &LocalBook, row: &Row, copy: bool) -> (Draft, Self) {
+        let mut d = Draft::edit(row);
+        d.tag.clear();
+        if copy {
+            d.editing = None;
+            d.at = Zone::Local.show(Utc::now()).format(FORMAT).to_string();
+        }
+        let extra = Entry {
+            currency: row.currency.clone(),
+            to: row.to_account.clone(),
+            tags: row.tags.clone(),
+            receipt: if copy { None } else { book.receipts.get(&row.id).cloned() },
+            cycle: 2,
+            ..Default::default()
+        };
+        (d, extra)
+    }
+
+    pub fn preview(&self, d: &Draft, book: &LocalBook) -> Result<Row> {
+        let currency = if self.currency.is_empty() { &book.currency } else { &self.currency };
+        let amount = calculate(&d.amount, scale(currency))?;
+        let original = d.editing.as_ref().and_then(|key| book.rows.iter().find(|r| r.id == *key));
+        let native = if let Some(r) = original.filter(|r| r.currency == *currency && r.amount == amount) {
+            r.base(&book.currency)
+        } else {
+            book.convert(amount, currency)?
+        };
+        require(native > 0, "折算金额过小，请核对汇率。")?;
+        let transfer = d.kind == Kind::Transfer;
+        require(!self.repeat || self.receipt.is_none(), "周期计划不能重复使用同一张小票。")?;
+        require(d.note.chars().count() <= 300 || original.is_some_and(|r| r.note == d.note), "备注最多 300 字。")?;
+        let mut tags = self.tags.clone();
+        for name in d.tag.split([',', '，', '、']).map(str::trim).filter(|s| !s.is_empty()) {
+            if !tags.iter().any(|tag| tag == name) {
+                tags.push(name.to_owned());
+            }
+        }
+        let row = Row {
+            id: d.editing.clone().unwrap_or_else(id),
+            kind: d.kind,
+            amount,
+            currency: currency.clone(),
+            native: Some(native),
+            at: match original {
+                Some(r) if Zone::Local.show(r.at).format(FORMAT).to_string() == d.at.trim() => r.at,
+                _ => Zone::Local.parse(&d.at)?,
+            },
+            category: if transfer { "转账".to_owned() } else { d.category.trim().to_owned() },
+            account: d.account.trim().to_owned(),
+            to_account: if transfer { self.to.trim().to_owned() } else { String::new() },
+            note: d.note.trim().to_owned(),
+            tags,
+            no_stats: transfer || d.no_stats,
+            no_budget: transfer || d.no_budget,
+        };
+        book.validate_row(&row)?;
+        Ok(row)
+    }
+
+    pub fn save_plan(&self, local: &mut LocalBook, template: Row) -> Result<()> {
+        let start = Zone::Local.show(template.at);
+        require((self.cycle as usize) < CYCLES.len(), CHANGED)?;
+        let mut plan = Plan {
+            id: id(),
+            cycle: self.cycle,
+            anchor: start.date(),
+            clock: start.format("%H:%M").to_string(),
+            template,
+            index: 0,
+            enabled: true,
+        };
+        require(plan.next().is_some(), WHEN)?;
+        if let Some(key) = &self.plan {
+            let old = local.plans.iter_mut().find(|p| p.id == *key).ok_or(CHANGED)?;
+            if old.next() == Some(plan.anchor) && old.cycle == plan.cycle {
+                plan.id = old.id.clone();
+                plan.index = old.index;
+                plan.anchor = old.anchor;
+            }
+            plan.enabled = old.enabled;
+            *old = plan;
+        } else {
+            local.plans.push(plan);
+        }
+        local.adopt_labels()?;
+        Ok(())
+    }
+}
+
+/// A plan is started only after the user supplies an amount and confirms a preview.
+pub struct Suggested {
+    pub category: String,
+    pub note: String,
+    pub due: Option<NaiveDate>,
+}
+
