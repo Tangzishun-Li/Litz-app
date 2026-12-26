@@ -129,7 +129,7 @@ private fun photo(bytes: ByteArray, name: String): Photo {
     if (longest !in 1..7000 || minOf(opts.outWidth, opts.outHeight) <= 0 ||
         opts.outWidth.toLong() * opts.outHeight > 18L * MIB ||
         opts.outMimeType !in setOf("image/jpeg", "image/webp", "image/png")) return invalid()
-    val raw = opts.outMimeType == "image/jpeg" && bytes.size in 4..1_200_000 && longest <= 1400 &&
+    val raw = opts.outMimeType == "image/jpeg" && bytes.size in 4..1_200_000 && longest <= BEE_RECEIPT_MAX_EDGE &&
         bytes[bytes.size - 2] == 0xff.toByte() && bytes.last() == 0xd9.toByte() &&
         (1 until bytes.size).none { i ->
             bytes[i-1] == 0xff.toByte() && ((bytes[i].toInt() and 255) in 0xe1..0xef || bytes[i] == 0xfe.toByte())

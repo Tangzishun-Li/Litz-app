@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import site.litzs.pulse.ui.*
 import java.io.ByteArrayOutputStream
 
+internal const val BEE_RECEIPT_MAX_EDGE = 1_600
 private const val IMAGE_LIMIT = 1_600_000L
 private const val LIBRARY_IMAGE_LIMIT = 8_000_000L
 
@@ -72,7 +73,7 @@ private fun receipt(context: Context, uri: Uri, capacity: Long): BeeReceipt {
     val longest = maxOf(opts.outWidth, opts.outHeight)
     require(longest in 1..16_384 && minOf(opts.outWidth, opts.outHeight) > 0)
     var scale = 1
-    while (longest > 1600 * scale) scale *= 2
+    while (longest > BEE_RECEIPT_MAX_EDGE * scale) scale *= 2
     opts.inSampleSize = scale
     opts.inJustDecodeBounds = false
     val orientation = runCatching {
@@ -95,7 +96,7 @@ private fun receipt(context: Context, uri: Uri, capacity: Long): BeeReceipt {
     try {
         val bitmap = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, rotation, true)
         try {
-            require(bitmap.height in 1..1600 && bitmap.width in 1..1600)
+            require(bitmap.height in 1..BEE_RECEIPT_MAX_EDGE && bitmap.width in 1..BEE_RECEIPT_MAX_EDGE)
             for (quality in listOf(92, 83, 72, 60, 48)) {
                 jpeg.reset()
                 check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, jpeg))
@@ -112,14 +113,18 @@ internal fun LocalReceiptPreview(
     receipt: BeeReceipt, cover: Boolean = false, exportable: Boolean = false,
     position: Int = 0, onPosition: ((Int) -> Unit)? = null,
 ) {
+    // A retained editor must keep its picker registration while a result is
+    // parked behind the lock. Hide the image and release its secondary window.
+    val allowed = LocalBeePrivacy.current?.allowed != false
     val images = remember(receipt) { receipt.images() }
     var localIndex by remember(receipt) { mutableIntStateOf(0) }
     val index = (if (onPosition == null) localIndex else position).coerceIn(images.indices)
     fun select(next: Int) {
         if (onPosition == null) localIndex = next else onPosition(next)
     }
-    if (images.size > 1) ImageSteps(index, images.size, ::select)
+    if (allowed && images.size > 1) ImageSteps(index, images.size, ::select)
     var enlarged by remember { mutableStateOf(false) }
+    LaunchedEffect(allowed) { if (!allowed) enlarged = false }
     key(images[index], index) {
         ReceiptImage(images[index], index, images.size, cover, exportable, enlarged,
             { enlarged = it }, ::select)
@@ -136,6 +141,27 @@ private fun ImageSteps(index: Int, size: Int, select: (Int) -> Unit) {
     }
 }
 
+// Previously imported desktop JPEGs could be slightly larger than our local
+// limit. Sample them for display without rewriting the stored original.
+internal fun BeeReceipt.previewBitmap(): Bitmap {
+    val bytes = Base64.decode(data, Base64.NO_WRAP)
+    try {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        require(opts.outWidth in 1..16_384 && opts.outHeight in 1..16_384 && opts.outMimeType == "image/jpeg")
+        var scale = 1
+        while (maxOf(opts.outWidth, opts.outHeight) > BEE_RECEIPT_MAX_EDGE * scale) scale *= 2
+        opts.inJustDecodeBounds = false
+        opts.inSampleSize = scale
+        val image = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts))
+        if (maxOf(image.width, image.height) > BEE_RECEIPT_MAX_EDGE) {
+            image.recycle()
+            throw IllegalArgumentException()
+        }
+        return image
+    } finally { bytes.fill(0) }
+}
+
 @Composable
 private fun ReceiptImage(
     receipt: BeeReceipt, index: Int, count: Int, cover: Boolean, exportable: Boolean,
@@ -144,40 +170,37 @@ private fun ReceiptImage(
     var complete by remember { mutableStateOf(false) }
     val image by produceState<Bitmap?>(null, receipt) {
         value = withContext(Dispatchers.Default) {
-            runCatching {
-                val bytes = Base64.decode(receipt.data, Base64.NO_WRAP)
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                require(opts.outWidth in 1..1600 && opts.outHeight in 1..1600 && opts.outMimeType == "image/jpeg")
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }.getOrNull()
+            runCatching { receipt.previewBitmap() }.getOrNull()
         }
         complete = true
     }
     val bitmap = image
+    val allowed = LocalBeePrivacy.current?.allowed != false
     if (bitmap == null) {
-        Small(if (complete) "附件无法显示，请重新选择原图。" else "正在读取图片…")
+        if (allowed) Small(if (complete) "附件无法显示，请重新选择原图。" else "正在读取图片…")
         if (complete && enlarged) LaunchedEffect(Unit) { enlarge(false) }
     }
     else {
-        val size = if (cover) Modifier.fillMaxWidth().height(112.dp)
-            else Modifier.fillMaxWidth().heightIn(max = 360.dp)
-        Image(bitmap.asImageBitmap(), if (cover) "账本封面" else "本笔小票",
-            size.clickable(onClickLabel = "放大图片") { enlarge(true) },
-            contentScale = if (cover) ContentScale.Crop else ContentScale.Fit)
-        if (!cover) {
-            LocalPair("本机图片 · ${bitmap.width} × ${bitmap.height}", "放大查看") { enlarge(true) }
-            if (exportable) ReceiptSaveAs(receipt, index)
+        if (allowed) {
+            val size = if (cover) Modifier.fillMaxWidth().height(112.dp)
+                else Modifier.fillMaxWidth().heightIn(max = 360.dp)
+            Image(bitmap.asImageBitmap(), if (cover) "账本封面" else "本笔小票",
+                size.clickable(onClickLabel = "放大图片") { enlarge(true) },
+                contentScale = if (cover) ContentScale.Crop else ContentScale.Fit)
+            if (!cover) LocalPair("本机图片 · ${bitmap.width} × ${bitmap.height}", "放大查看") { enlarge(true) }
         }
-        if (enlarged) FullReceipt(bitmap, index, count, select) { enlarge(false) }
+        if (!cover && exportable) ReceiptSaveAs(receipt, index)
+        if (allowed && enlarged) FullReceipt(bitmap, index, count, select) { enlarge(false) }
     }
 }
 
 @Composable
 private fun FullReceipt(bitmap: Bitmap, index: Int, count: Int, select: (Int) -> Unit, dismiss: () -> Unit) {
+    val privacy = LocalBeePrivacy.current
+    if (privacy?.allowed == false) return
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false,
         securePolicy = SecureFlagPolicy.SecureOn)) {
-        Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().padding(12.dp)) {
+        Column(Modifier.fillMaxSize().beeProtected(privacy).background(Color.Black).systemBarsPadding().padding(12.dp)) {
             var zoom by remember { mutableFloatStateOf(1f) }
             var offset by remember { mutableStateOf(Offset.Zero) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -246,6 +269,7 @@ private fun ReceiptSaveAs(receipt: BeeReceipt, index: Int) {
             }
         }
     }
+    if (LocalBeePrivacy.current?.allowed == false) return
     Small("导出的是本机保存的 JPEG 副本，文件不加密。请留意目标位置的访问权限。", lines = 4)
     BeeAction("另存当前小票", Modifier.fillMaxWidth(), SoftSea, Tide, !working) {
         runCatching { picker.launch("receipt-${index + 1}.jpg") }.onFailure { status = "无法打开文件选择器。" }

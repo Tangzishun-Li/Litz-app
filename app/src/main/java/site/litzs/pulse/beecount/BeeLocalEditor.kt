@@ -217,7 +217,7 @@ private class LocalDraft(val edit: BeePane.Edit, private val book: BeeBookData, 
         } else {
             val entries = if (editing) book.entries.map { if (it.id == row.id) row else it } else book.entries + row
             ui.update(enriched.copy(entries = entries), if (editing) "已更新流水" else "已记入「${book.name}」") {
-                if (again) {
+                if (again && !ui.hidden) {
                     val fresh = row.copy(id = beeId(), note = "", receipt = null,
                         date = day.atTime(LocalTime.now().withSecond(0).withNano(0)))
                     ui.open(BeePane.Edit(row = fresh, duplicate = true, continueEntry = true))
@@ -237,6 +237,7 @@ internal fun LocalEditor(ui: BeeLocalState, edit: BeePane.Edit) {
     val draft = remember(edit) { LocalDraft(edit, book, ui.today) }
     val card = draft.card
     val repayment = edit.repayment != null
+    val canContinue = !ui.hidden && !edit.repeat && !draft.editing && !repayment
     if (repayment && card == null) {
         Notice("信用卡账户已不可用，请返回资产重新选择。", true)
         return
@@ -251,7 +252,7 @@ internal fun LocalEditor(ui: BeeLocalState, edit: BeePane.Edit) {
     Column(
         Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
             if (event.type == KeyEventType.KeyUp && event.key == Key.Enter && event.isCtrlPressed) {
-                draft.submit(ui, event.isShiftPressed && !edit.repeat && !draft.editing && !repayment)
+                draft.submit(ui, event.isShiftPressed && canContinue)
                 true
             } else false
         }, verticalArrangement = Arrangement.spacedBy(11.dp),
@@ -376,10 +377,10 @@ internal fun LocalEditor(ui: BeeLocalState, edit: BeePane.Edit) {
             if (draft.kind == "expense") LocalToggle("不计入预算", draft.noBudget) { draft.noBudget = it }
         }
         Small("保存到本机 · ${book.name} · Ctrl + Enter", lines = 3)
-        if (!edit.repeat && !draft.editing && !repayment) Small("保存并继续将保留分类、账户、标签和日期，清空金额、备注和小票。", lines = 3)
+        if (canContinue) Small("保存并继续将保留分类、账户、标签和日期，清空金额、备注和小票。", lines = 3)
         BeeAction(if (repayment) "确认记录还款" else if (edit.repeat) "确认保存周期" else if (draft.editing) "保存修改" else "确认记入本机",
             Modifier.fillMaxWidth(), color = Tide, enabled = !ui.busy && !draft.reading && (!repayment || source != null)) { draft.submit(ui, false) }
-        if (!edit.repeat && !draft.editing && !repayment) BeeAction("保存并继续", Modifier.fillMaxWidth(), Panel, Print,
+        if (canContinue) BeeAction("保存并继续", Modifier.fillMaxWidth(), Panel, Print,
             enabled = !ui.busy && !draft.reading) { draft.submit(ui, true) }
     }
 }

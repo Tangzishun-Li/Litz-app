@@ -316,6 +316,34 @@ impl Shell {
             });
     }
 
+    pub(super) fn ledger_search_blocked(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.current == Page::Ledger
+                && self
+                    .sessions
+                    .ledger
+                    .as_ref()
+                    .is_some_and(|ledger| ledger.search_blocked())
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn scrub_ledger_search(&mut self, was_blocked: bool, blocked: bool) -> bool {
+        if self.current != Page::Ledger || !blocked || (was_blocked && self.query.is_empty()) {
+            return false;
+        }
+        // A lock also invalidates a pending search draft and its suggestions.
+        // A new, empty global search can still navigate to a different module.
+        let dirty = !self.query.is_empty() || self.search.is_some();
+        self.query.clear();
+        self.search = None;
+        dirty
+    }
+
     pub(super) fn results(&self, draft: &str) -> Vec<(Page, bool)> {
         let mut rows = vec![];
         let needle = draft.trim().to_lowercase();
@@ -338,7 +366,7 @@ impl Shell {
         for p in [
             Books, Music, Feeds, Interests, Blog, Devices, Ai, Nodes, Ledger,
         ] {
-            if p == Ledger && self.current != Ledger {
+            if p == Ledger && (self.current != Ledger || self.ledger_search_blocked()) {
                 continue;
             }
             if live(&self.store, p) && !needle.is_empty() && !rows.iter().any(|(q, _)| *q == p) {

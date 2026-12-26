@@ -101,7 +101,7 @@ private fun normalizePhoto(image: JSONObject, single: Boolean, changed: () -> Un
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
         compatible(mime in setOf("image/jpeg", "image/png", "image/webp") && size.outMimeType == mime &&
             minOf(size.outWidth, size.outHeight) > 0, PHOTO_ISSUE)
-        if (mime != "image/jpeg" || encoded.length > 1_600_000 || maxOf(size.outHeight, size.outWidth) > 2048) {
+        if (mime != "image/jpeg" || encoded.length > 1_600_000 || maxOf(size.outHeight, size.outWidth) > BEE_RECEIPT_MAX_EDGE) {
             val converted = beeOriginalImage(bytes) ?: throw BeeMigrationIssue(PHOTO_ISSUE)
             image.put("mime", converted.mime).put("data", converted.data)
             changed()
@@ -119,7 +119,9 @@ private fun bundleBook(json: JSONObject, desktop: Boolean): Pair<BeeBookData, St
         if (json.optBoolean("private", false)) notes.add("原账本开启了金额隐藏。本机按现有全局隐私设置显示。")
         if (json.has("remindAt") && !json.isNull("remindAt")) notes.add("不启用原桌面提醒。")
         if ((json.optJSONObject("rates")?.length() ?: 0) > 0) notes.add("账户保存对应汇率。无对应账户的独立汇率不会复制。")
+        val walletCurrencies = mutableMapOf<String, String>()
         json.forEachObject("accounts", 512) { account ->
+            walletCurrencies[account.getString("name")] = account.getString("currency")
             if (account.getString("type") == "负债") {
                 account.put("type", "贷款")
                 notes.add("桌面负债账户归为贷款。")
@@ -133,11 +135,24 @@ private fun bundleBook(json: JSONObject, desktop: Boolean): Pair<BeeBookData, St
         val cards = json.getJSONArray("cards")
         val mapped = (0 until cards.length()).map { cards.getString(it) }.filter { it in beeCards }.distinct()
         json.put("cards", JSONArray(mapped))
+        // Early desktop exports used the UI caption as a transfer category.
+        // Normalize just that sentinel before validating both rows and templates.
+        fun transfer(row: JSONObject) {
+            if (row.getString("kind") != "transfer") return
+            if (row.opt("category") == "转账") row.put("category", "")
+            if (!row.isNull("toCurrency")) {
+                compatible(row.getString("toCurrency") == walletCurrencies[row.getString("toAccount")], INCOMPATIBLE)
+            }
+        }
+        json.forEachObject("entries", BEE_ROWS_LIMIT, ::transfer)
         json.forEachObject("schedules", 500) { item ->
             val template = item.getJSONObject("template")
-            val local = LocalDateTime.parse(template.getString("date"))
-            val time = LocalTime.parse(item.getString("clock"))
-            template.put("date", local.toLocalDate().atTime(time).toString())
+            transfer(template)
+            if (!item.isNull("clock")) {
+                val local = LocalDateTime.parse(template.getString("date"))
+                val time = LocalTime.parse(item.getString("clock"))
+                template.put("date", local.toLocalDate().atTime(time).toString())
+            }
         }
         notes.add("首页、配色与图标按手机端可用样式显示。")
     }
