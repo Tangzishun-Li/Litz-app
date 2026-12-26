@@ -119,6 +119,7 @@ internal object Seoul {
                 val reason =
                     when (code) {
                         "playlist_expired" -> "歌单已过期，请重新打开"
+                        "backup_changed" -> "歌单、扫描结果或任务已有变化，请重新核对飞牛后确认"
                         "follow_changed" -> "同步状态或账号有变化，请刷新后重新确认"
                         "follow_busy" -> "正在检查另一张歌单，请稍后再试"
                         "follow_paused" -> "飞牛入库已暂停，请先在入库任务里恢复"

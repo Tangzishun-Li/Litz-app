@@ -1,10 +1,14 @@
 """Verify the shared signed account → playlist → receiver lifecycle with synthetic tracks."""
+import io
 import json
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import test_gateway
+from fnos import inventory, receiver
 from test_playlist_follow import card, song
 
 
@@ -115,3 +119,127 @@ class SignedMusicFlow(unittest.TestCase):
         self.assertEqual(claim["job"], retried["job"])
         self.assertNotEqual(claim["lease"], retried["lease"])
         self.assertNotIn("fixture-bob", json.dumps(retried))
+
+    def _worker(self, op, **fields):
+        return self.library.worker("/agent/" + op, self.receiver, json.dumps(fields))
+
+    def _scan(self, folder):
+        if not self.follow()["catalog"]["capable"]:
+            self._worker("claim", catalog=True)
+        self.assertEqual("pending", self.follow("scan")["catalog"]["state"])
+        claim = self._worker("claim", catalog=True)
+        self.assertIn("scan", claim)
+
+        def submit(op, body, token):
+            self.assertLessEqual(len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()), 4096)
+            self.assertNotIn(str(folder), json.dumps(body))
+            return self._worker(op, **body)
+
+        self.assertIsNotNone(inventory.publish(claim, "synthetic", submit, [folder]))
+
+    def test_repair_uses_disk_not_watermark_job_or_receipt_and_roundtrips_files(self):
+        # One old file. One missing baseline song. One failure. One previously
+        # completed but deleted file. One still waiting. Reorder on the provider.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first = folder / ("Trio - Local title [" + self.songs[0]["key"][:12] + "].mp3")
+        first.write_bytes(b"ID3" + bytes(2050))
+        self.follow("start")
+        self.assertEqual(0, self.follow("check")["added"])
+        self.songs.extend([song(103), song(104), song(105)])
+        self.assertEqual(3, self.follow("check")["added"])
+        for reason in ("storage", "saved"):
+            claim = self._worker("claim", catalog=True)
+            self._worker("finish", job=claim["job"], lease=claim["lease"], detail=reason,
+                         bytes=0 if reason == "storage" else 2048)
+        with self.library.connect() as c:
+            c.execute("UPDATE jobs SET changed=changed-60 WHERE state='done'")
+        self.songs.reverse()
+        self._scan(folder)
+        info = self.follow("inspect")
+        audit = info["audit"]
+        self.assertEqual([5, 1, 1, 1, 1, 1], [audit[k] for k in
+                         ("total", "found", "missing", "failed", "removed", "queued")])
+        self.assertEqual(3, len(self.jobs()))
+        self.assertTrue(audit["proof"])
+        repaired = self.follow("repair", proof=audit["proof"])
+        self.assertEqual((3, 4), (repaired["added"], repaired["audit"]["queued"]))
+        self.follow("repair", proof=audit["proof"], revision=info["revision"], expected=409)
+        self.assertNotIn(song(101)["key"], self.jobs())
+        with patch.object(receiver.client, "open") as remote:
+            for _ in range(4):
+                claim = self._worker("claim", catalog=True)
+                # No network or music. Only a synthetic container header and zeros.
+                response = io.BytesIO(b"ID3" + bytes(2048))
+                response.headers = {}
+                remote.return_value = response
+                reason, size = receiver.receive(claim["track"], library=folder)
+                self.assertEqual("saved", reason)
+                self._worker("finish", job=claim["job"], lease=claim["lease"], detail=reason, bytes=size)
+            self.assertEqual(4, remote.call_count)
+        self.assertEqual(4, self.follow("inspect")["audit"]["verify"])
+        self._scan(folder)
+        self.assertEqual(5, self.follow("inspect")["audit"]["found"])
+        self.assertEqual(0, self.follow("check")["added"])
+        self.assertEqual(5, len(list(folder.iterdir())))
+        self.assertEqual(b"ID3" + bytes(2050), first.read_bytes())
+
+    def test_backup_needs_complete_current_inventory_and_exact_confirmation(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertFalse(self.follow("inspect")["audit"]["proof"])
+        (folder / "empty.mp3").touch()
+        self._scan(folder)
+        self.assertFalse(self.follow("inspect")["audit"]["proof"])
+        (folder / "empty.mp3").unlink()
+        self._scan(folder)
+        info = self.follow("inspect")
+        args = dict(proof=info["audit"]["proof"], revision=info["revision"])
+        self.songs.append(song(103))
+        self.follow("repair", expected=409, **args)
+        self.assertEqual("off", self.follow()["state"])
+        self.songs.pop()
+        self._scan(folder)
+        self.follow("repair", expected=409, **args)
+        new = self.follow("inspect")
+        self.account("bind", "bob")
+        self.follow("repair", expected=409, proof=new["audit"]["proof"], revision=new["revision"])
+        self.assertEqual({}, self.jobs())
+
+    def test_backup_can_start_on_empty_nas_and_continue_without_requeuing_cancelled_jobs(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._scan(folder)
+        info = self.follow("inspect")
+        self.assertEqual("off", info["state"])
+        with patch("playlist_follow.QUEUE_LIMIT", 1):
+            batch = self.follow("repair", proof=info["audit"]["proof"])
+            self.assertEqual(("active", 1, 1), (batch["state"], batch["added"], batch["pending"]))
+            self.assertEqual(1, batch["audit"]["deferred"])
+            self.assertEqual(0, self.follow("check")["added"])
+            cancelled = next(iter(self.jobs()))
+            self.post("/music/control", op="cancel", keys=[cancelled])
+            self.follow("pause")
+            self.follow("check", expected=409)
+            self.follow("resume")
+            self.assertEqual(1, self.follow("check")["added"])
+            self.assertNotIn(cancelled, self.jobs())
+        self.account("unbind")
+        self.assertEqual({}, self.jobs())
+
+    def test_ambiguous_or_disallowed_items_are_never_automatically_retried(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.follow("start")
+        self.songs.extend([song(103), song(104)])
+        self.follow("check")
+        for reason in ("quality_rights", "storage"):
+            claim = self._worker("claim", catalog=True)
+            self._worker("finish", job=claim["job"], lease=claim["lease"], detail=reason, bytes=0)
+        with self.library.connect() as db:
+            db.execute("UPDATE jobs SET quality='high' WHERE detail='storage'")
+        self._scan(folder)
+        with self.library.connect() as db:
+            db.executemany("INSERT INTO nas_songs VALUES((SELECT active FROM nas_progress),?,?,?,?,?,?)",
+                           [(i, "Blue 101", "Trio", "Signal", "flac", 8192) for i in range(2)])
+        result = self.follow("inspect")
+        self.assertEqual((3, 1), (result["audit"]["manual"], result["audit"]["missing"]))
+        self.assertEqual(1, self.follow("repair", proof=result["audit"]["proof"])["added"])
+        self.assertNotIn(song(101)["key"], self.jobs())
+        self.assertEqual(["failed", "failed", "waiting"], sorted(self.jobs().values()))
