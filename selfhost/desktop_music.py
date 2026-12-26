@@ -18,6 +18,7 @@ from music_stream import AudioStream
 GRANT = "desktop-netease.sha256"
 PLAY = "desktop-playback.sha256"
 NAS = "desktop-nas.sha256"
+SEARCH = "desktop-search.sha256"
 LIMIT = 512
 _slot = threading.BoundedSemaphore(1)
 
@@ -93,6 +94,30 @@ def disable_nas(root):
         (root / NAS).unlink(missing_ok=True)
 
 
+@contextmanager
+def authorize_nas(root, auth, principal, scope):
+    # The receiver can change while the remote playlist is being read.
+    # Recheck the live v2 row, grant, account and receiver in both transactions.
+    with desktop_grants._locked(root):
+        state = desktop_grants._read_state(root)
+        row = state["devices"].get(principal.device)
+        digest = desktop_grants._digest(auth[7:])
+        check(row and hmac.compare_digest(digest, row["token"]), 401)
+        check("netease" in row["grants"] and state["netease"]
+              and state.get("neteaseScope") == scope, 403)
+        try:
+            with desktop._file(root, NAS) as fd:
+                pin = os.read(fd, 65)
+        except OSError:
+            raise Problem(403) from None
+
+        def verify(c, current, receiver):
+            check(_bound_generation(c) == current == scope and receiver, 409)
+            check(hmac.compare_digest(pin, _nas_pin(digest, current, receiver)), 403)
+
+        yield verify
+
+
 def _backup(root, owner, auth, principal, data):
     check(not principal.legacy and principal.allows("netease"), 403)
     scope = data.get("scope")
@@ -102,33 +127,10 @@ def _backup(root, owner, auth, principal, data):
         check(_bound_scope(owner) == scope, 409)
         _allowed(root, auth, scope, principal)
 
-    @contextmanager
-    def authorize():
-        # The receiver can change while the remote playlist is being read.
-        # Recheck the live v2 row, grant, account and receiver in both transactions.
-        with desktop_grants._locked(root):
-            state = desktop_grants._read_state(root)
-            row = state["devices"].get(principal.device)
-            digest = desktop_grants._digest(auth[7:])
-            check(row and hmac.compare_digest(digest, row["token"]), 401)
-            check("netease" in row["grants"] and state["netease"]
-                  and state.get("neteaseScope") == scope, 403)
-            try:
-                with desktop._file(root, NAS) as fd:
-                    pin = os.read(fd, 65)
-            except OSError:
-                raise Problem(403) from None
-
-            def verify(c, current, receiver):
-                check(_bound_generation(c) == current == scope and receiver, 409)
-                check(hmac.compare_digest(pin, _nas_pin(digest, current, receiver)), 403)
-
-            yield verify
-
     command = dict(data)
     del command["scope"]
     command["op"] = command.pop("action")
-    return owner.follows.phone(command, authorize=authorize)
+    return owner.follows.phone(command, authorize=lambda: authorize_nas(root, auth, principal, scope))
 
 
 def allow_playback(root, library, device):
@@ -162,6 +164,7 @@ def disable(root):
     with desktop._file(root, "desktop.lock", lock=True):
         (root / PLAY).unlink(missing_ok=True)
         (root / NAS).unlink(missing_ok=True)
+        (root / SEARCH).unlink(missing_ok=True)
         (root / GRANT).unlink(missing_ok=True)
         desktop_grants.disable_netease_locked(root)
 
@@ -243,13 +246,15 @@ def _read(owner, data, scope, playback=False):
     return result
 
 
-def _media(root, owner, auth, scope, principal, op, song):
+def _media(root, owner, auth, scope, principal, op, song, *, catalog_check=None):
     # A lookup never grants future access. Revalidate immediately before and
     # after the upstream is opened, without retaining the account lock while streaming.
     def verify():
         check(_bound_scope(owner) == scope, 409)
         current = _allowed(root, auth, scope, principal)
         check(_may_play(root, auth, scope, current), 403)
+        if catalog_check:
+            catalog_check()
 
     verify()
     if op == "words":
@@ -257,7 +262,7 @@ def _media(root, owner, auth, scope, principal, op, song):
             text = feed.read(60000).decode("utf8", "replace")
         verify()
         return {"lyric": text}
-    audio = AudioStream(owner, song["key"], resolved=song)
+    audio = AudioStream(owner, song["key"], resolved=song, catalog=catalog_check is not None)
     try:
         verify()
         return audio
@@ -276,9 +281,12 @@ def handle(root, owner, auth, raw, *, playback=False):
         except (ValueError, RecursionError):
             return 400, None
         check(isinstance(data, dict))
-        if data.get("op") == "backup":
+        if data.get("op") in ("backup", "lookup") or "catalog" in data:
             check(_slot.acquire(False), 429)
             try:
+                if data.get("op") != "backup":
+                    import desktop_catalog
+                    return 200, desktop_catalog.handle(root, owner, auth, principal, data)
                 return 200, _backup(root, owner, auth, principal, data)
             finally:
                 _slot.release()

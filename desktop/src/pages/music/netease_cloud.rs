@@ -103,6 +103,7 @@ pub(super) struct Cloud {
     pub(super) entries: Vec<CloudEntry>,
     pub(super) open: Option<CloudOpen>,
     pub(super) backup: Option<backup::Panel>,
+    pub(super) catalog: Option<catalog::Panel>,
     pub(super) message: Option<&'static str>,
     pub(super) filter: CloudFilter,
     pub(super) query: String,
@@ -142,9 +143,18 @@ impl Cloud {
         }
         Some(super::online::Access {
             auth: std::sync::Arc::new(auth),
+            catalog: false,
             scope: self.scope.clone()?,
             key: self.open.as_ref()?.key.clone(),
         })
+    }
+
+    pub(super) fn catalog_auth(&self, store: &Store) -> Option<(devices::DesktopRead, String)> {
+        let auth = devices::desktop_read(store)?;
+        if self.identity.as_ref() != Some(&auth.identity) || self.job.is_some() {
+            return None;
+        }
+        Some((auth, self.scope.clone()?))
     }
 
     pub(super) fn backup_page(&mut self, ui: &mut egui::Ui, store: &Store) -> bool {
@@ -185,6 +195,7 @@ impl Cloud {
         }
     }
     pub(super) fn leave(&mut self) {
+        self.catalog = None;
         self.backup = None;
         let resume =
             matches!(self.loading.as_ref(), Some(Loading::Lists)) && self.identity.is_some();
@@ -296,6 +307,7 @@ impl Cloud {
     }
 
     fn clear_account_state(&mut self) {
+        self.catalog = None;
         self.backup = None;
         self.job = None;
         self.loading = None;
@@ -501,6 +513,8 @@ pub(super) fn transfer(
     let audio = body["op"] == "play";
     let media = audio || body["op"] == "words";
     let backup = body["op"] == "backup";
+    let catalog = body["op"] == "lookup" || body["catalog"] == true;
+    let delivery = matches!(body["action"].as_str(), Some("status" | "queue"));
     let limit = if audio {
         32 * 1024 * 1024
     } else {
@@ -524,7 +538,7 @@ pub(super) fn transfer(
             .https_only(true)
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(6))
-            .timeout(Duration::from_secs(if audio { 180 } else if backup { 48 } else { 12 }))
+            .timeout(Duration::from_secs(if audio { 180 } else if backup { 48 } else if catalog { 24 } else { 12 }))
             .read_timeout(Duration::from_secs(if backup { 45 } else { 18 }))
             .http1_only()
             .build()
@@ -542,6 +556,9 @@ pub(super) fn transfer(
             let mut response = request.send().await.map_err(net_error)?;
             let status = response.status().as_u16();
             if status != 200 {
+                if catalog {
+                    return Err(catalog::http_error(status, media, delivery));
+                }
                 if backup {
                     return Err(match status {
                         400 | 404 => "当前网关未支持电脑版飞牛备份，请更新音乐服务。",

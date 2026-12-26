@@ -104,6 +104,7 @@ def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser()
     cli.add_argument("action", choices=["pair", "revoke", "backup-token", "backup-revoke",
+                                        "desktop-search-on", "desktop-search-off",
                                         "desktop-play-on", "desktop-play-off", "desktop-nas-on", "desktop-nas-off",
                                         "desktop-token", "desktop-revoke", "desktop-netease-on", "desktop-netease-off", "library-token", "library-revoke",
                                         "audit", "import-rss", "import-codex"])
@@ -140,6 +141,19 @@ def main():
         import desktop_music
         desktop_music.disable_nas(root)
         print("已撤销桌面飞牛入库权限。已有任务和自动入库设置保持不变。")
+    elif args.action == "desktop-search-on":
+        import desktop_catalog
+        from collection_service import Library
+        from music_shelf import Problem
+        try:
+            desktop_catalog.allow(root, Library(root / "collection.sqlite3"), args.device)
+        except (Problem, ValueError, OSError):
+            raise SystemExit("请用 --device 指定已获当前网易云歌单权限的 v2 桌面设备。")
+        print("已为指定桌面开启多平台搜歌。播放和飞牛入库仍需分别授权。")
+    elif args.action == "desktop-search-off":
+        import desktop_catalog
+        desktop_catalog.disable(root)
+        print("已关闭桌面多平台搜歌，原有歌单权限保持不变。")
     elif args.action == "desktop-play-on":
         import desktop_music
         from collection_service import Library

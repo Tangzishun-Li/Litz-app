@@ -374,7 +374,7 @@ impl Music {
                             song.album,
                             clock(song.seconds * 1000)
                         ));
-                        ui.colored_label(accent(ui), "网易云在线 · 仅串流播放");
+                        ui.colored_label(accent(ui), "在线音频 · 仅串流播放");
                         if self
                             .online
                             .as_ref()
