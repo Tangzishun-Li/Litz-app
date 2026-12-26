@@ -148,7 +148,7 @@ internal fun DockSettings() {
         Spacer(Modifier.height(8.dp))
         if (remember(revision, saved) { ModuleLayout.temporarilyReplaced(ctx) }) {
             Small("这个预览包暂时用其他入口代替兴趣馆。切回后会恢复原排列，编辑底栏会保存新排列。", Tide, lines = 4)
-        } else Small("点位置更换或交换顺序，点组合一次更换三项。收藏馆也可从工作台顶部打开。停用模块会保留位置。",lines=4)
+        } else Small("点位置更换或交换顺序，点组合一次更换三项。工具组也可从工作台顶部打开。停用模块会保留位置。",lines=4)
     }
     if(slot>=0)ModalBottomSheet(onDismissRequest={slot=-1},containerColor=Paper) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){

@@ -423,7 +423,7 @@ impl Shell {
                 ("3", self.prefs.dock[1].title()),
                 ("4", self.prefs.dock[2].title()),
                 ("5", "设置"),
-                ("0", "收藏馆"),
+                ("0", "工具组"),
                 (",", "设置"),
             ] {
                 ui.horizontal(|ui| {

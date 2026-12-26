@@ -24,6 +24,9 @@ fn dock_swaps_hides_and_recovers_without_erasing_data() {
 
 #[test]
 fn root_routes_are_unique_and_non_disableable() {
+    assert_eq!(Page::Library.id(), "library");
+    assert_eq!(Page::Library.title(), "工具组");
+    assert_eq!(Page::Interests.title(), "兴趣馆");
     let mut store = Store::memory();
     for p in Page::all() {
         assert_eq!(Page::parse(p.id()), Some(p));
@@ -347,7 +350,7 @@ fn home_prioritizes_real_content_and_shows_continue_entries() {
             .collect::<Vec<_>>()
     };
     let empty = texts(&mut app);
-    assert!(empty.iter().any(|text| text.contains("从收藏馆开始")));
+    assert!(empty.iter().any(|text| text.contains("从工具组开始")));
     assert!(!empty.iter().any(|text| text == "可用内容"));
 
     app.store
