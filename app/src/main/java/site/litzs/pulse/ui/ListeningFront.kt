@@ -38,7 +38,9 @@ internal fun ListeningFront(route: NasRoute?, doors: MusicDoors, find: () -> Uni
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel)) {
-            val split = doors.online && maxWidth < (126 + 156 * LocalDensity.current.fontScale).dp
+            val scale = LocalDensity.current.fontScale
+            val split = doors.online && maxWidth < (126 + 156 * scale).dp
+            val stackTasks = split || maxWidth < (252 * scale).dp
             Column {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     SourceLink(Modifier.weight(1.15f), Mark.CLOUD, "网易云歌单", Color(0xff953b36), doors.cloud)
@@ -50,7 +52,7 @@ internal fun ListeningFront(route: NasRoute?, doors: MusicDoors, find: () -> Uni
                 if (split) SourceLink(Modifier.fillMaxWidth(), Mark.BOOKMARK, "在线收藏", Tide) { doors.choose(1) }
                 if (doors.online) {
                     HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Quiet.copy(alpha = .16f))
-                    if (split || maxWidth < (252 * LocalDensity.current.fontScale).dp) {
+                    if (stackTasks) {
                         SourceLink(Modifier.fillMaxWidth(), Mark.SEARCH, "找歌下载", Tide) { doors.choose(0) }
                         SourceLink(Modifier.fillMaxWidth(), Mark.SERVER, "飞牛入库任务", Tide) { doors.choose(2) }
                     } else Row(Modifier.fillMaxWidth()) {

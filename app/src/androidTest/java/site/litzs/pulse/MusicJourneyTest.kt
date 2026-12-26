@@ -132,6 +132,9 @@ class MusicJourneyTest {
                 home.performScrollToNode(hasText(title))
                 readable(title)
             }
+            val download = ui.onNodeWithText("找歌下载").getUnclippedBoundsInRoot()
+            val delivery = ui.onNodeWithText("飞牛入库任务").getUnclippedBoundsInRoot()
+            Assert.assertTrue("Large type needs separate task rows", download.bottom <= delivery.top)
             ui.onNodeWithText("我喜欢").assertDoesNotExist()
             ui.onNodeWithText("本机收藏").assertDoesNotExist()
             tab(1)
