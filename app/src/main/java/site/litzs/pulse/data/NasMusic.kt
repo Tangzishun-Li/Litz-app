@@ -327,10 +327,9 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
     private suspend fun bytes(req:Request):ByteArray = withContext(Dispatchers.IO) {
         client.newCall(req).execute().use { bounded(it,6 shl 20) }
     }
-    private suspend fun artwork(req: Request) = cancellableRead(req, 2 shl 20, cover = true)
     // Scrolling away or cancelling a whole-library read must release the HTTP slot.
     // Do not change the separate write path or replay playlist changes.
-    private suspend fun cancellableRead(req: Request, cap: Int, cover:Boolean = false): ByteArray = suspendCancellableCoroutine { wait ->
+    private suspend fun cancellableRead(req: Request, cap: Int, cover: ((String?) -> Unit)? = null): ByteArray = suspendCancellableCoroutine { wait ->
         val job=client.newCall(req)
         wait.invokeOnCancellation { job.cancel() }
         job.enqueue(object:Callback {
@@ -341,9 +340,9 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 val value=try { Result.success(response.use {
                     // Navidrome may send a successful image response for a provisional
                     // placeholder. It must never become the permanent album artwork.
-                    if (cover && (it.code == 404 || it.isSuccessful && it.cacheControl.noStore &&
+                    if (cover != null && (it.code == 404 || it.isSuccessful && it.cacheControl.noStore &&
                         it.header("ETag")==null && it.header("Last-Modified")==null)) throw MissingNasArt()
-                    bounded(it,cap)
+                    bounded(it,cap).also { _ -> cover?.invoke(Transfer.COVER.route(req, it)) }
                 }) }
                     catch(e:Exception) { Result.failure(e) }
                 wait.resumeWith(value)
@@ -467,9 +466,11 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
 
     suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,164) }
-    suspend fun image(art:String,edge:Int):ByteArray {
+    suspend fun image(art:String,edge:Int, received: (String?) -> Unit = {}):ByteArray {
         require(edge==164 || edge==560)
-        val data=artwork(profile.request("getCoverArt",mapOf("id" to id(art.artToken()),"size" to edge.toString())))
+        val request = profile.request("getCoverArt",mapOf("id" to id(art.artToken()),"size" to edge.toString()))
+        var route: String? = null
+        val data = cancellableRead(request, 2 shl 20) { route = it }
         currentCoroutineContext().ensureActive()
         // Some Subsonic servers return a JSON error with HTTP 200 instead of image bytes.
         if (data.first()==123.toByte() && data.size<=8192) {
@@ -496,6 +497,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }) ?: throw MissingNasArt()
         try {
             currentCoroutineContext().ensureActive()
+            received(route)
             if(maxOf(w,h)<=edge)return data
             val longEdge=maxOf(sampled.width,sampled.height)
             val result=Bitmap.createScaledBitmap(sampled,

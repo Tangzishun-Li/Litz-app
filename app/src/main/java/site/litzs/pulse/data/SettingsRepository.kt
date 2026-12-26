@@ -372,6 +372,7 @@ class SettingsRepository(context: Context) {
             bumpQuotaAuth(it)
         }
         withContext(NonCancellable) {
+            ServiceProfile.bindingChanged()
             PcSampleWorker.cancelAll(app)
             setSampleNoteForStop()
             try {
@@ -450,6 +451,7 @@ class SettingsRepository(context: Context) {
         }
         // A binding change can dismiss the screen and cancel its coroutine.
         withContext(NonCancellable) {
+            ServiceProfile.bindingChanged()
             PcSampleWorker.cancelAll(app)
             setSampleNoteForStop()
             try {
@@ -497,6 +499,7 @@ class SettingsRepository(context: Context) {
             bumpQuotaAuth(prefs)
         }
         withContext(NonCancellable) {
+            ServiceProfile.bindingChanged()
             PcSampleWorker.cancelAll(app)
             setSampleNoteForStop()
             try {

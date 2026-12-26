@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 mod wire;
 use wire::*;
 mod center;
+mod delivery;
 mod details;
 mod plots;
 #[cfg(test)]
@@ -239,6 +240,7 @@ pub(super) struct Insights {
     metric: usize,
     range: usize,
     ops_metric: usize,
+    delivery: delivery::Panel,
     selected: Option<i64>,
     by_service: bool,
     nas: Option<Nas>,
@@ -271,6 +273,7 @@ impl Insights {
         }
     }
     pub fn clear(&mut self, store: &mut Store) {
+        crate::pages::music::delivery::invalidate();
         *self = Self::default();
         store.remove(KEY);
     }
@@ -318,6 +321,22 @@ impl Insights {
         }
         self.cache.device = Some(r.device.clone().unwrap_or_else(|| "legacy".into()));
         let grants = r.grants.clone().unwrap_or_default();
+        let live = matches!(keys, Some(Credentials::Read { .. }))
+            && r.device.is_some()
+            && r.allows("nas")
+            && r.gateway_delivery;
+        if live && !self.delivery.live {
+            crate::pages::music::delivery::authorize();
+        } else if self.delivery.live && !live {
+            if self.delivery.showing {
+                self.cancel();
+            }
+            crate::pages::music::delivery::invalidate();
+        }
+        self.delivery.live = live;
+        if !self.delivery.live || self.cache.grants != grants {
+            self.delivery.close();
+        }
         if self.cache.grants != grants {
             self.task = None;
             self.pending = None;
@@ -353,6 +372,7 @@ impl Insights {
         self.error = None;
     }
     fn home(&mut self) {
+        self.delivery.close();
         self.cancel();
         self.view = View::List;
         self.stack.clear();
@@ -365,6 +385,7 @@ impl Insights {
             return false;
         }
         self.cancel();
+        self.delivery.close();
         self.view = self.stack.pop().unwrap_or_default();
         self.selected = None;
         self.editing = None;
@@ -377,7 +398,17 @@ impl Insights {
         true
     }
     fn queue(&mut self, r: Request) {
+        if matches!(r, Request::Delivery)
+            && !(self.delivery.live && self.allows("nas") && self.view == View::Nas)
+        {
+            return;
+        }
         self.cancel();
+        if matches!(r, Request::Delivery) {
+            self.delivery.begin();
+        } else if matches!(r, Request::Nas) {
+            self.delivery.close();
+        }
         self.pending = Some(r);
     }
     fn summary_request(&self) -> Request {
@@ -400,6 +431,7 @@ impl Insights {
             }
             self.stack.push(self.view.clone());
         }
+        self.delivery.close();
         self.view = view;
         self.selected = None;
         self.editing = None;
@@ -436,6 +468,12 @@ impl Insights {
             match reply {
                 Err(net::REVOKED) => {
                     return Err(net::REVOKED);
+                }
+                Err(delivery::DENIED) => {
+                    self.delivery.close();
+                    self.delivery.live = false;
+                    crate::pages::music::delivery::invalidate();
+                    self.error = Some(delivery::DENIED);
                 }
                 Err(e) => {
                     self.error = Some(e);
@@ -547,6 +585,11 @@ impl Insights {
                     }
                 }
                 Ok(Response::Costs(id, costs)) => self.costs = Some((id, costs)),
+                Ok(Response::Delivery(data)) => {
+                    if self.view == View::Nas && self.delivery.live && self.delivery.showing {
+                        self.error = self.delivery.receive(data).err();
+                    }
+                }
             }
         }
         let p = &self.cache.prefs;
@@ -571,6 +614,12 @@ impl Insights {
         if let Some(req) = self.pending.take() {
             let allowed = match &req {
                 Request::Nas => self.allows("nas"),
+                Request::Delivery => {
+                    self.view == View::Nas
+                        && self.delivery.live
+                        && self.allows("nas")
+                        && self.cache.owner == identity(keys)
+                }
                 Request::Costs(_) => self.allows("processes") && self.allows("monitor"),
                 _ => self.allows("ops") && self.cache.prefs.enabled,
             };

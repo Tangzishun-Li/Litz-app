@@ -3,6 +3,7 @@
 mod art;
 mod bridge;
 mod controls;
+pub(in crate::pages) mod delivery;
 mod details;
 mod files;
 mod landing;

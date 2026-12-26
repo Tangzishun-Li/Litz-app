@@ -55,7 +55,8 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
     }
     override fun open(dataSpec: DataSpec):Long {
         lead=null;used=0;padding=0
-        if(dataSpec.customData !== FlacLead || dataSpec.position!=0L || dataSpec.length!=C.LENGTH_UNSET.toLong() ||
+        val flac = dataSpec.customData === FlacLead || (dataSpec.customData as? DeliveryStream)?.flac == true
+        if(!flac || dataSpec.position!=0L || dataSpec.length!=C.LENGTH_UNSET.toLong() ||
             dataSpec.httpMethod!=DataSpec.HTTP_METHOD_POST ||
             dataSpec.httpRequestHeaders["X-Litz-Gate"].isNullOrBlank() || dataSpec.uri.scheme!="https")
             return source.open(dataSpec)

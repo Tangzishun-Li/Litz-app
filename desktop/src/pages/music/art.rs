@@ -53,6 +53,11 @@ impl Art {
         self.lookup(format!("{edge}-{}", t.id), || {
             let t = t.clone();
             let stats = stats.cloned().unwrap_or_default();
+            let current = if large {
+                super::delivery::Proof::for_cover(&t.id)
+            } else {
+                None
+            };
             let profile = if matches!(t.source, Source::Nas { .. }) {
                 profile.cloned()
             } else {
@@ -62,7 +67,14 @@ impl Art {
                 let image = files::chosen_picture(&stats, edge).or_else(|| match &t.source {
                     Source::Online => None,
                     Source::Local(path) => files::art(path, edge),
-                    Source::Nas { .. } => profile?.art(&t, edge, &stop).ok(),
+                    Source::Nas { .. } => {
+                        let (image, route) = profile?.art(&t, edge, &stop).ok()?;
+                        stop.check().ok()?;
+                        if let Some(owner) = current.and_then(|proof| proof.upgrade()) {
+                            owner.record(super::delivery::Kind::Cover, route);
+                        }
+                        Some(image)
+                    }
                 });
                 Ok(image)
             })
