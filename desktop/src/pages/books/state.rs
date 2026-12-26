@@ -102,6 +102,7 @@ pub(super) struct Book {
     pub author: String,
     pub kind: String,
     pub group: String,
+    pub extra: super::shelf_ui::Details,
     pub favorite: bool,
     pub pinned: bool,
     pub archived: bool,
@@ -112,6 +113,7 @@ pub(super) struct Book {
     pub position: Position,
     pub marks: Vec<Bookmark>,
     pub web: Option<super::catalog::Serial>,
+    pub track: super::serial::Tracking,
 }
 
 impl Book {
@@ -204,9 +206,13 @@ impl Default for Preferences {
 #[serde(default)]
 pub(super) struct Shelf {
     pub books: Vec<Book>,
+    pub layout: super::shelf_ui::Layouts,
     pub preferences: Preferences,
     pub last: String,
     pub rules: Vec<super::catalog::Source>,
+    pub library: super::subscriptions::Library,
+    pub serial: super::serial::Options,
+    pub search_scope: super::discovery::Scope,
     pub groups: Vec<super::catalog::GroupRule>,
     pub orphans: BTreeMap<String, Position>,
 }

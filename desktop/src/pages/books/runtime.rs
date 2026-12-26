@@ -606,6 +606,28 @@ impl Cache {
         file.extend_from_slice(&sealed);
         persist(&self.dir.join(id), &file, cancel)
     }
+    /// Used only after an explicit confirmation of the selected chapter range.
+    pub(super) fn discard_chapter(&self, id: &str, cancel: &Cancel) -> Result<(), String> {
+        if self.dir.file_name() != Some(std::ffi::OsStr::new("chapters"))
+            || !hex_id(id, 64)
+            || !self.dir.is_absolute()
+        {
+            return Err("范围无效".into());
+        }
+        let path = self.dir.join(id);
+        if !self
+            .dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && super::shelf_ui::regular(&m))
+            || !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && super::shelf_ui::regular(&m))
+        {
+            return Err("章节路径已改变".into());
+        }
+        cancel.check()?;
+        std::fs::remove_file(path).map_err(|_| "未能清理本章缓存".into())
+    }
     pub fn prune(&self) {
         prune_images(&self.dir);
     }
