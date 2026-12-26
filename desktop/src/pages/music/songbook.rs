@@ -527,6 +527,7 @@ impl Music {
     pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui, store: &Store) {
         let view = self.cloud.view.value();
         let available = !self.cloud.streams.is_empty();
+        let paired = self.cloud.has_identity();
         let Some(open) = self.cloud.open.as_mut() else {
             return;
         };
@@ -540,14 +541,27 @@ impl Music {
         banner(ui, &snapshot.title, &open.key, heart, songs.len());
         let state = &mut open.songs;
         let mut batch = false;
-        if available {
+        let mut backup = false;
+        if available || paired {
             ui.horizontal_wrapped(|ui| {
-                muted(ui, "播放来源");
-                if online::route_picker(ui, &mut self.db.music_route) {
-                    self.dirty = true;
-                    state.filter = Filter::All;
+                if available {
+                    muted(ui, "播放来源");
+                    if online::route_picker(ui, &mut self.db.music_route) {
+                        self.dirty = true;
+                        state.filter = Filter::All;
+                    }
+                }
+                if paired {
+                    backup = ui
+                        .add(filter_button(ui, "飞牛备份", false))
+                        .on_hover_text("核对整张歌单和飞牛上的文件，确认后补齐缺歌")
+                        .clicked();
                 }
             });
+        }
+        if backup {
+            self.cloud.backup = Some(Default::default());
+            return;
         }
         let online = available && self.db.music_route != online::Route::Library;
         let end_online = self.online.is_some() && self.db.music_route == online::Route::Library;
@@ -640,7 +654,7 @@ impl Music {
                                 },
                                 false,
                             ))
-                            .on_hover_text(format!("保存当前结果中 {local} 首已匹配的个人曲库录音"))
+                            .on_hover_text(format!("把当前结果中 {local} 首已匹配的录音保存到本机"))
                             .clicked();
                     }
                 };

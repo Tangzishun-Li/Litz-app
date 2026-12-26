@@ -1,6 +1,7 @@
 //! The desktop player keeps one queue alive while the user changes pages.
 //! Only an explicit transport action opens an audio device.
 mod art;
+mod backup;
 mod bridge;
 mod controls;
 mod details;
@@ -385,6 +386,9 @@ impl Music {
             return true;
         }
         if self.tab == Tab::Cloud {
+            if self.cloud.backup.take().is_some() {
+                return true;
+            }
             if self.cloud.open.take().is_some() {
                 self.matched = None;
                 return true;
