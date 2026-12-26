@@ -48,26 +48,35 @@ internal fun GatewayPanel(
     connect: () -> Unit,
     missing: GatewayIssue = GatewayIssue.UNVERIFIED,
     delivery: GatewaySource? = null,
+    elapsedRealtime: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    if (Part.DEVICES !in LocalParts.current || !phase.isAtLeast(Lifecycle.State.STARTED)) return
+    if (Part.DEVICES !in LocalParts.current) return
+    val timing = remember(source) { GatewayTiming(elapsedRealtime) }
+    if (!phase.isAtLeast(Lifecycle.State.STARTED)) return
     // Dropping the source also drops all names, filters, dialogs and in-flight work.
     key(source, missing, delivery) {
-        if (source == null || delivery == null) GatewayPage(source, connect, missing)
-        else GatewayTabs(source, delivery, connect, missing)
+        if (source == null || delivery == null) GatewayPage(source, connect, missing, timing)
+        else GatewayTabs(source, delivery, connect, missing, timing)
     }
 }
 
 @Composable
-internal fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: GatewayIssue) {
+internal fun GatewayPage(
+    source: GatewaySource?, connect: () -> Unit, missing: GatewayIssue, timing: GatewayTiming,
+) {
     var response by remember { mutableStateOf<GatewayResult?>(if (source == null) missing else null) }
+    var rejected by remember { mutableStateOf(false) }
     var request by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(source != null) }
     LaunchedEffect(request) {
         if (source != null) {
             val result = source.read()
             ensureActive()
-            response = result
+            if (result == GatewayIssue.UNVERIFIED) timing.clear()
+            rejected = result is GatewayStatus && !timing.accept(result)
+            if (!rejected) response = result
+            else if (response !is GatewayStatus) response = null
             loading = false
         }
     }
@@ -88,7 +97,13 @@ internal fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: G
         val issue = response as? GatewayIssue
         when {
             issue != null -> GatewayError(issue, connect)
-            status != null -> GatewayReport(status)
+            status != null -> {
+                if (rejected) Notice("收到较早的快照，保留上次记录。")
+                GatewayReport(status, rejected, timing)
+            }
+            rejected -> Box(Modifier.padding(screenPadding)) {
+                Notice("收到较早的快照，已忽略。请重新刷新。", true)
+            }
             else -> Box(Modifier.padding(screenPadding)) { Notice("正在读取线路和容器快照…") }
         }
     }
@@ -120,18 +135,22 @@ internal fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
 }
 
 @Composable
-private fun GatewayReport(status: GatewayStatus) {
-    val snap = status.snapshot
-    var stale by remember(status) { mutableStateOf(status.remainingSeconds == 0L) }
-    var oldRoutes by remember(status) { mutableStateOf(false) }
-    LaunchedEffect(status) {
-        // Only invalidate labels. Keeping the page open never polls the gateway.
-        val remaining = status.remainingSeconds
-        delay(remaining * 1000L)
-        stale = true
-        delay((91 - remaining) * 1000L)
-        oldRoutes = true
+private fun expiredAt(deadline: Long, elapsedRealtime: () -> Long): Boolean {
+    // Check before the first frame after re-entry. Only schedule a local label change.
+    var expired by remember(deadline) { mutableStateOf(false) }
+    if (expired || elapsedRealtime() >= deadline) return true
+    LaunchedEffect(deadline) {
+        delay((deadline - elapsedRealtime()).coerceAtLeast(0L))
+        expired = elapsedRealtime() >= deadline
     }
+    return false
+}
+
+@Composable
+private fun GatewayReport(status: GatewayStatus, rejected: Boolean, timing: GatewayTiming) {
+    val snap = status.snapshot
+    val stale = rejected || status.remainingSeconds == 0L || expiredAt(timing.snapshotUntil, timing.elapsedRealtime)
+    val oldRoutes = rejected || expiredAt(timing.routesUntil, timing.elapsedRealtime)
     var allRoutes by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }

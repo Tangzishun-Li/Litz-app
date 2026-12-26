@@ -16,24 +16,28 @@ import kotlinx.coroutines.ensureActive
 import site.litzs.pulse.data.*
 
 @Composable
-internal fun GatewayTabs(status: GatewaySource, delivery: GatewaySource, connect: () -> Unit, missing: GatewayIssue) {
+internal fun GatewayTabs(
+    status: GatewaySource, delivery: GatewaySource, connect: () -> Unit, missing: GatewayIssue, timing: GatewayTiming,
+) {
     var details by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Paper)) {
         Row(Modifier.padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(!details, { details = false }, { Text("网关与容器") })
             FilterChip(details, { details = true }, { Text("业务线路") })
         }
-        if (!details) GatewayPage(status, connect, missing) else DeliveryPage(delivery, connect)
+        if (!details) GatewayPage(status, connect, missing, timing)
+        else DeliveryPage(delivery, connect, timing::clear)
     }
 }
 
 @Composable
-private fun DeliveryPage(source: GatewaySource, connect: () -> Unit) {
+private fun DeliveryPage(source: GatewaySource, connect: () -> Unit, onRevoked: () -> Unit) {
     var request by remember { mutableIntStateOf(0) }
     var result by remember { mutableStateOf<GatewayResult?>(null) }
     LaunchedEffect(request) {
         val reply = source.read()
         ensureActive()
+        if (reply == GatewayIssue.UNVERIFIED) onRevoked()
         result = reply
     }
     Box(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {

@@ -22,6 +22,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -327,6 +329,247 @@ class GatewayStatusTest {
         ui.onNodeWithTag("delivery-report").assertDoesNotExist()
         ui.onNodeWithText("网关与容器").performClick()
         await("家庭 NAS")
+    }
+
+    private fun gatewaySample(name: String, now: Long, captured: Long?, empty: Boolean = false): GatewayStatus {
+        val report = JSONObject(raw).put("name", name).put("now", now)
+        if (captured == null) report.put("snapshot", JSONObject.NULL)
+        else {
+            val snapshot = report.getJSONObject("snapshot").put("capturedAt", captured)
+            if (empty) snapshot.put("total", 0).put("containers", JSONArray())
+        }
+        return GatewayParser.parse(report.toString())
+    }
+
+    private fun leaveGatewayTab() {
+        ui.onNodeWithText("业务线路").performClick()
+        await("尚无业务线路数据。网关和容器仍可单独查看。")
+        ui.onNodeWithTag("gateway-report").assertDoesNotExist()
+    }
+
+    @Test fun gatewayDeadlinesRequireNewCollectionAndServerTimeForRenewal() {
+        var elapsed = 500L
+        val timing = GatewayTiming { elapsed }
+        val initial = GatewayParser.parse(raw)
+        assertTrue(timing.accept(initial))
+        assertEquals(86_500L, timing.snapshotUntil)
+        assertEquals(91_500L, timing.routesUntil)
+        val earlier = gatewaySample("采集倒退", 1700000051L, 1700000044L)
+        assertTrue(earlier.olderThan(initial))
+        assertFalse(timing.accept(earlier))
+
+        val unselected = GatewayParser.parse(JSONObject(raw).put("selected", "").toString())
+        assertEquals(0L, unselected.remainingSeconds)
+        assertTrue(timing.accept(unselected))
+        assertTrue(timing.accept(initial))
+        assertEquals(86_500L, timing.snapshotUntil)
+
+        elapsed += 86_000L
+        assertTrue(timing.accept(gatewaySample("同一服务器时间", 1700000050L, 1700000046L)))
+        assertEquals(86_500L, timing.snapshotUntil)
+        assertEquals(91_500L, timing.routesUntil)
+        assertTrue(timing.accept(gatewaySample("同一采集", 1700000051L, 1700000046L)))
+        assertEquals(86_500L, timing.snapshotUntil)
+        assertEquals(elapsed + 91_000L, timing.routesUntil)
+
+        val future = gatewaySample("采集超前", 1700000135L, 1700000190L)
+        assertEquals(0L, future.remainingSeconds)
+        assertTrue(timing.accept(future))
+        elapsed += 1_000L
+        assertTrue(timing.accept(gatewaySample("仅线路", 1700000136L, null)))
+        val receipt = elapsed
+        elapsed += 3_000L
+        assertTrue(timing.accept(gatewaySample("本秒首次带采集", 1700000136L, 1700000135L)))
+        assertEquals(receipt + 90_000L, timing.snapshotUntil)
+        assertEquals(receipt + 91_000L, timing.routesUntil)
+    }
+
+    @Test fun gatewayTabReentryExpiresContainersAndRoutesFromFirstReceipt() {
+        val start = 12_345L
+        val elapsed = AtomicLong(start)
+        val reads = AtomicInteger()
+        val status = GatewaySource { reads.incrementAndGet(); GatewayParser.parse(raw) }
+        val business = GatewaySource { DeliveryIssue.EMPTY }
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                    GatewayPanel(status, {}, delivery = business, elapsedRealtime = elapsed::get)
+                }
+            }
+        }
+        await("已连接")
+        elapsed.set(start + 50_000L)
+        ui.onNodeWithContentDescription("刷新网关状态").performClick()
+        ui.waitUntil(5_000) { reads.get() == 2 }
+        await("已连接")
+
+        leaveGatewayTab()
+        elapsed.set(start + 85_000L)
+        ui.onNodeWithText("网关与容器").performClick()
+        await("已连接")
+        ui.onNodeWithText("快照过期").assertDoesNotExist()
+
+        leaveGatewayTab()
+        elapsed.set(start + 86_000L)
+        // Inspect the first composed report too. An effect that corrects a live
+        // label on the following frame would otherwise pass the final assertion.
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithText("网关与容器").performSemanticsAction(SemanticsActions.OnClick)
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithText("已连接").assertDoesNotExist()
+                ui.onAllNodesWithText("快照过期").fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        reveal(hasText("当前"))
+        leaveGatewayTab()
+        elapsed.set(start + 90_999L)
+        ui.onNodeWithText("网关与容器").performClick()
+        await("快照过期")
+        reveal(hasText("当前"))
+        leaveGatewayTab()
+        elapsed.set(start + 91_000L)
+        ui.onNodeWithText("网关与容器").performClick()
+        await("上次记录")
+        reveal(hasText("上次选用"))
+        ui.onNodeWithText("已连接").assertDoesNotExist()
+        assertEquals(6, reads.get())
+    }
+
+    @Test fun gatewayTabsRejectBothRegressionsKeepAgeThroughFailureAndResetOnNewSource() {
+        val elapsed = AtomicLong(1000L)
+        val next = AtomicReference<GatewayResult>(GatewayParser.parse(raw))
+        val source = mutableStateOf(GatewaySource { next.get() })
+        val business = GatewaySource { DeliveryIssue.EMPTY }
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                    GatewayPanel(source.value, {}, delivery = business, elapsedRealtime = elapsed::get)
+                }
+            }
+        }
+        await("家庭 NAS")
+        for (older in listOf(
+            gatewaySample("旧服务器", 1700000049L, 1700000045L),
+            gatewaySample("旧采集", 1700000053L, 1700000044L),
+        )) {
+            leaveGatewayTab()
+            next.set(older)
+            ui.onNodeWithText("网关与容器").performClick()
+            await("收到较早的快照，已忽略。请重新刷新。")
+            ui.onNodeWithText(older.name).assertDoesNotExist()
+            ui.onNodeWithText("家庭 NAS").assertDoesNotExist()
+            ui.onNodeWithTag("gateway-report").assertDoesNotExist()
+        }
+        fun refresh(reply: GatewayResult, label: String) {
+            next.set(reply)
+            ui.onNodeWithContentDescription("刷新网关状态").performClick()
+            await(label)
+        }
+        refresh(GatewayIssue.OFFLINE, "暂时连不上网关")
+        elapsed.addAndGet(86_000L)
+        refresh(GatewayParser.parse(raw), "快照过期")
+        ui.onNodeWithText("已连接").assertDoesNotExist()
+        // The rejected now=53 must not have advanced the accepted now=50.
+        refresh(gatewaySample("新报告", 1700000052L, 1700000051L), "新报告")
+        ui.onNodeWithText("已连接").assertExists()
+        refresh(GatewayParser.parse(raw), "收到较早的快照，保留上次记录。")
+        ui.onNodeWithText("上次记录").assertExists()
+        ui.onNodeWithText("新报告").assertExists()
+        ui.onNodeWithText("家庭 NAS").assertDoesNotExist()
+        ui.runOnIdle {
+            source.value = GatewaySource { gatewaySample("新绑定", 1700000049L, 1700000048L) }
+        }
+        await("新绑定")
+        ui.onNodeWithText("已连接").assertExists()
+        ui.onNodeWithText("新报告").assertDoesNotExist()
+    }
+
+    @Test fun gatewayTabsPreserveCollectionOrderWithoutSnapshotAndClearItOnRevocationOrDisable() {
+        val next = AtomicReference<GatewayResult>(GatewayParser.parse(raw))
+        val status = GatewaySource { next.get() }
+        val business = GatewaySource { GatewayIssue.UNVERIFIED }
+        val enabled = mutableStateOf(true)
+        ui.setContent {
+            ChajianTheme {
+                CompositionLocalProvider(LocalParts provides if (enabled.value) setOf(Part.DEVICES) else emptySet()) {
+                    Box(Modifier.fillMaxSize().systemBarsPadding()) { GatewayPanel(status, {}, delivery = business) }
+                }
+            }
+        }
+        await("家庭 NAS")
+        fun refresh(reply: GatewayResult, label: String) {
+            next.set(reply)
+            ui.onNodeWithContentDescription("刷新网关状态").performClick()
+            await(label)
+        }
+        refresh(gatewaySample("仅线路", 1700000051L, null), "仅线路")
+        ui.onNodeWithText("已连接").assertExists()
+        reveal(hasText("尚无容器快照", substring = true))
+        ui.onNodeWithTag("gateway-report").performScrollToIndex(0)
+        refresh(gatewaySample("更早采集", 1700000052L, 1700000044L), "收到较早的快照，保留上次记录。")
+        ui.onNodeWithText("更早采集").assertDoesNotExist()
+        refresh(gatewaySample("空清单", 1700000052L, 1700000051L, empty = true), "空清单")
+        reveal(hasText("本次采集未发现容器。"))
+        ui.onNodeWithText("业务线路").performClick()
+        await("手机尚未通过验证")
+        next.set(GatewayParser.parse(raw))
+        ui.onNodeWithText("网关与容器").performClick()
+        await("家庭 NAS")
+        refresh(GatewayIssue.UNVERIFIED, "手机尚未通过验证")
+        ui.onNodeWithTag("gateway-report").assertDoesNotExist()
+        refresh(gatewaySample("重新授权", 1700000049L, 1700000048L), "重新授权")
+        ui.runOnIdle { enabled.value = false }
+        ui.onNodeWithText("飞牛网关").assertDoesNotExist()
+        next.set(gatewaySample("重新启用", 1700000048L, 1700000047L))
+        ui.runOnIdle { enabled.value = true }
+        await("重新启用")
+        ui.onNodeWithText("已连接").assertExists()
+    }
+
+    @Test fun gatewayTabExitDropsDialogAndCancelsRefreshBeforeUpdatingTiming() {
+        val reads = AtomicInteger()
+        val pending = AtomicBoolean()
+        val cancelled = AtomicBoolean()
+        val status = GatewaySource {
+            when (reads.incrementAndGet()) {
+                1 -> GatewayParser.parse(raw)
+                2 -> try {
+                    pending.set(true)
+                    awaitCancellation()
+                } catch (_: CancellationException) {
+                    cancelled.set(true)
+                    gatewaySample("已取消", 1700000090L, 1700000089L)
+                }
+                else -> gatewaySample("返回后", 1700000051L, 1700000050L)
+            }
+        }
+        val business = GatewaySource { DeliveryIssue.EMPTY }
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize().systemBarsPadding()) { GatewayPanel(status, {}, delivery = business) }
+            }
+        }
+        await("家庭 NAS")
+        val switchTab = checkNotNull(ui.onNodeWithText("业务线路")
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.onNodeWithContentDescription("刷新网关状态").performClick()
+        ui.waitUntil(5_000) { pending.get() }
+        tap(hasText("books"))
+        await("关闭详情")
+        ui.runOnIdle { check(switchTab()) }
+        await("尚无业务线路数据。网关和容器仍可单独查看。")
+        ui.waitUntil(5_000) { cancelled.get() }
+        ui.onNodeWithText("关闭详情").assertDoesNotExist()
+        ui.onNodeWithText("家庭 NAS").assertDoesNotExist()
+        ui.onNodeWithText("网关与容器").performClick()
+        await("返回后")
+        ui.onNodeWithText("已取消").assertDoesNotExist()
+        ui.onNodeWithText("关闭详情").assertDoesNotExist()
+        assertEquals(3, reads.get())
     }
 
     @Test fun actualLibraryGetResignsOnlyFailedBlockAndVerifiesBeforeReporting(): Unit = runBlocking {

@@ -11,6 +11,9 @@ internal enum class GatewayIssue : GatewayResult {
     UNVERIFIED, CONFIGURATION, UNSUPPORTED, DISABLED, OFFLINE, INVALID,
 }
 
+// An age of 90 whole seconds is still valid.
+private const val EXPIRES_AFTER_SECONDS = 91L
+
 internal class GatewayStatus(
     val now: Long,
     val name: String,
@@ -22,10 +25,59 @@ internal class GatewayStatus(
 ) : GatewayResult {
     val current = routes.firstOrNull { it.id == selected && it.online }
 
-    // Use server seconds and the elapsed time on this page, never the phone's wall clock.
+    // Losing the selected route hides live data without changing the sample's own age.
+    val snapshotLifetimeSeconds: Long
+        get() = if (snapshot == null || snapshot.capturedAt > now) 0L
+        else (EXPIRES_AFTER_SECONDS - (now - snapshot.capturedAt)).coerceAtLeast(0L)
+
     val remainingSeconds: Long
-        get() = if (stale || current == null || snapshot == null) 0L
-        else (91L - (now - snapshot.capturedAt).coerceAtLeast(0L)).coerceAtLeast(0L)
+        get() = if (stale || current == null) 0L else snapshotLifetimeSeconds
+
+    fun olderThan(previous: GatewayStatus): Boolean =
+        olderThan(previous.now, previous.snapshot?.capturedAt)
+
+    fun olderThan(serverTime: Long, capturedAt: Long?): Boolean =
+        now < serverTime || (snapshot != null && capturedAt != null && snapshot.capturedAt < capturedAt)
+}
+
+// Owned by one mounted gateway panel. Only timestamps outlive the status tab.
+internal class GatewayTiming(val elapsedRealtime: () -> Long) {
+    private var serverTime = 0L
+    private var receivedAt = 0L
+    private var snapshotServerTime = 0L
+    private var capturedAt: Long? = null
+
+    val routesUntil: Long get() = receivedAt + EXPIRES_AFTER_SECONDS * 1000L
+    var snapshotUntil = 0L
+        private set
+
+    fun clear() {
+        serverTime = 0L
+        receivedAt = 0L
+        snapshotServerTime = 0L
+        capturedAt = null
+        snapshotUntil = 0L
+    }
+
+    fun accept(status: GatewayStatus): Boolean {
+        if (status.olderThan(serverTime, capturedAt)) return false
+        if (status.now > serverTime) {
+            serverTime = status.now
+            receivedAt = elapsedRealtime()
+        }
+        // A route-only response does not erase the last valid collection time.
+        // A future timestamp cannot establish a new collection watermark.
+        val at = status.snapshot?.capturedAt ?: return true
+        if (at > status.now) return true
+        // Compare with the last snapshot, not an intervening route-only reply.
+        // Repeating either timestamp can shorten the lifetime but never extend it.
+        val deadline = receivedAt + status.snapshotLifetimeSeconds * 1000L
+        snapshotUntil = if (status.now == snapshotServerTime || at == capturedAt)
+            minOf(snapshotUntil, deadline) else deadline
+        snapshotServerTime = status.now
+        capturedAt = at
+        return true
+    }
 }
 
 internal class GatewayRoute(
