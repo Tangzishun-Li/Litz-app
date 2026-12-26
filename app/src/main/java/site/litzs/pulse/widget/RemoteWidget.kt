@@ -50,7 +50,7 @@ class RemoteWidget : GlanceAppWidget() {
         val initialOptions = widgetPreferences(context, id, widgetId)
         provideContent {
             val settings by repo.settings.collectAsState(initial)
-            val changes by Part.revision.collectAsState(0)
+            val changes by Part.revision.collectAsState()
             val on =
                 remember(changes, settings.pairing) {
                     Part.DEVICES.enabled(context) && settings.pairing != null
@@ -61,9 +61,9 @@ class RemoteWidget : GlanceAppWidget() {
             val devices = devicesOf(options, settings)
             val sample = settings.fleet
             val failed by FleetWrites.failedReceipt.collectAsState()
-            var elapsed by remember(on, sample) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-            LaunchedEffect(on, sample, failed) {
-                if (!on || sample == null || sample.receiptClock(elapsed, failedReceipt = failed).cached) {
+            var elapsed by remember(on, sample, changes, failed) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+            LaunchedEffect(on, sample, settings.fleetAuthEpoch, settings.fleetRevision, changes, failed) {
+                if (!on || sample == null || settings.monitorClock(elapsed, failed, changes).expired) {
                     FleetRedrawWorker.cancel(context)
                     return@LaunchedEffect
                 }
@@ -80,7 +80,7 @@ class RemoteWidget : GlanceAppWidget() {
                     delay(wait)
                 }
             }
-            val clock = sample?.receiptClock(elapsed, failedReceipt = failed) ?: FleetClock(0L, 0L, hasReceipt = false)
+            val clock = settings.monitorClock(elapsed, failed, changes)
             val rows = widgetReadings(settings, devices, clock)
             val style = PlateStyle.read(options)
             val size = LocalSize.current
@@ -91,7 +91,7 @@ class RemoteWidget : GlanceAppWidget() {
             val notice =
                 if (on) WidgetRefresh.notice(
                     context, "DEVICES", clickNow, dataAt, staleAfter = Long.MAX_VALUE,
-                    dataToken = dataToken,
+                    dataToken = dataToken, failed = clock.failure != null,
                 ) else RefreshNotice(RefreshPhase.IDLE, "")
             val bitmap =
                 remember(face, rows, style, size, pixelBudget, on, notice) {

@@ -118,38 +118,35 @@ internal data class HostView(
     }
 }
 
-/**
- * Ages a fleet snapshot with the local monotonic clock while keeping all
- * server sample comparisons on the fleet's own server time. Prefer the
- * snapshot receipt shared with the widget, including after navigation.
- */
+internal fun SettingsState.monitorHost(device: Device, clock: FleetClock) =
+    HostView(device, this, clock.reference, clock.expired)
+
+/** Re-entering a screen never creates a receipt or changes the age of a card refresh. */
 @Composable
-internal fun rememberFleetClock(fleet: Fleet?, ui: PulseUi): FleetClock {
-    if (fleet == null || Part.DEVICES !in LocalParts.current)
+internal fun rememberFleetClock(settings: SettingsState): FleetClock {
+    if (Part.DEVICES !in LocalParts.current)
         return FleetClock(0L, 0L, hasReceipt = false)
-    val sample = fleet
+    val sample = settings.fleet
     val owner = LocalLifecycleOwner.current
     val failed by FleetWrites.failedReceipt.collectAsState()
-    val fallback = remember(sample.now) { android.os.SystemClock.elapsedRealtime() }
-    val receipt = ui.fleetReceivedElapsed.takeIf { it > 0L } ?: fallback
-    var elapsed by remember(sample.now, sample.receivedElapsed, receipt) {
+    val revision by Part.revision.collectAsState()
+    if (sample == null) return settings.monitorClock(0L, failed, revision)
+    var elapsed by remember(sample, failed, revision) {
         mutableLongStateOf(android.os.SystemClock.elapsedRealtime())
     }
-    LaunchedEffect(owner, sample, receipt, ui.fresh, ui.fleetError, failed) {
+    LaunchedEffect(owner, sample, settings.fleetAuthEpoch, settings.fleetRevision, failed, revision) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 elapsed = android.os.SystemClock.elapsedRealtime()
-                val clock = sample.receiptClock(elapsed, receipt, failed)
+                val clock = settings.monitorClock(elapsed, failed, revision)
                 val untilDay = clock.secondsToBeijingMidnight() ?: break
-                val ticking = ui.fresh && ui.fleetError == null && !clock.expired
-                val base = sample.receivedElapsed.takeIf { it > 0L } ?: receipt
-                val fraction = (elapsed - base).coerceAtLeast(0L) % 1000L
+                val fraction = (elapsed - sample.receivedElapsed).coerceAtLeast(0L) % 1000L
                 // The stale/offline page still has a separate natural-day boundary.
-                kotlinx.coroutines.delay((if (ticking) 1L else untilDay) * 1000L - fraction)
+                kotlinx.coroutines.delay((if (clock.expired) untilDay else 1L) * 1000L - fraction)
             }
         }
     }
-    return sample.receiptClock(elapsed, receipt, failed)
+    return settings.monitorClock(elapsed, failed, revision)
 }
 
 internal fun monitorPercent(value: Double): String =
@@ -279,9 +276,9 @@ internal fun Monitors(
     val revision by RefreshPlan.changed.collectAsState()
     val rule = remember(context,revision) { RefreshPlan.DEVICES.clock(context) }
     val sample = s.fleet?.now
-    val clock = rememberFleetClock(s.fleet, ui)
-    val stale = ui.fleetError != null || !ui.fresh || s.fleet == null || clock.expired
-    val hosts = Device.visible(s).map { HostView(it, s, clock.reference, stale) }
+    val clock = rememberFleetClock(s)
+    val stale = clock.expired
+    val hosts = Device.visible(s).map { s.monitorHost(it, clock) }
     var position by rememberSaveable { mutableIntStateOf(0) }
     var order by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf(false) }
@@ -340,11 +337,11 @@ internal fun Monitors(
             }
         if (s.pairing != null && !s.servicesReady) item {
             Notice("已保留手机绑定。连网后会自动恢复服务配置，也可以在连接设置中重试。")
-        } else if (ui.fleetError != null) {
+        } else if (clock.failure != null) {
             item {
                 Notice(
-                    ui.fleetError +
-                        if (s.fleet == null) "，暂无缓存读数。" else "，显示已缓存的数据。缓存已过期。",
+                    clock.failure +
+                        if (s.fleet == null) "，暂无缓存读数。" else "，显示已缓存的数据。",
                     true,
                 )
             }
@@ -594,11 +591,11 @@ private fun NodeEdit(d: Device, s: SettingsState, close: () -> Unit, save: (Node
 
 @Composable
 internal fun ManageDevices(s: SettingsState, connect: () -> Unit = {}, reload: () -> Unit) =
-    ManageDevices(s, connect, PulseUi(fresh = true), reload)
+    ManageDevices(s, connect, PulseUi(), reload)
 
 @Composable
 internal fun ManageDevices(s: SettingsState, connect: () -> Unit, ui: PulseUi, reload: () -> Unit) {
-    val clock = rememberFleetClock(s.fleet, ui)
+    val clock = rememberFleetClock(s)
     if(s.localOnly){
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
@@ -843,7 +840,7 @@ internal fun DeviceDetail(
     s: SettingsState,
     id: String,
     open: (Destination) -> Unit,
-    ui: PulseUi = PulseUi(fresh = true),
+    ui: PulseUi = PulseUi(),
 ) {
     val c = LocalContext.current
     val activeParts = LocalParts.current
@@ -853,10 +850,9 @@ internal fun DeviceDetail(
         Box(Modifier.padding(20.dp)) { Notice("设备已隐藏或已解除配对") }
         return
     }
-    val clock = rememberFleetClock(s.fleet, ui)
-    val stale = ui.fleetError != null || !ui.fresh || s.fleet == null || clock.expired
+    val clock = rememberFleetClock(s)
     val now = clock.reference
-    val row = HostView(target, s, now, stale)
+    val row = s.monitorHost(target, clock)
     val n = row.host
     var details by remember(id) { mutableStateOf(false) }
     val allowCosts = !row.pc && row.entry?.pending != true && s.fleet != null && Part.DEVICES in activeParts
@@ -908,8 +904,8 @@ internal fun DeviceDetail(
                 ServerCard(row) { open(Destination.MANAGE) }
             }
         }
-        if (ui.fleetError != null && n != null) item {
-            Notice("刷新失败，缓存已过期。以下为上次采样。", true)
+        if (clock.failure != null && n != null) item {
+            Notice("刷新失败，以下为上次采样。", true)
         }
         if (row.warnings.isNotEmpty())
             item { Notice(row.warnings.joinToString("   ") + "，已达到提醒阈值。", true) }

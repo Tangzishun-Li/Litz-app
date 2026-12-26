@@ -127,7 +127,7 @@ internal fun NodeSample.issues(opts: NodeOptions) = buildList {
  */
 internal object FleetWrites {
     private val gate = Mutex()
-    val failedReceipt = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, Long>?>(null)
+    val failedReceipt = kotlinx.coroutines.flow.MutableStateFlow<FleetFailure?>(null)
 
     suspend fun <T> serialized(action: suspend () -> T): T = withContext(Dispatchers.IO) {
         gate.withLock { action() }

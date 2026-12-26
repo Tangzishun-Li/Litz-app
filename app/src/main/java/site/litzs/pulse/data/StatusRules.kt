@@ -54,6 +54,7 @@ internal data class FleetClock(
     val elapsedSeconds: Long,
     val hasReceipt: Boolean = true,
     val cached: Boolean = false,
+    val failure: String? = null,
 ) {
     val elapsed: Long get() = elapsedSeconds.coerceAtLeast(0L)
 
@@ -65,7 +66,7 @@ internal data class FleetClock(
         }
 
     val expired: Boolean get() =
-        cached || !hasReceipt || serverNow <= 0L || elapsed > FLEET_CACHE_MAX_AGE_SECONDS
+        failure != null || cached || !hasReceipt || serverNow <= 0L || elapsed > FLEET_CACHE_MAX_AGE_SECONDS
 
     // A previous process cannot prove how many midnights have passed.
     val trafficReference: Long get() = if (hasReceipt) reference else 0L
@@ -76,15 +77,29 @@ internal data class FleetClock(
     }
 }
 
-internal fun Fleet.receiptClock(
+internal fun Fleet.receiptClock(elapsedMillis: Long): FleetClock {
+    val known = receivedElapsed in 1..elapsedMillis
+    return FleetClock(now, if (known) (elapsedMillis - receivedElapsed) / 1000L else 0L, known, cached || !known)
+}
+
+/** Only a failure of this grant and this exact receipt can demote a live sample. */
+internal data class FleetFailure(
+    val authEpoch: Long, val fleetRevision: Long, val moduleRevision: Int,
+    val serverNow: Long?, val receivedElapsed: Long?, val message: String,
+)
+
+internal fun SettingsState.monitorClock(
     elapsedMillis: Long,
-    fallbackReceipt: Long = 0L,
-    failedReceipt: Pair<Long, Long>? = null,
+    failed: FleetFailure?,
+    moduleRevision: Int = Part.revision.value,
 ): FleetClock {
-    val start = receivedElapsed.takeIf { it > 0L } ?: fallbackReceipt.takeUnless { cached } ?: 0L
-    val known = start > 0L && start <= elapsedMillis
-    val failed = failedReceipt != null && failedReceipt.first == now && failedReceipt.second == receivedElapsed
-    return FleetClock(now, if (known) (elapsedMillis - start) / 1000L else 0L, known, cached || failed)
+    val clock = fleet?.receiptClock(elapsedMillis) ?: FleetClock(0L, 0L, hasReceipt = false)
+    if (fleetRevision % 2L != 0L)
+        return clock.copy(failure = "监控授权未通过，请核对时间和绑定，待新采样后手动刷新")
+    if (failed == null || failed.authEpoch != fleetAuthEpoch || failed.fleetRevision != fleetRevision ||
+        failed.moduleRevision != moduleRevision || failed.serverNow != fleet?.now ||
+        failed.receivedElapsed != fleet?.receivedElapsed) return clock
+    return clock.copy(failure = failed.message)
 }
 
 /** Wake only at changes to a bitmap's status, independently of network polling. */

@@ -10,8 +10,13 @@ import java.util.Locale
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import site.litzs.pulse.data.AppDefaults
-import site.litzs.pulse.data.Fleet
 import site.litzs.pulse.data.FleetSaveResult
+import site.litzs.pulse.data.FleetWrites
+import site.litzs.pulse.data.Part
+import site.litzs.pulse.data.QuotaScope
+import site.litzs.pulse.data.ServiceProfile
+import site.litzs.pulse.data.ServiceRoutes
+import site.litzs.pulse.data.monitorClock
 import site.litzs.pulse.data.nearestSubscription
 import site.litzs.pulse.data.Pairing
 import site.litzs.pulse.data.RemoteClient
@@ -44,60 +49,36 @@ class RemoteWidgetActions : ActionCallback {
                 "rss" -> site.litzs.pulse.data.Part.RSS
                 else -> site.litzs.pulse.data.Part.TOOLS
             }
-        if (!part.enabled(context)) return
         val startedRevision = site.litzs.pulse.data.Part.revision.value
+        val deviceStart = if (part == Part.DEVICES) DeviceWidgetStart.capture(context, startedRevision) else null
+        if (!part.enabled(context)) return
         val repository = SettingsRepository(context)
         val settings =
             try {
                 repository.settings.first()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SettingsState()
             }
         if (action == "sample") {
             val requestedAtMs = System.currentTimeMillis()
             val now = requestedAtMs / 1000
-            if (
-                !site.litzs.pulse.data.Part.DEVICES.enabled(context) ||
-                    site.litzs.pulse.data.Part.revision.value != startedRevision
-            ) {
+            val start = requireNotNull(deviceStart)
+            val (scope, attempt) = start.begin(context, repository, settings, 120L) ?: return
+            val sampleAttempt = attempt.id
+            val profile = scope.pairing
+            if (profile == null || !Part.TOOLS.enabled(context)) {
+                WidgetRefresh.complete(context, "DEVICES", sampleRefreshOk(false, false), now, sampleAttempt)
                 runCatching { RemoteWidget().update(context, glanceId) }
                 return
             }
-            val profile = settings.pairing
-            if (profile == null || !site.litzs.pulse.data.Part.TOOLS.enabled(context)) {
-                if (
-                    WidgetRefresh.begin(
-                        context,
-                        "DEVICES",
-                        now,
-                        pendingSeconds = 120L,
-                        dataToken = deviceDataToken(settings, listOf(Device.PC)),
-                        explicitCompletion = true,
-                    )
-                ) {
-                    val failedAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
-                    WidgetRefresh.complete(
-                        context,
-                        "DEVICES",
-                        sampleRefreshOk(false, false),
-                        now,
-                        failedAttempt,
-                    )
-                }
-                runCatching { RemoteWidget().update(context, glanceId) }
-                return
-            }
-            val began = WidgetRefresh.begin(
-                context,
-                "DEVICES",
-                now,
-                pendingSeconds = 120L,
-                dataToken = deviceDataToken(settings, listOf(Device.PC)),
-                explicitCompletion = true,
-            )
-            if (!began) return
-            val sampleAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
             runCatching { RemoteWidget().update(context, glanceId) }
+            if (!pcSampleCommitAllowed(context, repository, profile, scope, startedRevision, sampleAttempt) ||
+                !start.current(context)) {
+                WidgetRefresh.abandon(context, "DEVICES", sampleAttempt)
+                return
+            }
             val result =
                 try {
                     PcSampleWorker.enqueueOrAttach(
@@ -144,6 +125,7 @@ class RemoteWidgetActions : ActionCallback {
                 repository = repository,
                 settings = settings,
                 startedRevision = startedRevision,
+                start = requireNotNull(deviceStart),
                 glanceId = glanceId,
             )
             return
@@ -299,6 +281,36 @@ private fun widgetClock(): String =
         "now"
     }
 
+/** Captured synchronously, before even the first settings read. The attempt
+ * counter also changes on same-address reauthorization and monitor denial. */
+internal class DeviceWidgetStart private constructor(
+    val revision: Int,
+    private val enabled: Boolean,
+    private val generation: Long,
+    val routes: ServiceRoutes,
+) {
+    companion object {
+        fun capture(context: Context, revision: Int) = DeviceWidgetStart(
+            revision, Part.DEVICES.enabled(context), WidgetRefresh.currentAttempt(context, "DEVICES"),
+            ServiceProfile.routes,
+        )
+    }
+
+    fun current(context: Context) = enabled && Part.DEVICES.enabled(context) &&
+        Part.revision.value == revision && routes == ServiceProfile.routes
+
+    suspend fun begin(context: Context, repository: SettingsRepository, settings: SettingsState,
+                      window: Long): Pair<QuotaScope, WidgetRefresh.DeviceAttempt>? = FleetWrites.serialized {
+        val scope = repository.quotaScope()
+        if (!current(context) || scope.moduleRevision != revision || scope.pairing != settings.pairing ||
+            scope.authEpoch != settings.fleetAuthEpoch || scope.fleetRevision != settings.fleetRevision ||
+            scope.fleetRevision % 2L != 0L) return@serialized null
+        val ticket = WidgetRefresh.beginDevices(context, generation, deviceDataToken(settings), window)
+            ?: return@serialized null
+        scope to ticket
+    }
+}
+
 internal enum class FleetWidgetOutcome {
     SUCCEEDED,
     UNCHANGED,
@@ -317,25 +329,21 @@ internal suspend fun runFleetWidgetRefresh(
     settings: SettingsState,
     startedRevision: Int,
     glanceId: GlanceId? = null,
-    fetch: suspend (Pairing) -> String = { site.litzs.pulse.data.PulseService.nodes(it) },
+    start: DeviceWidgetStart = DeviceWidgetStart.capture(context, startedRevision),
+    afterFeedback: suspend () -> Unit = {},
+    fetch: suspend (Pairing) -> String = { site.litzs.pulse.data.PulseService.nodes(it, routes = start.routes) },
 ): FleetWidgetOutcome {
-    val refreshBefore = WidgetRefresh.snapshot(context, "DEVICES")
-    val began =
-        WidgetRefresh.begin(
-            context,
-            "DEVICES",
-            System.currentTimeMillis() / 1000,
-            dataToken = deviceDataToken(settings),
-            explicitCompletion = true,
-        )
-    if (!began) return FleetWidgetOutcome.CANCELED
-    val fleetAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+    if (start.revision != startedRevision) return FleetWidgetOutcome.CANCELED
+    val (fleetScope, ticket) = start.begin(context, repository, settings, WidgetRefresh.PENDING_SECONDS)
+        ?: return FleetWidgetOutcome.CANCELED
+    val fleetAttempt = ticket.id
     suspend fun refreshWidget() {
+        if (WidgetRefresh.currentAttempt(context, "DEVICES") != fleetAttempt) return
         glanceId?.let { id -> runCatching { RemoteWidget().update(context, id) } }
     }
+    val profile = fleetScope.pairing
     refreshWidget()
-    val fleetScope = repository.quotaScope()
-    val profile = repository.networkPairing()
+    afterFeedback()
     if (profile == null) {
         WidgetRefresh.complete(
             context,
@@ -352,7 +360,7 @@ internal suspend fun runFleetWidgetRefresh(
             moduleEnabled = site.litzs.pulse.data.Part.DEVICES.enabled(context),
             identityMatches =
                 repository.fleetCommitAllowed(profile, fleetScope, startedRevision, fleetAttempt),
-            revisionMatches = site.litzs.pulse.data.Part.revision.value == startedRevision,
+            revisionMatches = start.current(context),
             attemptActive = WidgetRefresh.active(context, "DEVICES", fleetAttempt),
         )
     suspend fun canceled(): FleetWidgetOutcome {
@@ -361,34 +369,34 @@ internal suspend fun runFleetWidgetRefresh(
         return FleetWidgetOutcome.CANCELED
     }
     suspend fun failed(): FleetWidgetOutcome {
-        WidgetRefresh.complete(
-            context,
-            "DEVICES",
-            fleetRefreshOk(true, false),
-            System.currentTimeMillis() / 1000,
-            fleetAttempt,
-        )
+        // A newer page/worker success may have superseded this failed read
+        // without starting another widget action.
+        val recorded = FleetWrites.serialized {
+            if (!stillCurrent()) return@serialized false
+            val clock = repository.current().monitorClock(
+                android.os.SystemClock.elapsedRealtime(), FleetWrites.failedReceipt.value,
+            )
+            if (clock.failure == null) return@serialized false
+            WidgetRefresh.complete(
+                context, "DEVICES", fleetRefreshOk(true, false),
+                System.currentTimeMillis() / 1000, fleetAttempt, monitorFailure = true,
+            )
+            true
+        }
+        if (!recorded) return canceled()
         refreshWidget()
         return FleetWidgetOutcome.FAILED
     }
     if (!stillCurrent()) return canceled()
     val raw =
         try {
-            repository.readFleet(profile, fleetScope, fetch, startedRevision = startedRevision, attempt = fleetAttempt)
+            repository.readFleet(profile, fleetScope, fetch, startedRevision = startedRevision,
+                attempt = fleetAttempt, routes = start.routes)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!stillCurrent()) return canceled()
             return failed()
         }
-    try {
-        Fleet.parse(raw)
-    } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        if (!stillCurrent()) return canceled()
-        return failed()
-    }
     if (!stillCurrent()) return canceled()
     return when (
         repository.saveFleetWithWidgetSnapshot(
@@ -398,17 +406,18 @@ internal suspend fun runFleetWidgetRefresh(
             "VPS 已刷新  " + widgetClock(),
             startedRevision,
             fleetAttempt,
+            routes = start.routes,
         )
     ) {
         FleetSaveResult.Rejected -> {
             if (!stillCurrent()) return canceled()
-            WidgetRefresh.restore(context, "DEVICES", refreshBefore)
+            WidgetRefresh.restore(context, "DEVICES", ticket.previous, fleetAttempt)
             refreshWidget()
             FleetWidgetOutcome.REJECTED
         }
         FleetSaveResult.Accepted -> {
             if (!stillCurrent()) return canceled()
-            WidgetRefresh.restore(context, "DEVICES", refreshBefore)
+            WidgetRefresh.restore(context, "DEVICES", ticket.previous, fleetAttempt)
             refreshWidget()
             FleetWidgetOutcome.UNCHANGED
         }

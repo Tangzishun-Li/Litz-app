@@ -451,7 +451,7 @@ object PulseService {
                 PhoneIdentity.legacyNodes(profile)
             } else {
                 require(profile.url == PhoneIdentity.HUB)
-                PhoneIdentity.request(PhoneIdentity.HUB, path, if (post) byteArrayOf() else null)
+                PhoneIdentity.request(profile.url, path, if (post) byteArrayOf() else null)
             }
             val client = if (post) actionHttp else http
             client.newCall(signed).execute().use {
@@ -494,11 +494,15 @@ object PulseService {
     suspend fun sampleStatus(profile: Pairing, job: String): String =
         JSONObject(call(profile, "/pc/requests/$job")).getString("status")
 
-    suspend fun nodes(profile: Pairing, allowPartial: Boolean = true): String {
+    suspend fun nodes(profile: Pairing, allowPartial: Boolean = true): String =
+        nodes(profile, ServiceProfile.routes, allowPartial)
+
+    internal suspend fun nodes(profile: Pairing, routes: ServiceRoutes, allowPartial: Boolean = true): String {
+        check(routes == ServiceProfile.routes)
         if (!Seoul.supports(profile)) return call(profile, "/nodes")
         return nodesFrom(
             allowPartial = allowPartial,
-            fetchLocal = { Seoul.readNode(profile) },
+            fetchLocal = { Seoul.readNode(profile, routes) },
             fetchNodes = { call(profile, "/nodes") },
         )
     }
