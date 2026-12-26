@@ -26,8 +26,7 @@ impl Music {
         };
         self.player_keys(ui, t.duration);
         let space = ui.available_size();
-        let (bounds, _) = ui.allocate_exact_size(space, Sense::hover());
-        let stage = Rect::from_center_size(bounds.center(), vec2(space.x.min(1160.), space.y));
+        let (stage, _) = ui.allocate_exact_size(space, Sense::hover());
         let dense = stage.width() < 600. || stage.height() < 400.;
         let inset = if dense { 12. } else { 26. };
         let footer = if dense { 88. } else { 112. };

@@ -8,25 +8,15 @@ use egui::{
     Ui, Vec2,
 };
 
-pub(super) const CONTENT_MAX_WIDTH: f32 = 960.;
 pub(super) const DETAIL_MAX_WIDTH: f32 = 760.;
 pub(super) const CLOUD_WALL_GAP: f32 = 14.;
-
-pub(super) fn content_width(width: f32) -> f32 {
-    width.max(1.).min(CONTENT_MAX_WIDTH)
-}
 
 pub(super) fn detail_width(width: f32) -> f32 {
     width.max(1.).min(DETAIL_MAX_WIDTH)
 }
 
-pub(super) fn cloud_wall_grid(width: f32) -> (usize, f32) {
-    let grid_width = (width - 16.).max(200.);
-    let (max_cols, _) = packed_grid(grid_width, 140., 220., 5, CLOUD_WALL_GAP);
-    let cols = max_cols.max(1);
-    let cell = ((grid_width - CLOUD_WALL_GAP * (cols.saturating_sub(1)) as f32) / cols as f32)
-        .clamp(1., 220.);
-    (cols, cell)
+pub(super) fn cloud_wall_grid(width: f32, count: usize) -> (usize, f32) {
+    packed_grid(width - 16., 140., 220., count, CLOUD_WALL_GAP)
 }
 
 pub(super) fn accent(ui: &Ui) -> Color32 {
@@ -78,24 +68,20 @@ pub(super) fn packed_grid(
     width: f32,
     min_cell: f32,
     max_cell: f32,
-    max_cols: usize,
+    count: usize,
     gap: f32,
 ) -> (usize, f32) {
     let width = width.max(1.);
     let min_cell = min_cell.max(1.);
     let gap = gap.max(0.);
-    let cols = (((width + gap) / (min_cell + gap)).floor() as usize).clamp(1, max_cols.max(1));
+    let cols = (((width + gap) / (min_cell + gap)).floor() as usize).clamp(1, count.max(1));
     let cell =
         ((width - gap * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., max_cell.max(1.));
     (cols, cell)
 }
 
 pub(super) fn home_cover_grid(width: f32, count: usize) -> (usize, f32) {
-    let gap = 12.;
-    let (max_cols, _) = packed_grid(width, 132., 200., 6, gap);
-    let cols = count.clamp(1, max_cols.max(1));
-    let cell = ((width - gap * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., 200.);
-    (cols, cell)
+    packed_grid(width, 132., 200., count, 12.)
 }
 pub(super) fn section(ui: &mut Ui, title: &str) {
     ui.add_space(9.);
@@ -491,14 +477,8 @@ impl Music {
         }
         ui.spacing_mut().item_spacing = vec2(8., 7.);
         let has_global = !cx.query.trim().is_empty();
-        let width = if !has_global && self.panel.is_none() && self.tab == Tab::Player {
-            ui.available_width()
-        } else {
-            content_width(ui.available_width())
-        };
         ui.scope(|ui| {
-            ui.set_max_width(width);
-            ui.set_min_width(width);
+            ui.set_width(ui.available_width());
             if self.panel.is_some() {
                 self.music_panel(ui, cx.store);
             } else if has_global {
