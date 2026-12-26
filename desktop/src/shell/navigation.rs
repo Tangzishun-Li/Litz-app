@@ -21,7 +21,7 @@ pub(super) const MOD: &str = if cfg!(target_os = "macos") {
 };
 
 impl Shell {
-    fn start_search(&mut self) {
+    pub(super) fn start_search(&mut self) {
         self.search = Some(Search {
             draft: self.query.clone(),
             ..Search::default()
@@ -81,34 +81,36 @@ impl Shell {
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.;
-                let (brand, response) = button(ui, ui.available_width(), 52., "Litz · 工作台");
-                let logo =
-                    Rect::from_center_size(brand.left_center() + vec2(26., 0.), vec2(40., 40.));
-                // The shared cat master carries its own transparent rounded plate;
-                // do not clip it a second time.
-                egui::Image::new((self.art.logo.id(), logo.size())).paint_at(ui, logo);
-                if !compact {
-                    label(
-                        ui,
-                        brand.left_center() + vec2(56., -5.),
-                        72.,
-                        25.,
-                        ui.visuals().strong_text_color(),
-                        "Litz",
-                    );
-                    label(
-                        ui,
-                        brand.left_center() + vec2(57., 15.),
-                        116.,
-                        12.,
-                        quiet(ui),
-                        "桌面预览版",
-                    );
+                if !self.integrated_title() {
+                    let (brand, response) = button(ui, ui.available_width(), 52., "Litz · 工作台");
+                    let logo =
+                        Rect::from_center_size(brand.left_center() + vec2(26., 0.), vec2(40., 40.));
+                    // The shared cat master carries its own transparent rounded plate;
+                    // do not clip it a second time.
+                    egui::Image::new((self.art.logo.id(), logo.size())).paint_at(ui, logo);
+                    if !compact {
+                        label(
+                            ui,
+                            brand.left_center() + vec2(56., -5.),
+                            72.,
+                            25.,
+                            ui.visuals().strong_text_color(),
+                            "Litz",
+                        );
+                        label(
+                            ui,
+                            brand.left_center() + vec2(57., 15.),
+                            116.,
+                            12.,
+                            quiet(ui),
+                            "桌面预览版",
+                        );
+                    }
+                    if response.clicked() {
+                        self.go(Home);
+                    }
+                    ui.add_space(8.);
                 }
-                if response.clicked() {
-                    self.go(Home);
-                }
-                ui.add_space(8.);
                 let h = (ui.available_height() - 54.).max(80.);
                 crate::scroll::vertical()
                     .max_height(h)

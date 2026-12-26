@@ -201,6 +201,23 @@ impl Shell {
                 }
             });
             ui.checkbox(&mut self.prefs.compact, "始终使用窄侧栏");
+            #[cfg(windows)]
+            {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("窗口顶栏");
+                    ui.selectable_value(&mut self.prefs.native_title, false, "一体式");
+                    ui.selectable_value(&mut self.prefs.native_title, true, "Windows 系统");
+                });
+                if !self.prefs.native_title {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.prefs.roomy_title, false, "紧凑");
+                        ui.selectable_value(&mut self.prefs.roomy_title, true, "宽松");
+                        ui.checkbox(&mut self.prefs.search_icon, "搜索只显示图标");
+                    });
+                    ui.weak("拖动空白处移动窗口，双击最大化或还原。");
+                }
+            }
             ui.separator();
             self.icon_picker(ui);
         });
