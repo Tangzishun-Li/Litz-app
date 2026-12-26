@@ -52,6 +52,8 @@ internal fun NodeSample.freshness(now: Long): Freshness {
 internal data class FleetClock(
     val serverNow: Long,
     val elapsedSeconds: Long,
+    val hasReceipt: Boolean = true,
+    val cached: Boolean = false,
 ) {
     val elapsed: Long get() = elapsedSeconds.coerceAtLeast(0L)
 
@@ -62,7 +64,45 @@ internal data class FleetClock(
             return if (delta > Long.MAX_VALUE - serverNow) Long.MAX_VALUE else serverNow + delta
         }
 
-    val expired: Boolean get() = serverNow <= 0L || elapsed > FLEET_CACHE_MAX_AGE_SECONDS
+    val expired: Boolean get() =
+        cached || !hasReceipt || serverNow <= 0L || elapsed > FLEET_CACHE_MAX_AGE_SECONDS
+
+    // A previous process cannot prove how many midnights have passed.
+    val trafficReference: Long get() = if (hasReceipt) reference else 0L
+
+    fun secondsToBeijingMidnight(): Long? {
+        val current = trafficReference.takeIf { it > 0L } ?: return null
+        return 86400L - (current % 86400L + 28800L) % 86400L
+    }
+}
+
+internal fun Fleet.receiptClock(
+    elapsedMillis: Long,
+    fallbackReceipt: Long = 0L,
+    failedReceipt: Pair<Long, Long>? = null,
+): FleetClock {
+    val start = receivedElapsed.takeIf { it > 0L } ?: fallbackReceipt.takeUnless { cached } ?: 0L
+    val known = start > 0L && start <= elapsedMillis
+    val failed = failedReceipt != null && failedReceipt.first == now && failedReceipt.second == receivedElapsed
+    return FleetClock(now, if (known) (elapsedMillis - start) / 1000L else 0L, known, cached || failed)
+}
+
+/** Wake only at changes to a bitmap's status, independently of network polling. */
+internal fun Fleet.nextStatusDelayMillis(elapsedMillis: Long): Long? {
+    val clock = receiptClock(elapsedMillis)
+    if (clock.expired) return null
+    var boundary = FLEET_CACHE_MAX_AGE_SECONDS + 1
+    fun include(at: Long) {
+        if (at <= 0L) return
+        val age = now - at
+        if (age in 0..DEVICE_FRESH_SECONDS) {
+            val atSecond = DEVICE_FRESH_SECONDS + 1 - age
+            if (atSecond > clock.elapsed) boundary = minOf(boundary, atSecond)
+        }
+    }
+    for (node in nodes.values) node?.let { include(it.seen) }
+    desktop?.let { include(it.checked) }
+    return boundary * 1000L - (elapsedMillis - receivedElapsed)
 }
 
 internal fun Fleet.sourceMissing(id: String): Boolean =

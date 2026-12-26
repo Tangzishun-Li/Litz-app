@@ -27,7 +27,9 @@ import site.litzs.pulse.widget.QuotaWidgetProvider
 internal fun quotaDisplayTime(subscriptions: List<Subscription>, countdown: Boolean = false): Long {
     val owner = LocalLifecycleOwner.current
     var time by remember(subscriptions) { mutableLongStateOf(System.currentTimeMillis() / 1000) }
-    LaunchedEffect(owner, subscriptions, countdown) {
+    val enabled = Part.AI in LocalParts.current
+    LaunchedEffect(owner, subscriptions, countdown, enabled) {
+        if (!enabled) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 val millis = System.currentTimeMillis()

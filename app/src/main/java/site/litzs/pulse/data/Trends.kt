@@ -8,6 +8,8 @@ import android.database.sqlite.*
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.ui.Destination
 import site.litzs.pulse.widget.Device
@@ -118,58 +120,78 @@ internal fun NodeSample.issues(opts: NodeOptions) = buildList {
     if (diskKnown && disk >= opts.diskLimit) add("磁盘 " + disk.toInt() + "%")
 }
 
-internal suspend fun logSamples(c: Context, settings: SettingsState, f: Fleet) =
-    withContext(Dispatchers.IO) {
+/**
+ * All repository instances use this order: coroutine gate, then a local
+ * DataStore edit OR final trend/notification effects. Never enter from an
+ * edit, a thread monitor or a SQLite transaction. Never fetch under the gate.
+ */
+internal object FleetWrites {
+    private val gate = Mutex()
+    val failedReceipt = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, Long>?>(null)
+
+    suspend fun <T> serialized(action: suspend () -> T): T = withContext(Dispatchers.IO) {
+        gate.withLock { action() }
+    }
+}
+
+internal class FleetEffects(
+    val beforeCommit: suspend () -> Unit = {},
+    val trend: (Context, SettingsState, Fleet) -> Unit = { c, settings, fleet ->
         try {
-            Trends.get(c).save(settings, f)
+            Trends.get(c).save(settings, fleet)
         } catch (_: SQLiteException) {
             /* Keep showing the live sample. */
         }
-        val prefs = c.getSharedPreferences("refresh", 0)
-        if (!prefs.getBoolean("alerts", false) || !Part.DEVICES.enabled(c)) return@withContext
-        if (
-            Build.VERSION.SDK_INT >= 33 &&
-                c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
+    },
+    val alerts: (Context, SettingsState, Fleet) -> Unit = ::notifySamples,
+)
+
+private fun notifySamples(c: Context, settings: SettingsState, f: Fleet) {
+    val prefs = c.getSharedPreferences("refresh", 0)
+    if (!prefs.getBoolean("alerts", false) || !Part.DEVICES.enabled(c)) return
+    if (
+        Build.VERSION.SDK_INT >= 33 &&
+            c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+    )
+        return
+    val nm = c.getSystemService(NotificationManager::class.java)
+    nm.createNotificationChannel(
+        NotificationChannel("load", "设备负载", NotificationManager.IMPORTANCE_DEFAULT)
+    )
+    val tap =
+        PendingIntent.getActivity(
+            c,
+            43,
+            Intent(c, MainActivity::class.java).setAction(Destination.DEVICES.action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-            return@withContext
-        val nm = c.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel("load", "设备负载", NotificationManager.IMPORTANCE_DEFAULT)
-        )
-        val tap =
-            PendingIntent.getActivity(
-                c,
-                43,
-                Intent(c, MainActivity::class.java).setAction(Destination.DEVICES.action),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        Device.visible(settings).forEach { d ->
-            if (d.node == "pc" || f.sourceMissing(d.node)) return@forEach
-            val node = f.nodes[d.node] ?: return@forEach
-            val options = settings.nodeOptions[d.node] ?: NodeOptions()
-            val problem =
-                if (f.now - node.seen > 90) "超过 90 秒没有上报"
-                else node.issues(options).joinToString("   ")
-            val key = "warning_" + d.node
-            if (problem.isBlank()) {
-                nm.cancel(key, 3)
-                if (prefs.contains(key)) prefs.edit().remove(key).apply()
-            } else if (f.now - prefs.getLong(key, 0) > 3600) {
-                val notification =
-                    Notification.Builder(c, "load")
-                        .setSmallIcon(site.litzs.pulse.R.drawable.ic_notice)
-                        .setContentTitle(d.short)
-                        .setContentText(problem)
-                        .setContentIntent(tap)
-                        .setAutoCancel(true)
-                        .setOnlyAlertOnce(true)
-                        .setTimeoutAfter(3600000)
-                        .build()
-                try {
-                    nm.notify(key, 3, notification)
-                    prefs.edit().putLong(key, f.now).apply()
-                } catch (_: SecurityException) {}
-            }
+    Device.visible(settings).forEach { d ->
+        if (d.node == "pc" || f.sourceMissing(d.node)) return@forEach
+        val node = f.nodes[d.node] ?: return@forEach
+        val options = settings.nodeOptions[d.node] ?: NodeOptions()
+        val problem =
+            if (f.now - node.seen > 90) "超过 90 秒没有上报"
+            else node.issues(options).joinToString("   ")
+        val key = "warning_" + d.node
+        if (problem.isBlank()) {
+            nm.cancel(key, 3)
+            if (prefs.contains(key)) prefs.edit().remove(key).apply()
+        } else if (f.now - prefs.getLong(key, 0) > 3600) {
+            val notification =
+                Notification.Builder(c, "load")
+                    .setSmallIcon(site.litzs.pulse.R.drawable.ic_notice)
+                    .setContentTitle(d.short)
+                    .setContentText(problem)
+                    .setContentIntent(tap)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setTimeoutAfter(3600000)
+                    .build()
+            try {
+                nm.notify(key, 3, notification)
+                prefs.edit().putLong(key, f.now).apply()
+            } catch (_: SecurityException) {}
         }
     }
+}

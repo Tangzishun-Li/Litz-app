@@ -259,6 +259,44 @@ class WidgetDataCardsTest {
     }
 
     @Test
+    fun deviceCardUsesTheSameStatusAtThirtyFiveAndThirtySixSecondsDespiteClockSkew() {
+        val device = Device("LINUX", "Linux 主机", "Linux", "linux")
+        val node = NodeSample(995, 10.0, 2, 20.0, 2.0, 30.0, 40.0, 0.0, 0.0, 80, emptyList())
+        val fleet = Fleet(1000, mapOf("linux" to node), receivedElapsed = 10_000L)
+        fun row(value: Fleet, elapsed: Long, failure: Pair<Long, Long>? = null): DeviceReading {
+            val clock = value.receiptClock(elapsed, failedReceipt = failure)
+            val settings = SettingsState(fleet = value)
+            val result = widgetReadings(settings, listOf(device), clock).single()
+            assertEquals(site.litzs.pulse.ui.HostView(device, settings, clock.reference, clock.expired).state,
+                result.status)
+            return result
+        }
+        for (offset in listOf(-300_000L, 300_000L)) {
+            val base = 1_000_000L + offset
+            val skewed = fleet.copy(receivedElapsed = base)
+            assertEquals("在线", row(skewed, base + 30_999).status)
+            assertEquals("", row(skewed, base + 30_999).badge)
+            assertEquals("过期", row(skewed, base + 31_000).badge)
+            assertEquals("缓存", row(skewed, base + 61_000).badge)
+        }
+        val offline = fleet.copy(nodes = mapOf("linux" to node.copy(status = "offline", seen = 0L)),
+            hubMissing = true)
+        assertEquals("离线", row(offline, 10_000L).badge)
+        assertTrue(deviceDescription(listOf(row(offline, 10_000L))).contains("已离线"))
+        assertEquals("未知", row(fleet.copy(nodes = mapOf("linux" to null)), 10_000L).badge)
+        assertEquals("未知", row(fleet.copy(now = 0L), 10_000L).badge)
+        assertEquals("未知", row(fleet.copy(nodes = mapOf("linux" to node.copy(
+            cpuKnown = false, memoryKnown = false))), 10_000L).badge)
+        val partial = row(fleet.copy(hubMissing = true), 10_000L)
+        assertEquals("缓存", partial.badge)
+        assertEquals("服务暂不可用", partial.status)
+        assertEquals("在线", row(fleet.copy(localMissing = true), 10_000L).status)
+        assertEquals("缓存", row(fleet, 10_000L, 1000L to 10_000L).badge)
+        assertEquals("在线", row(fleet, 10_000L, 999L to 9_999L).status)
+        assertEquals("缓存", row(fleet.copy(receivedElapsed = 0L), 10_000L).badge)
+    }
+
+    @Test
     fun deviceCardsKeepUnknownMetricsDistinctFromRealZero() {
         val device = Device("LINUX", "Linux 主机", "Linux", "linux")
         val missing = NodeSample(

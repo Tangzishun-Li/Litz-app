@@ -298,6 +298,9 @@ data class Fleet(
     val linked: Map<String, LinkedNode> = emptyMap(),
     val hubMissing: Boolean = false,
     val localMissing: Boolean = false,
+    // Attached by SettingsRepository only. Never accept a remote clock receipt.
+    val receivedElapsed: Long = 0L,
+    val cached: Boolean = false,
 ) {
     val partial: Boolean
         get() = hubMissing || localMissing
@@ -306,8 +309,9 @@ data class Fleet(
         sampleFreshness(node, elapsedSeconds) == Freshness.Valid
 
     companion object {
-        fun parse(raw: String): Fleet {
-            val j = JSONObject(raw)
+        fun parse(raw: String): Fleet = fromJson(JSONObject(raw))
+
+        internal fun fromJson(j: JSONObject): Fleet {
             val nodes = j.optJSONObject("nodes") ?: JSONObject()
             val now = j.optLong("now", 0L).takeIf { it > 0L } ?: 0L
             val linked =

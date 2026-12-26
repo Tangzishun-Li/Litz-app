@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.glance.appwidget.updateAll
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -80,6 +82,20 @@ val SettingsState.desktopRoute: DesktopRoute?
     }
 
 private const val FLEET_SERVER_NOW = "_server_now"
+private const val RECEIPT_TIME = "_received_elapsed"
+private const val RECEIPT_OWNER = "_receipt_owner"
+// An elapsedRealtime value from another process/boot must never certify a live read.
+private val receiptOwner = UUID.randomUUID().toString()
+
+private fun storedFleet(raw: String): Fleet {
+    val value = JSONObject(raw)
+    val receipt = if (value.optString(RECEIPT_OWNER) == receiptOwner)
+        value.optLong(RECEIPT_TIME, 0L) else 0L
+    return Fleet.fromJson(value).copy(
+        receivedElapsed = receipt,
+        cached = receipt <= 0L,
+    )
+}
 
 internal data class FleetMerge(
     val result: FleetSaveResult,
@@ -192,6 +208,12 @@ class SettingsRepository(context: Context) {
     private val app = context.applicationContext
     private val store = app.settingsDataStore
     private val displayKey = stringPreferencesKey("nodes_v3")
+
+    private suspend fun editFleet(change: (MutablePreferences) -> Unit): Unit =
+        FleetWrites.serialized {
+            val committed = store.edit { change(it) }
+            if (committed[keyFleet] == null) FleetWrites.failedReceipt.value = null
+        }
 
     suspend fun setNode(id: String, options: NodeOptions?) {
         store.edit { prefs ->
@@ -344,7 +366,7 @@ class SettingsRepository(context: Context) {
     }
 
     internal suspend fun useLocally() {
-        store.edit {
+        editFleet {
             require(it[keyPhone] == null)
             it[keyLocal] = true
             bumpQuotaAuth(it)
@@ -399,7 +421,7 @@ class SettingsRepository(context: Context) {
 
     internal suspend fun desktop(enabled: Boolean, relay: Boolean, files: Boolean, id: String? = null,
                                  server: String = "", key: String = "") {
-        store.edit { prefs ->
+        editFleet { prefs ->
             val prior = prefs[keyPairing]?.let(Pairing::parse)
             if (id != null) {
                 if (prior!=null) prefs[keyPairing] = Pairing.fromFields(prior.url, prior.token, id, server, key, prior).encoded()
@@ -418,7 +440,7 @@ class SettingsRepository(context: Context) {
 
     internal suspend fun lockPhone() {
         val (oldQuotaAccount, oldOpsAccount) = alertHistoryKeys(safeData.first())
-        store.edit {
+        editFleet {
             it.remove(keyLocal)
             it.remove(keyPhone)
             it.remove(keyPairing)
@@ -458,7 +480,7 @@ class SettingsRepository(context: Context) {
 
     internal suspend fun authorizePhone(fingerprint: String) {
         if (safeData.first()[keyPhone] != fingerprint) CloudCache.unpair(app)
-        store.edit { prefs ->
+        editFleet { prefs ->
             if (prefs[keyPhone] != fingerprint) {
                 prefs[keyLegacyEnabled] = false
                 prefs.remove(keyFleet)
@@ -502,7 +524,7 @@ class SettingsRepository(context: Context) {
                         }
                         .getOrDefault(emptyMap()),
                 pairing = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() },
-                fleet = prefs[keyFleet]?.let { runCatching { Fleet.parse(it) }.getOrNull() },
+                fleet = prefs[keyFleet]?.let { runCatching { storedFleet(it) }.getOrNull() },
                 serverUrl = prefs[keyServerUrl] ?: AppDefaults.SERVER_URL,
                 token = prefs[keyToken] ?: AppDefaults.TOKEN,
                 deviceId = prefs[keyDeviceId] ?: AppDefaults.DEVICE_ID,
@@ -551,25 +573,49 @@ class SettingsRepository(context: Context) {
         scope: QuotaScope,
         fetch: suspend (Pairing) -> String = { PulseService.nodes(it) },
         manual: Boolean = false,
+        startedRevision: Int = scope.moduleRevision ?: Part.revision.value,
+        attempt: Long? = null,
     ): String {
+        fun current(prefs: Preferences) =
+            startedRevision == scope.moduleRevision && startedRevision == Part.revision.value &&
+                Part.DEVICES.enabled(app) && scope.pairing == profile && scope == quotaScopeOf(prefs) &&
+                (attempt == null || WidgetRefresh.active(app, "DEVICES", attempt))
+
         val prefs = safeData.first()
         if (!manual && prefs.fleetBlocked(scope)) {
             throw PulseServiceError("监控授权未通过，请检查时间和绑定后手动刷新", fleetDenied = true)
         }
-        check(Part.DEVICES.enabled(app) && scope == quotaScopeOf(prefs) && scope.pairing == profile)
+        check(current(prefs))
         return try {
             fetch(profile)
-        } catch (e: PulseServiceError) {
-            if (e.fleetDenied) withContext(NonCancellable) {
-                var invalidated = false
-                store.edit {
-                    if (scope == quotaScopeOf(it) && Part.DEVICES.enabled(app) && !it.fleetBlocked(scope)) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val denied = e is PulseServiceError && e.fleetDenied
+            withContext(NonCancellable + Dispatchers.IO) {
+                var changed = false
+                if (denied) {
+                    editFleet {
+                        if (!current(it) || it.fleetBlocked(scope)) return@editFleet
                         it.remove(keyFleet)
                         it[keyFleetRevision] = scope.fleetRevision + 1
-                        invalidated = true
+                        changed = true
+                    }
+                } else FleetWrites.serialized {
+                    // Feedback is process-local. A transient failure never rewrites
+                    // a stored sample, and cannot demote a newer receipt.
+                    val latest = safeData.first()
+                    if (current(latest) && !latest.fleetBlocked(scope) &&
+                        latest[keyFleet] == prefs[keyFleet]
+                    ) {
+                        latest[keyFleet]?.let { value ->
+                            val old = storedFleet(value)
+                            FleetWrites.failedReceipt.value = old.now to old.receivedElapsed
+                            changed = true
+                        }
                     }
                 }
-                if (invalidated) RemoteWidget().updateAll(app)
+                if (changed) RemoteWidget().updateAll(app)
             }
             throw e
         }
@@ -582,8 +628,9 @@ class SettingsRepository(context: Context) {
         revision: Int? = null,
         attempt: Long? = null,
         manual: Boolean = false,
+        effects: FleetEffects = FleetEffects(),
     ): FleetSaveResult =
-        saveFleetInternal(profile, raw, scope, null, revision, attempt, manual)
+        saveFleetInternal(profile, raw, scope, null, revision, attempt, manual, effects)
 
     /**
      * Commits the fleet snapshot and, only when the merge advanced the server
@@ -605,7 +652,7 @@ class SettingsRepository(context: Context) {
         safeData.first().let { Triple(it[keyFleet], it[keyWidgetState], it[keyFleetRevision]) }
 
     internal suspend fun restoreFleetStateRawForTest(state: Triple<String?, String?, Long?>) {
-        store.edit { prefs ->
+        editFleet { prefs ->
             val (fleet, widget, revision) = state
             if (revision == null) prefs.remove(keyFleetRevision) else prefs[keyFleetRevision] = revision
             if (fleet == null) prefs.remove(keyFleet) else prefs[keyFleet] = fleet
@@ -621,12 +668,15 @@ class SettingsRepository(context: Context) {
         revision: Int?,
         attempt: Long?,
         manual: Boolean = false,
+        effects: FleetEffects = FleetEffects(),
     ): FleetSaveResult {
         var result = FleetSaveResult.Rejected
-        store.edit {
+        var committed: QuotaScope? = null
+        var snapshot: String? = null
+        editFleet {
             val retry = manual && scope != null && scope.fleetRevision == it.fleetRevision() &&
                 it.fleetRevision() % 2L != 0L
-            if (it.fleetBlocked(scope) && !retry) return@edit
+            if (it.fleetBlocked(scope) && !retry) return@editFleet
             val currentProfile =
                 it[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
             val expectedRevision = revision ?: scope?.moduleRevision
@@ -643,22 +693,38 @@ class SettingsRepository(context: Context) {
                     currentRevision = Part.revision.value,
                     attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
                 )
-            ) return@edit
-            if (scope == null && it[keyPhone] != PhoneIdentity.fingerprint()) return@edit
+            ) return@editFleet
+            if (scope == null && it[keyPhone] != PhoneIdentity.fingerprint()) return@editFleet
             val incoming = JSONObject(raw)
             if (retry && (incoming.optBoolean("hub_missing") || incoming.optBoolean("local_missing") ||
-                    incoming.optJSONObject("nodes") == null || incoming.optLong("now") <= 0L)) return@edit
+                    incoming.optJSONObject("nodes") == null || incoming.optLong("now") <= 0L)) return@editFleet
             val labels =
                 if (profile.url == PhoneIdentity.HUB)
                     incoming.remove("labels") as? JSONObject
                 else null
             val merge = mergeFleet(it[keyFleet], incoming)
-            if (merge.result == FleetSaveResult.Rejected) return@edit
-            val stored = merge.json ?: return@edit
+            if (merge.result == FleetSaveResult.Rejected) return@editFleet
+            val stored = merge.json ?: return@editFleet
             if (profile.url == PhoneIdentity.HUB)
                 ServiceProfile.updateLabels(RecoveredProfile.labels(labels))
             if (retry) it[keyFleetRevision] = it.fleetRevision() + 1
-            it[keyFleet] = stored.toString()
+            // Equal and undated replies may merge, but cannot renew a receipt.
+            stored.remove(RECEIPT_OWNER)
+            stored.remove(RECEIPT_TIME)
+            if (merge.result == FleetSaveResult.Advanced) {
+                stored.put(RECEIPT_OWNER, receiptOwner)
+                stored.put(RECEIPT_TIME, android.os.SystemClock.elapsedRealtime())
+            } else if (stored.optLong("now") > 0L) {
+                val prior = it[keyFleet]?.let { rawValue -> JSONObject(rawValue) }
+                if (prior != null && prior.optString(RECEIPT_OWNER) == receiptOwner &&
+                    prior.optLong("now") == stored.optLong("now")
+                ) {
+                    stored.put(RECEIPT_OWNER, receiptOwner)
+                    stored.put(RECEIPT_TIME, prior.optLong(RECEIPT_TIME))
+                }
+            }
+            snapshot = stored.toString().also { encoded -> it[keyFleet] = encoded }
+            committed = quotaScopeOf(it)
             if (merge.result == FleetSaveResult.Advanced && widgetMessage != null) {
                 val base =
                     WidgetState.fromJsonString(
@@ -673,29 +739,28 @@ class SettingsRepository(context: Context) {
             }
             result = merge.result
         }
-        if (result.applied && Part.DEVICES.enabled(app)) {
+        val saved = committed ?: return result
+        // IO dispatch and test barriers are outside the commit gate. Re-read the
+        // exact post-merge scope (including a successful manual reauthorization).
+        withContext(Dispatchers.IO) { effects.beforeCommit() }
+        return FleetWrites.serialized {
+            val prefs = safeData.first()
+            val expectedRevision = revision ?: scope?.moduleRevision ?: saved.moduleRevision
+            if (prefs.fleetBlocked(saved) || quotaScopeOf(prefs) != saved ||
+                saved.pairing != profile || !Part.DEVICES.enabled(app) ||
+                expectedRevision != Part.revision.value ||
+                (attempt != null && !WidgetRefresh.active(app, "DEVICES", attempt))
+            ) return@serialized FleetSaveResult.Rejected
+            // A more recent snapshot under the same grant owns its own effects.
+            if (prefs[keyFleet] != snapshot) return@serialized result
             val state = current()
-            val latest = quotaScope()
-            val expectedRevision = revision ?: scope?.moduleRevision
-            if (
-                latest.fleetRevision % 2L == 0L &&
-                (scope == null || scope.fleetRevision == latest.fleetRevision ||
-                    (manual && scope.fleetRevision + 1 == latest.fleetRevision)) &&
-                fleetSaveCommitAllowed(
-                    moduleEnabled = Part.DEVICES.enabled(app),
-                    expectedProfile = profile,
-                    currentProfile = state.pairing,
-                    expectedScope = scope,
-                    currentPairing = latest.pairing,
-                    currentBinding = latest.binding,
-                    currentAuthEpoch = latest.authEpoch,
-                    expectedRevision = expectedRevision,
-                    currentRevision = Part.revision.value,
-                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
-                )
-            ) state.fleet?.let { logSamples(app, state, it) }
+            val fleet = state.fleet ?: return@serialized FleetSaveResult.Rejected
+            effects.trend(app, state, fleet)
+            if (expectedRevision == Part.revision.value && Part.DEVICES.enabled(app)) {
+                effects.alerts(app, state, fleet)
+            }
+            result
         }
-        return result
     }
 
     internal suspend fun bindingCommitAllowed(profile: Pairing, scope: QuotaScope?): Boolean {

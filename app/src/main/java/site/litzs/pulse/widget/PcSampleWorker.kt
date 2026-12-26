@@ -439,7 +439,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 cancelWidget()
                 return Result.success()
             }
-            val fleet = retryRead { repo.readFleet(profile, scope) }
+            val fleet = retryRead { repo.readFleet(profile, scope, startedRevision = requestRevision, attempt = requestAttempt) }
             if (!commitAllowed()) {
                 cancelWidget()
                 return Result.success()
@@ -486,7 +486,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     }
                 when (status) {
                     "complete" -> {
-                        val raw = retryRead { repo.readFleet(profile, scope) }
+                        val raw = retryRead { repo.readFleet(profile, scope, startedRevision = requestRevision, attempt = requestAttempt) }
                         require(Fleet.parse(raw).pcMetrics?.id == device) {
                             "未收到电脑读数"
                         }

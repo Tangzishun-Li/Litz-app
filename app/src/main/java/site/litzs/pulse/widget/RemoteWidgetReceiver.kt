@@ -20,6 +20,7 @@ class RemoteWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
+        FleetRedrawWorker.cancel(context)
         RefreshPlan.DEVICES.schedule(context)
     }
 

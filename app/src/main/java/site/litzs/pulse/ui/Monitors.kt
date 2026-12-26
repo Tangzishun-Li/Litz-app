@@ -23,6 +23,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -117,35 +120,36 @@ internal data class HostView(
 
 /**
  * Ages a fleet snapshot with the local monotonic clock while keeping all
- * server sample comparisons on the fleet's own server time. The receipt is
- * carried in PulseUi so navigating away/back cannot reset cache age.
+ * server sample comparisons on the fleet's own server time. Prefer the
+ * snapshot receipt shared with the widget, including after navigation.
  */
 @Composable
 internal fun rememberFleetClock(fleet: Fleet?, ui: PulseUi): FleetClock {
-    val sample = fleet?.now
-    val receipt = ui.fleetReceivedElapsed
-    val active =
-        ui.fresh && ui.fleetError == null && sample != null && sample > 0L && receipt > 0L
-    val fallback = remember(sample) { android.os.SystemClock.elapsedRealtime() }
-    val startElapsed =
-        if (receipt > 0L)
-            (android.os.SystemClock.elapsedRealtime() - receipt).coerceAtLeast(0L) / 1000L
-        else 0L
-    var elapsed by remember(sample, receipt) { mutableLongStateOf(startElapsed) }
-    LaunchedEffect(sample, receipt, ui.fresh, ui.fleetError) {
-        fun seconds(): Long {
-            val base = if (receipt > 0L) receipt else fallback
-            return ((android.os.SystemClock.elapsedRealtime() - base).coerceAtLeast(0L)) / 1000L
-        }
-        elapsed = seconds()
-        if (!active) return@LaunchedEffect
-        while (true) {
-            elapsed = seconds()
-            if (elapsed > FLEET_CACHE_MAX_AGE_SECONDS) break
-            kotlinx.coroutines.delay(1000L)
+    if (fleet == null || Part.DEVICES !in LocalParts.current)
+        return FleetClock(0L, 0L, hasReceipt = false)
+    val sample = fleet
+    val owner = LocalLifecycleOwner.current
+    val failed by FleetWrites.failedReceipt.collectAsState()
+    val fallback = remember(sample.now) { android.os.SystemClock.elapsedRealtime() }
+    val receipt = ui.fleetReceivedElapsed.takeIf { it > 0L } ?: fallback
+    var elapsed by remember(sample.now, sample.receivedElapsed, receipt) {
+        mutableLongStateOf(android.os.SystemClock.elapsedRealtime())
+    }
+    LaunchedEffect(owner, sample, receipt, ui.fresh, ui.fleetError, failed) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                elapsed = android.os.SystemClock.elapsedRealtime()
+                val clock = sample.receiptClock(elapsed, receipt, failed)
+                val untilDay = clock.secondsToBeijingMidnight() ?: break
+                val ticking = ui.fresh && ui.fleetError == null && !clock.expired
+                val base = sample.receivedElapsed.takeIf { it > 0L } ?: receipt
+                val fraction = (elapsed - base).coerceAtLeast(0L) % 1000L
+                // The stale/offline page still has a separate natural-day boundary.
+                kotlinx.coroutines.delay((if (ticking) 1L else untilDay) * 1000L - fraction)
+            }
         }
     }
-    return FleetClock(sample ?: 0L, elapsed)
+    return sample.receiptClock(elapsed, receipt, failed)
 }
 
 internal fun monitorPercent(value: Double): String =
@@ -985,9 +989,10 @@ internal fun DeviceDetail(
         if (!row.pc && n != null) item {
             PanelBox {
                 Strong("主机流量", 18)
-                val start = n.traffic?.takeIf { it.current(n.seen, now) }?.since
+                val today = clock.trafficReference
+                val start = n.traffic?.takeIf { it.current(n.seen, today) }?.since
                 if (start != null) Small("北京时间自 ${flowStart(start)} 起统计", lines = 3)
-                n.trafficDetails(now).forEach { (label, amount) ->
+                n.trafficDetails(today).forEach { (label, amount) ->
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween) {
                         Small(label)

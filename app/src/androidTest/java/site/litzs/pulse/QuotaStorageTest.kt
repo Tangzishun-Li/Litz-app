@@ -15,6 +15,9 @@ import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import site.litzs.pulse.data.*
 import site.litzs.pulse.desktop.PcRelay
 import site.litzs.pulse.ops.*
@@ -337,6 +340,7 @@ class QuotaStorageTest {
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
         val rawBefore = repo.fleetStateRawForTest()
+        val failedBefore = FleetWrites.failedReceipt.value
         val revisionBefore = Part.revision.value
         val displayBefore = WidgetRefresh.snapshot(context, "DEVICES")
         try {
@@ -345,6 +349,7 @@ class QuotaStorageTest {
         } finally {
             Part.revision.value = revisionBefore
             repo.restoreFleetStateRawForTest(rawBefore)
+            FleetWrites.failedReceipt.value = failedBefore
             WidgetRefresh.restore(context, "DEVICES", displayBefore)
         }
     }
@@ -373,11 +378,21 @@ class QuotaStorageTest {
             val active = repo.quotaScope()
             val raw = fleetRaw(now)
             assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, raw, active))
+            val sample = requireNotNull(repo.current().fleet)
+            assertTrue(sample.receivedElapsed > 0L)
+            val equal = org.json.JSONObject(raw)
+                .put("_receipt_owner", "synthetic")
+                .put("_received_elapsed", Long.MAX_VALUE)
+            assertEquals(FleetSaveResult.Accepted, repo.saveFleet(profile, equal.toString(), active))
+            assertEquals(sample, repo.current().fleet)
+            val stored = repo.fleetStateRawForTest()
             val offline = runCatching {
                 repo.readFleet(profile, active, fetch = { throw IOException("synthetic") })
             }.exceptionOrNull()
             assertTrue(offline is IOException)
-            assertEquals(now, repo.current().fleet?.now)
+            assertEquals(stored, repo.fleetStateRawForTest())
+            assertEquals(sample, repo.current().fleet)
+            assertEquals(now to sample.receivedElapsed, FleetWrites.failedReceipt.value)
             val denial = runCatching {
                 repo.readFleet(profile, active, fetch = {
                     PulseService.nodesFrom(true,
@@ -387,6 +402,7 @@ class QuotaStorageTest {
             }.exceptionOrNull()
             assertTrue(denial is PulseServiceError && denial.fleetDenied)
             assertNull(repo.current().fleet)
+            assertNull(FleetWrites.failedReceipt.value)
             val blocked = repo.quotaScope()
             assertEquals(active.authEpoch, blocked.authEpoch)
             assertFalse(repo.fleetCommitAllowed(profile, active))
@@ -1393,6 +1409,82 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun oldDenialAfterRestartCannotPauseNewFleet() = runBlocking {
+        withFleetState { context, repo, baseline, profile ->
+            withTimeout(15_000L) {
+                val started = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val stale = async {
+                    runFleetRefreshWorker(
+                        context, repo,
+                        fetch = {
+                            started.complete(Unit)
+                            release.await()
+                            throw PulseServiceError("old denial", fleetDenied = true)
+                        },
+                        updateWidget = { fail("old task must not redraw") },
+                    )
+                }
+                started.await()
+                Part.revision.value += 2
+                val other = SettingsRepository(context)
+                val scope = other.quotaScope()
+                val time = maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+                assertEquals(FleetSaveResult.Advanced,
+                    other.saveFleetWithWidgetSnapshot(profile, fleetRaw(time), scope, "新快照"))
+                val fresh = other.fleetStateRawForTest()
+                release.complete(Unit)
+                assertEquals(FleetWorkerOutcome.SKIPPED, stale.await())
+                assertEquals(fresh, other.fleetStateRawForTest())
+                assertTrue(other.fleetCommitAllowed(profile, scope))
+                assertEquals(fleetRaw(time), other.readFleet(profile, scope, fetch = { fleetRaw(time) }))
+            }
+        }
+    }
+
+    @Test fun denialWhileEffectsWaitSuppressesTrendAndWarningEvenAfterManualRecovery() = runBlocking {
+        withFleetState { context, repo, baseline, profile ->
+            withTimeout(15_000L) {
+                val queued = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val writes = mutableListOf<String>()
+                val effects = FleetEffects(
+                    beforeCommit = { queued.complete(Unit); release.await() },
+                    trend = { _, _, _ -> writes.add("late trend") },
+                    alerts = { _, _, _ -> writes.add("late warning") },
+                )
+                val time = maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+                val scope = repo.quotaScope()
+                val save = async { repo.saveFleet(profile, fleetRaw(time), scope, effects = effects) }
+                queued.await()
+                val other = SettingsRepository(context)
+                val denied = runCatching {
+                    other.readFleet(profile, scope, fetch = {
+                        throw PulseServiceError("synthetic denial", fleetDenied = true)
+                    })
+                }.exceptionOrNull()
+                assertTrue(denied is PulseServiceError && denied.fleetDenied)
+                assertNull(repo.current().fleet)
+                val blocked = other.quotaScope()
+                assertFalse(other.fleetCommitAllowed(profile, blocked))
+                val recovery = FleetEffects(
+                    trend = { _, _, _ ->
+                        assertNotSame(android.os.Looper.getMainLooper(), android.os.Looper.myLooper())
+                        writes.add("current trend")
+                    },
+                    alerts = { _, _, _ -> writes.add("current warning") },
+                )
+                // Reuse the exact payload. Status and server time alone are insufficient.
+                assertEquals(FleetSaveResult.Advanced,
+                    other.saveFleet(profile, fleetRaw(time), blocked, manual = true, effects = recovery))
+                release.complete(Unit)
+                assertEquals(FleetSaveResult.Rejected, save.await())
+                assertEquals(listOf("current trend", "current warning"), writes)
+                assertTrue(repo.fleetCommitAllowed(profile, repo.quotaScope()))
+            }
+        }
+    }
+
     @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val baseline = before
@@ -1414,6 +1506,30 @@ class QuotaStorageTest {
                     updateWidget = { updated = true },
                 )
             assertEquals(FleetWorkerOutcome.SKIPPED, outcome)
+            assertFalse(updated)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+
+            var calls = 0
+            val rejected = runFleetRefreshWorker(
+                context, repo,
+                hookBetweenRevisionAndScope = {
+                    Part.revision.value += 2
+                    val fresh = repo.quotaScope()
+                    // Even a scope acquired after the switch cannot license an old job.
+                    val error = runCatching {
+                        repo.readFleet(profile, fresh, fetch = {
+                            calls++
+                            throw PulseServiceError("denied", fleetDenied = true)
+                        }, startedRevision = revision)
+                    }.exceptionOrNull()
+                    assertTrue(error is IllegalStateException)
+                },
+                fetch = { calls++; throw PulseServiceError("denied", fleetDenied = true) },
+                updateWidget = { updated = true },
+            )
+            assertEquals(FleetWorkerOutcome.SKIPPED, rejected)
+            assertEquals(0, calls)
             assertFalse(updated)
             assertEquals(baseline, repo.current())
             assertEquals(snapshotBefore, repo.widgetSnapshot.first())

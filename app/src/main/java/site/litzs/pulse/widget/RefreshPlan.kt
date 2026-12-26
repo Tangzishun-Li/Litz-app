@@ -24,6 +24,8 @@ import androidx.glance.appwidget.updateAll
 import androidx.work.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
@@ -155,12 +157,42 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
     }
 }
 
+/** Local status boundaries only. Never invokes monitor IO or changes the poll plan. */
+class FleetRedrawWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext
+        if (available(app)) RemoteWidget().updateAll(app)
+        return Result.success()
+    }
+
+    companion object {
+        private const val WORK = "fleet_widget_redraw"
+
+        private fun available(context: Context) = Part.DEVICES.enabled(context) &&
+            AppWidgetManager.getInstance(context)
+                .getAppWidgetIds(ComponentName(context, RemoteWidgetReceiver::class.java)).isNotEmpty()
+
+        fun cancel(context: Context) = WorkManager.getInstance(context).cancelUniqueWork(WORK)
+
+        suspend fun schedule(context: Context, delayMillis: Long) = withContext(Dispatchers.IO) {
+            if (delayMillis <= 0L || !available(context)) return@withContext
+            val request = OneTimeWorkRequestBuilder<FleetRedrawWorker>()
+                .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+                .addTag("part-" + Part.DEVICES.name)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE, request)
+            Unit
+        }
+    }
+}
+
 class FleetRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
+        val revision = Part.revision.value
         if (!RefreshPlan.DEVICES.accept(ctx, inputData)) return Result.success()
         val repo = SettingsRepository(ctx)
-        return when (runFleetRefreshWorker(ctx, repo)) {
+        return when (runFleetRefreshWorker(ctx, repo, startedRevision = revision)) {
             FleetWorkerOutcome.SUCCESS,
             FleetWorkerOutcome.SKIPPED -> Result.success()
             FleetWorkerOutcome.FAILURE -> Result.failure()
@@ -180,24 +212,29 @@ internal suspend fun runFleetRefreshWorker(
     hookBetweenRevisionAndScope: suspend () -> Unit = {},
     fetch: suspend (Pairing) -> String = { PulseService.nodes(it) },
     updateWidget: suspend () -> Unit = { RemoteWidget().updateAll(context) },
+    startedRevision: Int = Part.revision.value,
 ): FleetWorkerOutcome {
+    val revision = startedRevision
+    fun active() = Part.DEVICES.enabled(context) && Part.revision.value == revision
     return try {
-        val revision = Part.revision.value
         hookBetweenRevisionAndScope()
+        if (!active()) return FleetWorkerOutcome.SKIPPED
         val scope = repo.quotaScope()
+        if (scope.moduleRevision != revision || !active()) return FleetWorkerOutcome.SKIPPED
         val p = repo.networkPairing() ?: return FleetWorkerOutcome.SKIPPED
-        val raw = repo.readFleet(p, scope, fetch)
-        if (!Part.DEVICES.enabled(context) || Part.revision.value != revision)
-            return FleetWorkerOutcome.SKIPPED
+        if (!active()) return FleetWorkerOutcome.SKIPPED
+        val raw = repo.readFleet(p, scope, fetch, startedRevision = revision)
+        if (!active()) return FleetWorkerOutcome.SKIPPED
         Fleet.parse(raw)
         val saved = repo.saveFleet(p, raw, scope, revision)
+        if (!active()) return FleetWorkerOutcome.SKIPPED
         if (saved != FleetSaveResult.Advanced) return FleetWorkerOutcome.FAILURE
         updateWidget()
         FleetWorkerOutcome.SUCCESS
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        FleetWorkerOutcome.FAILURE
+        if (active()) FleetWorkerOutcome.FAILURE else FleetWorkerOutcome.SKIPPED
     }
 }
 

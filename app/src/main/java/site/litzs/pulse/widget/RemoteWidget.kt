@@ -18,6 +18,8 @@ import androidx.glance.layout.*
 import androidx.glance.text.*
 import androidx.glance.unit.ColorProvider
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import android.os.SystemClock
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.data.*
 
@@ -57,19 +59,42 @@ class RemoteWidget : GlanceAppWidget() {
                 currentState<Preferences>().takeIf { it[faceKey] != null } ?: initialOptions
             val face = faceOf(options)
             val devices = devicesOf(options, settings)
-            val rows = widgetReadings(settings, devices)
+            val sample = settings.fleet
+            val failed by FleetWrites.failedReceipt.collectAsState()
+            var elapsed by remember(on, sample) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+            LaunchedEffect(on, sample, failed) {
+                if (!on || sample == null || sample.receiptClock(elapsed, failedReceipt = failed).cached) {
+                    FleetRedrawWorker.cancel(context)
+                    return@LaunchedEffect
+                }
+                // Glance sessions may finish before the boundary. The one-shot
+                // local worker also updates a pinned card after the session ends.
+                while (Part.DEVICES.enabled(context)) {
+                    elapsed = SystemClock.elapsedRealtime()
+                    val wait = sample.nextStatusDelayMillis(elapsed)
+                    if (wait == null) {
+                        FleetRedrawWorker.cancel(context)
+                        break
+                    }
+                    FleetRedrawWorker.schedule(context, wait)
+                    delay(wait)
+                }
+            }
+            val clock = sample?.receiptClock(elapsed, failedReceipt = failed) ?: FleetClock(0L, 0L, hasReceipt = false)
+            val rows = widgetReadings(settings, devices, clock)
             val style = PlateStyle.read(options)
             val size = LocalSize.current
-            val now = System.currentTimeMillis() / 1000
+            // Only local click feedback uses wall time. Sample ages use the fleet clock.
+            val clickNow = System.currentTimeMillis() / 1000
             val dataAt = rows.mapNotNull { it.at }.maxOrNull() ?: 0L
             val dataToken = deviceDataToken(settings, devices)
             val notice =
                 if (on) WidgetRefresh.notice(
-                    context, "DEVICES", now, dataAt, staleAfter = 6 * 3600L,
+                    context, "DEVICES", clickNow, dataAt, staleAfter = Long.MAX_VALUE,
                     dataToken = dataToken,
                 ) else RefreshNotice(RefreshPhase.IDLE, "")
             val bitmap =
-                remember(face, rows, style, size, pixelBudget, now / 60, on, notice) {
+                remember(face, rows, style, size, pixelBudget, on, notice) {
                     if (on)
                         WidgetPlate.render(
                             context,
@@ -77,7 +102,7 @@ class RemoteWidget : GlanceAppWidget() {
                             rows,
                             size.width.value,
                             size.height.value,
-                            now,
+                            clock.reference,
                             style,
                             pixelBudget,
                             notice = notice,

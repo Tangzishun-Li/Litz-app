@@ -24,6 +24,13 @@
 
 **节点来源与合并口径**：主服务 `/nodes` 拥有 `pc/linux/windows` 节点及 `desktop/pc_metrics`，本地 `/node` 拥有 `seoul` 与 `linked` 映射。`hub_missing` 时保留主服务上次节点/桌面样本并显示旧状态，不用缺失字段清空；`local_missing` 时不把 `/node` 的缺失或 `/nodes` 里的空 `linked` 当作解绑，保留上次确认的 `seoul/linked` 与节点样本。只有 `/node` 成功且权威显式返回 `linked` 对象（包括 `{}`）才更新映射：显式空集合清除旧授权及 `nodes` 中未绑定 ID，绝不因 `hub_missing` 恢复；缺字段/来源不可达保留旧映射。完整成功响应省略的主节点不回填旧样本；同节点保留较新采样，避免旧数据倒灌。
 
+### 手机设备页与固定卡片
+
+- 设备页和设备小组件用同一份 `FleetClock` 与 `HostView`。上报时间比服务端时间早 5 秒时，收到后再过 30 秒仍可在线，再过 31 秒显示过期。第 61 秒整份快照按缓存处理。明确离线、缺少有效读数和来源失败分别显示，主电脑通道状态不替代按需采样时间。
+- 本地快照增加 `_received_elapsed` 和 `_receipt_owner`，只接受当前进程保存的单调时间。相同时间的响应不会延长有效期，来自网络的同名字段无效。旧快照、进程重启和时间无法核实的记录按缓存显示，今日流量未知。下一次服务端时间推进后恢复正常，无需清数据或重新绑定。短暂网络故障只在进程内标记相应快照，保留原始数据和时间。
+- 过期或断网后，前台页面仍按服务端时间推算下一个北京时间零点，回到前台也重新判断。今日流量只覆盖北京时间当日首个可统计读数到本次采样的实际区间，标出起点。跨日隐藏旧区间与今日值，保留累计值。桌面读取流量仍须同时有 `monitor` 和单独勾选的 `flow`，不从 `details`、独立节点或旧授权推导。
+- 页面、后台刷新、卡片操作和电脑采样在请求前与处理拒绝时核对启动版本。绑定或授权改变、设备停启会使旧结果失效。保存后在 IO 线程复查授权版本和当前快照，再串行写趋势、发提醒。撤权与这一步共用同一把协程锁，网络请求、等待回包和卡片刷新均在锁外。新授权即便收到相同内容，也不接收旧任务的写入。
+
 ## 额度显示与提醒
 
 | 样本 | 合成输入（`now=1_000_000`） | 手机端判定与显示 | 防回归要点 |
@@ -37,10 +44,18 @@
 | 低余量提醒恢复 | 先前低余量，后续 epoch 过期、缺失、失败或无窗口 | 保持低余量状态，不发送恢复；只有同一账号、同一窗口的新鲜有效读数不再低于阈值才恢复 | 过期/失败不误报恢复 |
 | 旧服务字段兼容 | 缺少可选 `status`、`measured_at`、`collected_at` 或数值字段 | `status/online` 缺失时按时间与读数判断；时间缺失显示未知；缺失指标使用“未提供”占位，不用 0 填充；失败原因按服务 ID 保存并在成功/换绑/移除时清理 | 解析不因单个节点或旧字段失败 |
 
+### 本地重绘与停用
+
+额度卡片按各来源的采样时间和每个窗口的重置时间取最近边界。Codex 第 7201 秒过期，其他来源（含文件）第 86401 秒过期。已过期的读数只触发一次即时重绘，之后继续等待其余来源或窗口。重绘不会触发网络刷新或发送恢复提醒。
+
+设备卡片在活动会话内按状态边界重绘，并为会话结束后的固定卡片安排一次性本地任务。系统可能延迟后台任务，实际重绘时按届时的时间重新判定。关闭相应模块会停止页面计时并取消该模块的重绘和刷新，移除最后一张卡片时取消该类卡片的重绘。重新启用后沿用原来的采集计划。
+
 ## 合成验证入口
 
 - JVM 规则：`FleetTest`（[FleetTest.kt](../app/src/test/java/site/litzs/pulse/FleetTest.kt)）与 `QuotaFormatTest`（[QuotaFormatTest.kt](../app/src/test/java/site/litzs/pulse/QuotaFormatTest.kt)）覆盖设备/桌面路由四态、真实零值、缺失时间、部分来源失败、额度 2/24 小时边界、失败缓存及不过期误报恢复。
 - 设备资源与时钟回归：`FleetTest` 新覆盖旧接口资源字段缺失/部分已知/真实零/满字段格式化，以及 `fleet.now + 本地流逝`、35 秒样本边界、60 秒缓存过期、HTTP `Date` 解析、高水位拒收与 receipt 刷新边界；`GatewayStatusTest`（[GatewayStatusTest.kt](../app/src/androidTest/java/site/litzs/pulse/GatewayStatusTest.kt)）通过 Compose 实际渲染设备详情与设备总览/工作台，验证缺字段显示“未提供”、真实零显示为零，以及本机时间与服务器 `fleet.now` 大幅偏差时仍按服务器基准判定在线。`MobileShelfTest.syntheticStatusSamples` 另外锁定 `/nodes` 中断 + 本地 `/node` 在手机时钟 ±300 秒偏差下的部分快照时间、保存合并与旧报告拒收；`MobileShelfTest.fleetMergeRespectsSourceOwnershipAndExplicitUnbind` 覆盖主服务缺失保留 pc 等旧样本、本地显式空 linked 解绑并剔除旧节点、local_missing/缺字段保留 linked、完整响应不回填省略节点及同节点防旧数据倒灌。
+- `WidgetDataCardsTest` 对照设备页状态，覆盖时钟偏差、35/36 秒、明确离线、来源缺失与缓存。`FleetTest` 覆盖 60/61 秒、断网跨北京时间零点及接收时间失效。`QuotaFormatTest` 覆盖多来源不同步过期、文件快照和重置的先后顺序。
+- `QuotaStorageTest` 用合成延迟控制请求与写入顺序，检查停启后旧拒绝不清新快照、撤权后旧任务不写趋势或通知、手动恢复不复用旧授权，以及暂时失败不改原快照。
 - 已登记仪器测试：`MobileShelfTest.syntheticStatusSamples`（[MobileShelfTest.kt](../app/src/androidTest/java/site/litzs/pulse/MobileShelfTest.kt)）用 Android `org.json` 锁定旧字段/新可选字段、`hub_missing/local_missing`、桌面路由四态与缺少 `measuredAt` 的 Codex 样本。
 - 全部样本为合成字符串；未使用真实账号、服务地址、令牌、订阅、设备或生产数据。
 
