@@ -142,6 +142,21 @@ internal object PcSampleCoordinator {
             } == true
         }
 
+    // REPLACE is by profile, not session. Order the actual submission with
+    // request/cancel. The caller prepares the request and awaits its result outside.
+    internal fun <T : Any> submitIfCurrent(
+        context: Context,
+        run: PcSampleRun,
+        submit: () -> T,
+    ): T? = synchronized(lock) {
+        val current = read(context, run.profileKey) ?: return@synchronized null
+        // Attaching a waiter may change the record without replacing the session.
+        if (current.sessionId != run.sessionId || current.status != PcSampleRunStatus.RUNNING ||
+            System.currentTimeMillis() > current.deadlineAt
+        ) return@synchronized null
+        submit()
+    }
+
     internal fun request(
         context: Context,
         key: String,
@@ -237,21 +252,25 @@ internal object PcSampleCoordinator {
             } else null
         }
 
-    internal fun cancel(context: Context, key: String, sessionId: Long? = null): Boolean =
+    internal fun cancel(
+        context: Context,
+        key: String,
+        sessionId: Long? = null,
+        cancelWork: () -> Unit = {},
+    ): Boolean =
         synchronized(lock) {
             val run = read(context, key)
-            if (run == null || (sessionId != null && run.sessionId != sessionId)) {
-                false
-            } else {
-                if (run.status == PcSampleRunStatus.RUNNING) {
-                    abandonWaiter(context, run.waiterAttempt)
-                }
-                write(context, key, null)
-                true
+            if (sessionId != null && run?.sessionId != sessionId) return@synchronized false
+            if (run?.status == PcSampleRunStatus.RUNNING) {
+                abandonWaiter(context, run.waiterAttempt)
             }
+            if (run != null) write(context, key, null)
+            // Explicit stop must also cancel legacy work without a saved run.
+            cancelWork()
+            run != null
         }
 
-    internal fun cancelAll(context: Context): Set<String> =
+    internal fun cancelAll(context: Context, cancelWork: (String) -> Unit = {}): Set<String> =
         synchronized(lock) {
             val app = context.applicationContext
             val p = prefs(app)
@@ -268,6 +287,9 @@ internal object PcSampleCoordinator {
                 edit.remove(RUN_PREFIX + key)
             }
             edit.apply()
+            // A new session must not submit under this name before its old
+            // cancellation has been dispatched. Never wait for cancellation here.
+            keys.forEach(cancelWork)
             keys.toSet()
         }
 
