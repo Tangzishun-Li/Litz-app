@@ -206,7 +206,7 @@ chmod 600 "$HOME/rss.json"
 docker compose exec -T litz python manage.py import-rss < "$HOME/rss.json"
 ```
 
-- **最新文章**使用已绑定手机的签名请求访问当前账号。在 **工作台 → [RSS 阅读](rss-reader.md)** 同步已抓取的文章。首次同步会读取网关能力。配图与来源头像使用[可选媒体字段](exploration/reading/reader-integration.md#最新文章)，网关不代为下载外站图片。已读与星标写回 FreshRSS 后，在同一账号的其他客户端也能看到。要抓取、分类或诊断，请打开 **收藏馆 → RSS 订阅**。
+- **最新文章**使用已绑定手机的签名请求访问当前账号。在 **工作台 → [RSS 阅读](rss-reader.md)** 同步已抓取的文章。首次同步会读取网关能力。配图与来源头像使用[可选媒体字段](exploration/reading/reader-integration.md#最新文章)，网关不代为下载外站图片。已读与星标写回 FreshRSS 后，在同一账号的其他客户端也能看到。要抓取、分类或诊断，请打开 **工具组 → RSS 订阅**。
 - **只读预览**在单个订阅的详情中。它仅查看摘要，不会写入已读或星标。
 - **订阅维护**支持读取分类、未读数、接口状态，以及改名、移动和按分类添加视频。YouTube 支持频道 ID，解析公开账号名还需要服务器可访问对应频道页。
 - 哔哩哔哩可以增加 `"bili": "https://rsshub.example.org/bilibili/user/video"`。需要你自己可用的 RSSHub 地址，FreshRSS 将从该地址抓取。

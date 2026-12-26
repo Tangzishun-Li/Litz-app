@@ -113,7 +113,7 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
         }
         item { Section("管理") }
         if (showLibrary) item {
-            Shortcut(Mark.LIBRARY, "收藏馆", "浏览未固定到底部的功能", Tide, SoftSea) {
+            Shortcut(Mark.LIBRARY, "工具组", "浏览未固定到底部的功能", Tide, SoftSea) {
                 open(Destination.LIBRARY)
             }
         }

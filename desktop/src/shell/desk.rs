@@ -270,7 +270,7 @@ impl Shell {
         } else {
             match recent {
                 Some(p) => format!("上次打开 · {}", p.title()),
-                None => "从收藏馆开始".to_owned(),
+                None => "从工具组开始".to_owned(),
             }
         };
         let secondary = summary
