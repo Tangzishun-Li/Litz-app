@@ -30,6 +30,71 @@ fn b5_mini_player_fixture_reports_playback_state_without_audio_device() {
     );
 }
 
+#[test]
+fn bottom_player_follows_this_session_and_reserves_space_only_while_visible() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.restore(cx.store);
+    let song = recording("合成曲目");
+    app.index_tracks(vec![song.clone()]);
+    assert!(app
+        .db
+        .queue
+        .replace(vec![song.id.clone(), song.id], 0, 25000, &[]));
+
+    let frame = |app: &mut Music, cx: &mut Context<'_>, in_music, width| {
+        let mut bottom = 0.;
+        let out = ctx.run(input(width), |ctx| {
+            app.mini(ctx, cx, in_music);
+            bottom = ctx.available_rect().bottom();
+        });
+        let visible = out.shapes.iter().any(|item| matches!(&item.shape,
+            egui::Shape::Text(t) if t.galley.text() == "合成曲目" && item.clip_rect.intersects(t.visual_bounding_rect())));
+        if visible {
+            assert!((580.0..620.).contains(&bottom), "bottom {bottom}");
+        } else {
+            assert_eq!(bottom, 690.);
+        }
+        assert_visible_text_fits(out, width, "bottom player");
+        visible
+    };
+    app.go(Tab::Queue);
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    app.go(Tab::Player);
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    assert!(frame(&mut app, &mut cx, false, 1450.));
+    app.back();
+    assert!(frame(&mut app, &mut cx, true, 380.));
+    assert!(app.player.is_none());
+    assert_eq!(app.db.queue.ms, 25000);
+
+    app.start();
+    app.toggle();
+    assert!(!app.running());
+    assert!(frame(&mut app, &mut cx, true, 1450.));
+    app.release_player();
+    assert!(frame(&mut app, &mut cx, false, 1450.));
+    app.db.hidden = true;
+    app.advance(false, true);
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    app.db.hidden = false;
+    assert!(frame(&mut app, &mut cx, true, 1450.));
+    app.cancel_player();
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    assert_eq!(app.db.queue.slots.len(), 2);
+    app.start();
+    assert!(frame(&mut app, &mut cx, true, 1450.));
+    app.deactivate(&mut cx);
+    app.restore(cx.store);
+    assert!(app.db.current().is_some());
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    app.start();
+    app.clear();
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+}
+
 fn recording(title: &str) -> Track {
     let mut t = fixture(title);
     t.source = Source::Local("synthetic-do-not-export/song.wav".into());
@@ -366,6 +431,35 @@ fn b2_local_favorites_write_target_and_remote_heart_stay_separate() {
 }
 
 #[test]
+fn three_sources_keep_stream_only_songs_out_of_the_local_tab() {
+    let mut app = Music::default();
+    let mut store = Store::memory();
+    app.restore(&mut store);
+    let track = recording("离线录音");
+    app.index_tracks(vec![track.clone()]);
+    let mut remote = fixture("远程录音");
+    remote.source = Source::Nas {
+        account: "demo".into(),
+        song: "demo".into(),
+        cover: String::new(),
+        album_art: String::new(),
+    };
+    app.db.sort_ids.push(remote.id.clone());
+    app.db.tracks.insert(remote.id.clone(), remote);
+    app.go(Tab::Local);
+    assert_eq!(app.local_tracks(), [track.id]);
+    assert_eq!(app.db.sort_ids.len(), 2);
+    app.search = "录音".into();
+    app.go(Tab::Listen);
+    assert!(app.search.is_empty());
+    assert!(app.back());
+    assert_eq!(app.tab, Tab::Local);
+    assert_eq!(app.search, "录音");
+    assert!(app.back());
+    assert_eq!(app.tab, Tab::Home);
+}
+
+#[test]
 fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();
@@ -387,6 +481,8 @@ fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     for width in [470., 980.] {
         for tab in [
             Tab::Home,
+            Tab::Local,
+            Tab::Listen,
             Tab::All,
             Tab::Queue,
             Tab::Settings,
@@ -713,6 +809,7 @@ fn empty_cloud_nas_and_home_remain_readable_without_art_or_data() {
         });
         for (tab, expected) in [
             (Tab::Home, "本地音乐"),
+            (Tab::Local, "本机音乐"),
             (Tab::Cloud, "还没有可用歌单"),
             (Tab::Nas, "这一页没有音乐"),
         ] {
@@ -933,9 +1030,21 @@ fn long_cloud_detail_fits_narrow_and_keyboard_back_closes_it_before_leaving() {
                 "detail overflow at {width}: {max_right}"
             );
             if width > 1000. {
+                let title_width = out
+                    .shapes
+                    .iter()
+                    .find_map(|item| match &item.shape {
+                        egui::Shape::Text(text)
+                            if text.galley.text().contains("合成超长歌单标题") =>
+                        {
+                            Some(text.visual_bounding_rect().width())
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
                 assert!(
-                    max_right <= views::CONTENT_MAX_WIDTH + 48.,
-                    "wide detail should leave whitespace: {max_right}"
+                    title_width <= views::DETAIL_MAX_WIDTH + 2.,
+                    "detail title stretched: {title_width}"
                 );
             }
             assert_visible_text_fits(out, width, "cloud detail");
@@ -977,25 +1086,25 @@ fn long_cloud_detail_fits_narrow_and_keyboard_back_closes_it_before_leaving() {
 }
 
 #[test]
-fn wide_music_content_caps_cards_and_sparse_items_leave_whitespace() {
-    assert_eq!(views::content_width(1400.), 960.);
-    assert_eq!(views::content_width(360.), 360.);
+fn music_fills_the_window_and_sparse_covers_stay_compact() {
     assert_eq!(views::detail_width(1400.), 760.);
     assert_eq!(views::detail_width(360.), 360.);
-    let (cols, cell) = views::cloud_wall_grid(views::content_width(1400.));
-    assert!((2..=5).contains(&cols));
+    for width in [960., 1400., 2308., 3588.] {
+        let (cols, cell) = views::cloud_wall_grid(width, 50);
+        assert!((140.0..=220.).contains(&cell));
+        let used = cols as f32 * cell + (cols - 1) as f32 * views::CLOUD_WALL_GAP;
+        assert!((used - (width - 16.)).abs() < 0.01);
+        let (cols, cell) = views::home_cover_grid(width, 50);
+        assert!((132.0..=200.).contains(&cell));
+        assert!((cols as f32 * cell + (cols - 1) as f32 * 12. - width).abs() < 0.01);
+        if width > 960. {
+            assert!(cols > 6);
+        }
+    }
+    let (cols, cell) = views::cloud_wall_grid(2308., 1);
+    assert_eq!(cols, 1);
     assert!(cell <= 220.);
-    let (cols, cell) = views::cloud_wall_grid(960.);
-    assert!(
-        (cols as f32 * cell + (cols.saturating_sub(1)) as f32 * views::CLOUD_WALL_GAP
-            - (960. - 16.))
-            .abs()
-            < 0.01
-    );
-    let (cols, cell) = views::cloud_wall_grid(1400.);
-    assert_eq!(cols, 5);
-    assert!(cell <= 220.);
-    let (cols, cell) = views::home_cover_grid(views::content_width(1400.), 1);
+    let (cols, cell) = views::home_cover_grid(1400., 1);
     assert_eq!(cols, 1);
     assert!(cell <= 200.);
 
@@ -1012,7 +1121,12 @@ fn wide_music_content_caps_cards_and_sparse_items_leave_whitespace() {
         name: "合成单张歌单".into(),
         count: 1,
     }];
-    for (tab, label) in [(Tab::Home, "home wide"), (Tab::Cloud, "cloud wide")] {
+    assert!(app.db.queue.replace(app.db.sort_ids.clone(), 0, 0, &[]));
+    for (tab, label) in [
+        (Tab::Home, "home wide"),
+        (Tab::Cloud, "cloud wide"),
+        (Tab::Queue, "queue wide"),
+    ] {
         app.tab = tab;
         for dark in [false, true] {
             ctx.set_theme(if dark {
@@ -1020,21 +1134,27 @@ fn wide_music_content_caps_cards_and_sparse_items_leave_whitespace() {
             } else {
                 egui::Theme::Light
             });
-            let out = ctx.run(input(1400.), |ctx| {
-                CentralPanel::default().show(ctx, |ui| {
-                    app.ui(ui, &mut cx);
+            for width in [1400., 2308., 470.] {
+                let out = ctx.run(input(width), |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        app.ui(ui, &mut cx);
+                    });
                 });
-            });
-            let max_right = visible_text_right(&out);
-            assert!(
-                max_right <= views::CONTENT_MAX_WIDTH + 48.,
-                "{label} should not stretch past the content cap: {max_right}"
-            );
-            assert!(
-                max_right < 1150.,
-                "{label} should leave wide-window whitespace: {max_right}"
-            );
-            assert_visible_text_fits(out, 1400., label);
+                let right = visible_text_right(&out);
+                if width > 1000. && app.tab == Tab::Queue {
+                    assert!(
+                        right > width - 140.,
+                        "queue controls stopped at {right} for {width}"
+                    );
+                }
+                if width > 1000. && app.tab == Tab::Home {
+                    assert!(
+                        right > width * 0.66,
+                        "home shortcuts stopped at {right} for {width}"
+                    );
+                }
+                assert_visible_text_fits(out, width, label);
+            }
         }
     }
 }

@@ -1,7 +1,9 @@
 //! The desktop player keeps one queue alive while the user changes pages.
 //! Only an explicit transport action opens an audio device.
 mod art;
+mod backup;
 mod bridge;
+mod catalog;
 mod controls;
 mod details;
 mod files;
@@ -21,6 +23,8 @@ mod tasks;
 mod tests;
 mod views;
 mod work;
+
+mod audiobooks;
 
 use crate::shared::{now_ms, Context, Store};
 use bridge::{Inbox, Snapshot};
@@ -69,7 +73,13 @@ fn desktop_identity(store: &Store) -> Option<String> {
 fn page_has_search(tab: &Tab) -> bool {
     matches!(
         tab,
-        Tab::All | Tab::Offline | Tab::Recent | Tab::Frequent | Tab::Hearts | Tab::List(_)
+        Tab::Local
+            | Tab::All
+            | Tab::Offline
+            | Tab::Recent
+            | Tab::Frequent
+            | Tab::Hearts
+            | Tab::List(_)
     )
 }
 
@@ -77,6 +87,8 @@ fn page_has_search(tab: &Tab) -> bool {
 enum Tab {
     #[default]
     Home,
+    Local,
+    Listen,
     All,
     Offline,
     Recent,
@@ -184,6 +196,7 @@ pub struct Music {
     started: bool,
     drag_ms: Option<u64>,
     timer: Timer,
+    audio: audiobooks::Rack,
     undo: Option<Removed>,
     remote: Remote,
     tasks: tasks::ImportTasks,
@@ -197,6 +210,7 @@ pub struct Music {
     words: art::Words,
     tab: Tab,
     previous: Vec<Tab>,
+    home_lookup: Zeroizing<String>,
     search: String,
     page_queries: HashMap<Tab, String>,
     view: ViewSalt,
@@ -205,7 +219,8 @@ pub struct Music {
     list_title: String,
     creating_for: Option<String>,
     matched: Option<bridge::Matching>,
-    player_page: bool,
+    // A restored queue does not open a player until the user uses it in this run.
+    player_session: bool,
     pane: PlayerPane,
     queue_anchor: Option<usize>,
     unmuted_volume: Option<f32>,
@@ -258,6 +273,9 @@ impl Music {
     }
 
     fn go(&mut self, dest: Tab) {
+        if dest == Tab::Player && self.current_track().is_some() {
+            self.player_session = true;
+        }
         self.panel_history.clear();
         self.related_search.clear();
         self.panel = None;
@@ -320,6 +338,7 @@ impl Music {
         self.panel = None;
         self.search.zeroize();
         self.search.clear();
+        self.home_lookup.zeroize();
         for query in self.page_queries.values_mut() {
             query.zeroize();
         }
@@ -336,6 +355,9 @@ impl Music {
         if self.tab == Tab::Cloud && dest != Tab::Cloud {
             self.share = Default::default();
             self.cloud.leave();
+        }
+        if dest != Tab::Home {
+            self.home_lookup.zeroize();
         }
         if self.tab == Tab::Nas && dest != Tab::Nas {
             self.remote.selected = None;
@@ -359,7 +381,7 @@ impl Music {
         }
         self.matched = None;
         self.creating_for = None;
-        if dest == Tab::Offline {
+        if matches!(dest, Tab::Offline | Tab::Local) {
             self.offline.refresh();
         }
         self.tab = dest;
@@ -385,6 +407,18 @@ impl Music {
             return true;
         }
         if self.tab == Tab::Cloud {
+            if let Some(panel) = self.cloud.catalog.take() {
+                if !panel.from_home {
+                    return true;
+                }
+                if let Some(page) = self.previous.pop() {
+                    self.set_page(page);
+                    return true;
+                }
+            }
+            if self.cloud.backup.take().is_some() {
+                return true;
+            }
             if self.cloud.open.take().is_some() {
                 self.matched = None;
                 return true;
@@ -495,7 +529,19 @@ impl Music {
     fn running(&self) -> bool {
         self.player.as_ref().is_some_and(|p| !p.paused())
     }
+    fn begin_playback(&mut self) {
+        // Respect Hide across automatic advances, decoder retries and new tracks.
+        if !self.player_session && self.db.hidden {
+            self.db.hidden = false;
+            self.dirty = true;
+        }
+        self.player_session = true;
+    }
     fn cancel_player(&mut self) {
+        self.player_session = false;
+        self.release_player();
+    }
+    fn release_player(&mut self) {
         if self.online.take().is_some() {
             self.words = Default::default();
         }
@@ -504,7 +550,7 @@ impl Music {
         self.started = false;
     }
     fn start(&mut self) {
-        self.cancel_player();
+        self.release_player();
         let Some(t) = self.db.current().cloned() else {
             return;
         };
@@ -529,7 +575,7 @@ impl Music {
             self.db.queue.ms,
             self.db.volume,
         ));
-        self.db.hidden = false;
+        self.begin_playback();
         self.follow = true;
         self.dirty = true;
     }
@@ -555,8 +601,9 @@ impl Music {
             self.start();
             self.changed("queue");
         } else if automatic {
-            self.cancel_player();
+            self.release_player();
             self.db.queue.ms = 0;
+            self.audiobook_finished();
             self.changed("queue");
         }
     }
@@ -618,9 +665,12 @@ impl Music {
         };
         self.undo = Some(item);
         if active {
-            self.cancel_player();
-            if playing {
+            if self.db.current().is_none() {
+                self.cancel_player();
+            } else if playing {
                 self.start();
+            } else {
+                self.release_player();
             }
         }
         self.changed("queue");
@@ -673,7 +723,7 @@ impl Music {
             }
         }
         if let Some(end) = ended {
-            self.cancel_player();
+            self.release_player();
             self.changed("queue");
             match end {
                 Err(e) => self.tell(e),
@@ -707,7 +757,9 @@ impl Music {
         if self.unreadable {
             return;
         }
-        self.sync_view_auth(cx.store);
+        if self.sync_view_auth(cx.store) {
+            self.close_audiobooks(cx);
+        }
         let (changed, warning) = self
             .incoming
             .apply(&mut self.db, cx.store.take_incoming("music"));
@@ -726,6 +778,7 @@ impl Music {
         self.poll_offline();
         self.poll_share();
         self.pulse(cx.store);
+        self.audiobook_tick(cx);
         let drawing = self.art.poll(ctx) | self.words.poll();
         if drawing
             || self.offline.busy()
@@ -745,6 +798,7 @@ impl Music {
     }
 
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        self.close_audiobooks(cx);
         if self.loaded && !self.unreadable {
             self.cancel_player();
             self.dirty = true;

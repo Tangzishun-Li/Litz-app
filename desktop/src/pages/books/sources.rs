@@ -1,184 +1,46 @@
+mod batch;
 use super::*;
-
-fn in_group(source: &Source, group: &str) -> bool {
-    group.is_empty() || source.group.split([',', '，']).any(|g| g.trim() == group)
-}
-
-fn groups(ui: &mut Ui, group: &mut String, source: &[Source]) -> bool {
-    let labels: BTreeSet<_> = source
-        .iter()
-        .flat_map(|s| s.group.split([',', '，']))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let old = group.clone();
-    if !group.is_empty() && !labels.contains(group.as_str()) {
-        group.clear();
-    }
-    egui::ComboBox::from_id_salt("source-group")
-        .selected_text(if group.is_empty() {
-            "全部分组"
-        } else {
-            group.as_str()
-        })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(group, String::new(), "全部分组");
-            for label in labels {
-                ui.selectable_value(group, label.into(), label);
-            }
-        });
-    old != *group
-}
+pub(super) use batch::Organizer;
 
 impl Books {
-    pub(super) fn search_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+    pub(super) fn direct_import(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         let ctx = ui.ctx().clone();
-        surface(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        ui.add_space(7.);
+        ui.collapsing("通过电子书直链导入", |ui| {
             ui.horizontal_wrapped(|ui| {
-                let input = ui.add(
-                    egui::TextEdit::singleline(&mut self.search_term)
-                        .hint_text("书名或作者")
-                        .desired_width(205.)
-                        .char_limit(128),
+                runtime::confidential(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.direct)
+                        .desired_width(300.)
+                        .hint_text("可直接下载的 HTTPS 电子书网址")
+                        .char_limit(2048),
                 );
-                groups(ui, &mut self.search_group, &self.shelf.rules);
-                let mut chosen: Vec<_> = self
-                    .shelf
-                    .rules
-                    .iter()
-                    .filter(|s| s.enabled && in_group(s, &self.search_group))
-                    .collect();
-                chosen.sort_by_key(|s| std::cmp::Reverse(s.score));
-                ui.checkbox(&mut self.all_sources, "多源搜索");
-                chosen.truncate(if self.all_sources { 12 } else { 1 });
-                if action(ui, "搜索").clicked()
-                    || input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                {
-                    let q = self.search_term.trim().to_owned();
-                    if chosen.is_empty() {
-                        self.message = "请先到书源页导入并启用一个书源".into();
-                    } else if cx.store.is_preview() {
-                        self.message = "预览中不访问在线书源".into();
-                    } else if !q.is_empty() {
-                        let sources: Vec<_> = chosen.iter().copied().cloned().collect();
-                        self.results.clear();
-                        self.start(&ctx, "查找书籍", move |cancel| {
-                            let mut list = vec![];
-                            let mut skipped = 0;
-                            for s in sources {
-                                cancel.check()?;
-                                match s.search(&q, &cancel) {
-                                    Ok(hits) => list.extend(hits),
-                                    Err(_) => skipped += 1,
-                                }
-                            }
-                            Ok(Event::Results(list, skipped))
-                        });
-                    }
-                } else if !chosen.is_empty() {
-                    ui.weak(format!(
-                        "关键词将发送至 {}",
-                        chosen
-                            .iter()
-                            .map(|s| s.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join("、")
-                    ));
-                }
-            });
-            if self.shelf.rules.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("有书源文件或网址？");
-                    if ui.link("管理书源").clicked() {
-                        self.tab = Tab::Sources;
-                    }
-                });
-            }
-            ui.add_space(7.);
-            ui.collapsing("通过电子书直链导入", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    runtime::confidential(
-                        ui,
-                        egui::TextEdit::singleline(&mut self.direct)
-                            .desired_width(300.)
-                            .hint_text("可直接下载的 HTTPS 电子书网址")
-                            .char_limit(2048),
-                    );
-                    if ui.button("下载并入架").clicked() {
-                        if let Some(url) = address(self.direct.trim(), None) {
-                            if cx.store.is_preview() {
-                                self.message = "预览中不访问电子书地址".into();
-                                return;
-                            }
-                            let Some(dir) = self.cache.clone() else {
-                                return;
-                            };
-                            self.direct.clear();
-                            self.start(&ctx, "导入电子书", move |cancel| {
-                                let (end, bytes) = get(&url, 32 << 20, &cancel)?;
-                                let name = end
-                                    .path_segments()
-                                    .and_then(|mut p| p.next_back())
-                                    .ok_or("网址缺少文件名")?;
-                                let book = prepare(&dir, name, &bytes, None, &cancel)?;
-                                Ok(Event::Imports(vec![book], 0))
-                            });
-                        } else {
-                            self.message = "请使用不含登录信息的公开 HTTPS 地址".into();
+                if ui.button("下载并入架").clicked() {
+                    if let Some(url) = address(self.direct.trim(), None) {
+                        if cx.store.is_preview() {
+                            self.message = "预览中不访问电子书地址".into();
+                            return;
                         }
-                    }
-                });
-                ui.weak("仅下载有权使用的文件，限 32 MiB。网址应带有书籍扩展名。");
-            });
-        });
-        ui.add_space(12.);
-        let mut open = None;
-        crate::scroll::vertical()
-            .id_salt("results")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for hit in &self.results {
-                    let Some(source) = self
-                        .shelf
-                        .rules
-                        .iter()
-                        .find(|s| s.base == hit.source && s.enabled)
-                    else {
-                        continue;
-                    };
-                    surface(ui).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&hit.title).strong().size(17.));
-                                ui.weak(format!("{} · {}", hit.author, source.name));
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("加入书架并阅读").clicked() {
-                                    open = Some((source.clone(), hit.clone()));
-                                }
-                            });
+                        let Some(dir) = self.cache.clone() else {
+                            return;
+                        };
+                        self.direct.clear();
+                        self.start(&ctx, "导入电子书", move |cancel| {
+                            let (end, bytes) = get(&url, 32 << 20, &cancel)?;
+                            let name = end
+                                .path_segments()
+                                .and_then(|mut p| p.next_back())
+                                .ok_or("网址缺少文件名")?;
+                            let book = prepare(&dir, name, &bytes, None, &cancel)?;
+                            Ok(Event::Imports(vec![book], 0))
                         });
-                    });
-                    ui.add_space(6.);
+                    } else {
+                        self.message = "请使用不含登录信息的公开 HTTPS 地址".into();
+                    }
                 }
             });
-        if let Some((source, hit)) = open {
-            self.start(&ctx, "读取目录", move |cancel| {
-                let serial = source.serial(&hit.detail, &cancel)?;
-                let hash = digest(format!("serial:{}|{}", serial.base, serial.address).as_bytes());
-                Ok(Event::Follow(Book {
-                    id: hash[..32].into(),
-                    kind: "连载".into(),
-                    title: hit.title,
-                    author: hit.author,
-                    web: Some(serial),
-                    added: now_ms(),
-                    ..Default::default()
-                }))
-            });
-        }
+            ui.weak("仅下载有权使用的文件，限 32 MiB。网址应带有书籍扩展名。");
+        });
     }
 
     fn import_sources(&mut self, ui: &mut Ui, preview: bool) {
@@ -343,22 +205,32 @@ impl Books {
             let typed = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.source_query)
-                        .desired_width(180.)
-                        .hint_text("搜索书源"),
+                        .desired_width(187.)
+                        .margin(egui::Margin::symmetric(9, 7))
+                        .hint_text("搜索书源或站点"),
                 )
                 .changed();
-            if groups(ui, &mut self.source_group, &self.shelf.rules) || typed {
+            if self
+                .organizer
+                .filters(ui, &self.shelf.rules, &mut self.source_group)
+                || typed
+            {
                 self.source_page = 0;
             }
-            if action(
-                ui,
-                if self.show_import {
-                    "关闭预览"
-                } else {
-                    "导入书源"
-                },
-            )
-            .clicked()
+            if !self.show_import && !self.shelf.rules.is_empty() && self.organizer.switch(ui) {
+                self.remove_source = None;
+                self.source_page = 0;
+            }
+            if !self.organizer.open
+                && action(
+                    ui,
+                    if self.show_import {
+                        "关闭预览"
+                    } else {
+                        "导入书源"
+                    },
+                )
+                .clicked()
             {
                 self.show_import = !self.show_import;
                 self.rule_input.clear();
@@ -378,24 +250,31 @@ impl Books {
                 if self.show_import {
                     self.import_sources(ui, preview);
                 }
-                self.grouping(ui);
+                if !self.organizer.open {
+                    self.grouping(ui);
+                }
                 if self.shelf.rules.is_empty() {
                     return;
                 }
-                let q = self.source_query.trim().to_lowercase();
-                let filtered: Vec<_> = self
-                    .shelf
-                    .rules
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| {
-                        in_group(s, &self.source_group)
-                            && [&s.name, &s.group, &s.base]
-                                .iter()
-                                .any(|t| t.to_lowercase().contains(&q))
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
+                let filtered = self.organizer.filter(&self.shelf.rules, &self.source_query);
+                if self.organizer.open {
+                    if self.organizer.controls(
+                        ui,
+                        &mut self.shelf,
+                        &filtered,
+                        &mut self.changes,
+                        &mut self.source_page,
+                    ) {
+                        return;
+                    }
+                } else if self.organizer.can_undo() && ui.small_button("撤销上次批量修改").clicked()
+                {
+                    self.message = self.organizer.undo(&mut self.shelf, &mut self.changes);
+                }
+                if filtered.is_empty() {
+                    ui.weak("没有匹配的书源，可调整筛选或搜索词。");
+                    return;
+                }
                 let pages = filtered.len().div_ceil(40).max(1);
                 self.source_page = self.source_page.min(pages - 1);
                 if pages > 1 {
@@ -416,7 +295,16 @@ impl Books {
                     });
                 }
                 let mut remove = None;
-                for &i in filtered.iter().skip(self.source_page * 40).take(40) {
+                for (row, &i) in filtered
+                    .iter()
+                    .enumerate()
+                    .skip(self.source_page * 40)
+                    .take(40)
+                {
+                    if self.organizer.open {
+                        self.organizer.row(ui, &self.shelf.rules, &filtered, row);
+                        continue;
+                    }
                     let s = &mut self.shelf.rules[i];
                     ui.push_id(i, |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -451,7 +339,8 @@ impl Books {
                     });
                 }
                 if let Some(i) = remove {
-                    self.shelf.rules.remove(i);
+                    let old = self.shelf.rules.remove(i);
+                    self.shelf.library.unlink(&old.base);
                     self.changes.dirty = true;
                     self.remove_source = None;
                 }

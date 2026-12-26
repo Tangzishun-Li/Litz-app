@@ -4,6 +4,8 @@ Windows 本机助手沿用锁文件中的 [windows-sys 0.61.2](https://github.co
 
 每个桌面发行包附上对应目标的 `THIRD-PARTY-NOTICES.txt`、应用的 [GPLv3 许可](../../LICENSE) 和[霞鹜文楷许可](../../app/src/main/assets/licenses/LXGWWenKai-OFL.txt)。Litz 源文件、构建脚本及依赖锁文件见[项目仓库](https://github.com/Tangzishun-Li/Litz-app)相应版本的源码归档。各第三方项目保留自己的许可条款。
 
+PDF 显示由操作系统处理，Windows 使用 [windows 0.58.0](https://crates.io/crates/windows/0.58.0) 的 Data_Pdf 和 Storage_Streams 接口（MIT 或 Apache-2.0）。macOS 直接启用原锁文件中的 [objc2-core-foundation 0.3.2](https://crates.io/crates/objc2-core-foundation/0.3.2) 和 [objc2-core-graphics 0.3.2](https://crates.io/crates/objc2-core-graphics/0.3.2)（Zlib、Apache-2.0 或 MIT）。这些绑定未修改，校验值和许可正文随对应桌面包提供。不随包分发系统 PDF 引擎。
+
 ## 查找原文与源码
 
 在清单里搜索包名及版本。每项包含 Cargo 声明、源码下载地址和锁定的 SHA-256。用 `Source` 链接下载指定版本的 `.crate`，核对摘要后按 gzip 压缩的 tar 归档解包。上游仓库链接供浏览，遇到分支移动以锁文件对应的发布源码为准。许可与声明按正文去重，沿条目中的 `T` 编号可定位到文末原文。同名包的不同版本分别列出。

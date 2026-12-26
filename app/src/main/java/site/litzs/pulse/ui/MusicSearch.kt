@@ -40,6 +40,7 @@ internal class SearchShelf {
     val state = LazyListState()
     var job: Job? = null
     private var profiles: Long? = null
+    private var hasSelection = false
     private fun clearResults() {
         job?.cancel()
         job = null
@@ -47,7 +48,15 @@ internal class SearchShelf {
         expanded = emptySet()
         previous = ""
     }
+    fun initialSource(server: Boolean, nas: Boolean) {
+        if (!hasSelection) change(when {
+            server -> MusicOrigin.ALL
+            nas -> MusicOrigin.NAS
+            else -> MusicOrigin.PHONE
+        })
+    }
     fun change(next: MusicOrigin) {
+        hasSelection = true
         if (zone == next) return
         clearResults()
         zone = next
@@ -92,6 +101,7 @@ private fun SearchContent(
         shelf.refreshProfiles(profiles)
         if (shelf.zone !in zones) shelf.change(MusicOrigin.PHONE)
         hasNas = withContext(Dispatchers.IO) { runCatching { NasAccess.read(c) != null }.getOrDefault(false) }
+        shelf.initialSource(doors.online, hasNas)
         checked = true
     }
     DisposableEffect(shelf) {

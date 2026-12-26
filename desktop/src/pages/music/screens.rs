@@ -147,6 +147,9 @@ impl Music {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("飞牛音乐").size(22.).strong());
             ui.label(RichText::new(connected).weak().size(13.));
+            if link(ui, "网易云歌单点播").clicked() {
+                self.go(Tab::Cloud);
+            }
             if link(ui, "刷新").clicked() {
                 refresh = true;
             }
@@ -368,11 +371,7 @@ impl Music {
             return;
         }
         let gap = 14.;
-        let grid_width = (ui.available_width() - 16.).max(200.);
-        let (max_cols, _) = packed_grid(grid_width, 148., 220., 6, gap);
-        let cols = max_cols.max(1);
-        let cell =
-            ((grid_width - gap * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., 220.);
+        let (cols, cell) = packed_grid(ui.available_width() - 16., 148., 220., groups.len(), gap);
         let row_height = cell + 66.;
         let rows = (groups.len() + cols - 1) / cols;
         crate::scroll::vertical()

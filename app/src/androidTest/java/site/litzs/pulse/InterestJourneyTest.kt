@@ -31,7 +31,7 @@ class InterestJourneyTest {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(Build.HARDWARE in setOf("ranchu", "goldfish"))
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
-        waitFor(hasText("收藏馆"))
+        waitFor(hasText("工具组"))
     }
 
     private fun waitFor(matcher: SemanticsMatcher) {
@@ -65,7 +65,7 @@ class InterestJourneyTest {
         val vault = InterestVault(c)
         val originalDock = ModuleLayout.saved(c)
         assertTrue(Destination.INTERESTS in ModuleLayout.choices)
-        tap("收藏馆")
+        tap("工具组")
         waitFor(hasText("未固定到底部", substring = true))
         ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("兴趣馆"))
         tap("兴趣馆")

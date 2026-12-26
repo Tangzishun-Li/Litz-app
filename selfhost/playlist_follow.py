@@ -9,6 +9,8 @@ import sqlite3
 import threading
 import time
 
+import music_shelf
+import playlist_backup as backup
 from music_shelf import check, Problem
 
 PERIOD = 30 * 60
@@ -53,6 +55,7 @@ def install(conn):
             DELETE FROM playlist_auto_jobs WHERE job=NEW.id;
         END;
     """)
+    backup.install(conn)
 
 
 def invalidate(conn):
@@ -107,39 +110,26 @@ def _record_seen(c, key, tracks):
     c.executemany("INSERT INTO playlist_known(playlist,track) VALUES(?,?)", ((key, t) for t in tracks))
 
 
-def _label(item):
-    return tuple(" ".join(item[field].casefold().split()) for field in ("name", "artist", "album"))
-
-
 def _enqueue(c, key, tracks, now):
     """Use the same stable keys, lease table and active limit as manual queueing."""
     known = {r[0] for r in c.execute("SELECT track FROM playlist_known WHERE playlist=?", (key,))}
     delta = [t for t in tracks if t not in known]
     if not delta:
         return 0, 0, 0
-    # An inventory is optional. Only match complete metadata in the last
-    # committed snapshot, never a partial scan, title alone or filename guess.
-    existing = {_label(r) for r in c.execute(
-        "SELECT name,artist,album FROM nas_songs WHERE version=(SELECT active FROM nas_progress)")}
+    found, ambiguous = backup.matches(c, tracks)
     room = QUEUE_LIMIT - c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
     added = 0
     accepted = []
     for uid in delta:
         song = tracks[uid]
-        label = _label(song)
-        if c.execute("SELECT 1 FROM jobs WHERE track=?", (uid,)).fetchone() or (all(label) and label in existing):
+        if c.execute("SELECT 1 FROM jobs WHERE track=?", (uid,)).fetchone() or uid in found or uid in ambiguous:
             accepted.append(uid)
             continue
         if room <= added:
             # Do not advance the watermark for overflow. On retry only songs
             # still present in the selected playlist are eligible.
             continue
-        c.execute("INSERT INTO tracks(id,item,accessed) VALUES(?,?,?) ON CONFLICT(id) "
-                  "DO UPDATE SET item=excluded.item,accessed=excluded.accessed",
-                  (uid, json.dumps(song, ensure_ascii=False), now))
-        job = secrets.token_hex(12)
-        c.execute("INSERT INTO jobs(id,track,state,changed) VALUES(?,?,'waiting',?)", (job, uid, now))
-        c.execute("INSERT INTO playlist_auto_jobs(job) VALUES(?)", (job,))
+        backup.insert(c, song, now)
         accepted.append(uid)
         added += 1
     _record_seen(c, key, accepted)
@@ -153,7 +143,7 @@ class Follows:
         self.next_wake = 0
 
     @contextmanager
-    def _state(self, key):
+    def _state(self, key, authorize=None):
         # The account writer also locks the session before opening SQLite.
         # Never invert the order, including on NAS claim.
         account = self.owner.personal
@@ -164,28 +154,44 @@ class Follows:
             # A failed credential trial can roll back to the very same account.
             # Discard responses fetched while any trial was in flight.
             epoch = getattr(account, "follow_epoch", "")
-            with self.owner.connect() as c:
+            # A desktop write additionally pins one device under its grant
+            # lock through commit. Release both locks before provider I/O.
+            with (authorize() if authorize else nullcontext()) as verify, self.owner.connect() as c:
                 c.execute("BEGIN IMMEDIATE")
                 nas = c.execute("SELECT id FROM clients WHERE kind='nas' AND token IS NOT NULL").fetchone()
                 receiver = nas[0] if nas else ""
+                if verify is not None:
+                    verify(c, scope, receiver)
                 paused = self.owner.paused(c)
 
                 def view():
-                    return _view(key, scope, receiver, _record(c, key), paused, epoch)
+                    result = _view(key, scope, receiver, _record(c, key), paused, epoch)
+                    if "revision" in result:
+                        result["catalog"] = backup.catalog(c, int(time.time()))
+                    return result
 
                 yield c, scope, receiver, view
 
-    def phone(self, data):
+    def phone(self, data, *, authorize=None):
         key, op = data.get("key"), data.get("op")
         check(isinstance(key, str) and KEY.fullmatch(key))
-        check(op in ("state", "start", "check", "pause", "resume", "stop"))
-        check(set(data) == ({"key", "op"} if op == "state" else {"key", "op", "revision"}))
-        with self._state(key) as (c, _, _, view):
+        check(op in ("state", "start", "check", "pause", "resume", "stop", "scan", "inspect", "repair"))
+        fields = {"key", "op"}
+        if op != "state":
+            fields.add("revision")
+        if op == "repair":
+            fields.add("proof")
+            check(isinstance(data.get("proof"), str) and re.fullmatch("[a-f0-9]{32}", data["proof"]))
+        check(set(data) == fields)
+        with self._state(key, authorize) as (c, _, _, view):
             status = view()
             if op == "state":
                 return status
             check(status.get("revision") and data["revision"] == status["revision"], 409, "follow_changed")
             state = status["state"]
+            if op == "scan":
+                music_shelf.inventory(c, {"op": "scan"})
+                return view()
             if op == "stop":
                 check(state in ("active", "paused"), 409, "follow_changed")
                 c.execute("DELETE FROM playlist_follows WHERE playlist=?", (key,))
@@ -195,15 +201,18 @@ class Follows:
                 c.execute("UPDATE playlist_follows SET revision=?,paused=?,due=0 WHERE playlist=?",
                           (secrets.token_hex(16), op == "pause", key))
                 return view()
-            check(state == ("off" if op == "start" else "active"), 409, "follow_changed")
-            check(not status["queuePaused"], 409, "follow_paused")
+            if op == "repair":
+                check(state in ("off", "active") and status["catalog"]["usable"], 409, "backup_changed")
+            elif op != "inspect":
+                check(state == ("off" if op == "start" else "active"), 409, "follow_changed")
+            check(op == "inspect" or not status["queuePaused"], 409, "follow_paused")
         check(self.fetching.acquire(False), 409, "follow_busy")
         try:
-            return self._read(key, data["revision"], op == "start")
+            return self._read(key, data["revision"], op, data.get("proof"), authorize=authorize)
         finally:
             self.fetching.release()
 
-    def _read(self, key, revision, initial=False):
+    def _read(self, key, revision, op="poll", proof=None, *, authorize=None):
         # Provider I/O must not block the NAS claim transaction, a pause, or
         # account revocation. Re-read both identities before committing anything.
         issue = ""
@@ -214,11 +223,16 @@ class Follows:
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, HTTPException):
             issue = "unavailable"
         now = int(time.time())
-        with self._state(key) as (c, scope, receiver, view):
+        with self._state(key, authorize) as (c, scope, receiver, view):
             status = view()
             check(status.get("revision") == revision, 409, "follow_changed")
+            if op == "inspect":
+                if issue:
+                    return dict(status, issue=issue)
+                audit, _ = backup.inspect(c, key, tracks, scope, status)
+                return dict(status, issue="", audit=audit)
             check(not status["queuePaused"], 409, "follow_paused")
-            if initial:
+            if op == "start" or (op == "repair" and status["state"] == "off"):
                 if issue:
                     return dict(status, issue=issue)
                 c.execute("DELETE FROM playlist_follows WHERE playlist=?", (key,))
@@ -228,15 +242,28 @@ class Follows:
                           " VALUES(?,?,?,?,?,?,?,?)",
                           (key, receiver, scope, secrets.token_hex(16), len(tracks), now, now, now + PERIOD))
                 _record_seen(c, key, tracks)
-            elif issue:
+            if issue:
                 c.execute("UPDATE playlist_follows SET checked=?,due=?,issue=? WHERE playlist=?",
                           (now, now + RETRY, issue, key))
-            else:
+            elif op != "start":
+                if op == "repair":
+                    backup.confirm(c, key, tracks, scope, status, proof)
+                    # No other current item can enter through the incremental path
+                    # during a repair. Future additions are handled normally.
+                    c.executemany("INSERT OR IGNORE INTO playlist_known(playlist,track) VALUES(?,?)",
+                                  ((key, uid) for uid in tracks))
+                    c.execute("UPDATE playlist_follows SET revision=? WHERE playlist=?",
+                              (secrets.token_hex(16), key))
+                filled, left = backup.drain(c, key, tracks, now, QUEUE_LIMIT)
                 added, skipped, pending = _enqueue(c, key, tracks, now)
+                pending += left
                 c.execute("UPDATE playlist_follows SET checked=?,success=?,due=?,added=?,skipped=?,"
                           "pending=?,issue='' WHERE playlist=?",
-                          (now, now, now + (RETRY if pending else PERIOD), added, skipped, pending, key))
-            return view()
+                          (now, now, now + (RETRY if pending else PERIOD), added + filled, skipped, pending, key))
+            result = view()
+            if not issue and op != "poll":
+                result["audit"], _ = backup.inspect(c, key, tracks, scope, result)
+            return result
 
     def wake(self, c, now):
         # Called only after NAS authentication. Use the existing receiver
