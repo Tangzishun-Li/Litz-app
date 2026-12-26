@@ -79,6 +79,9 @@ class Originals(unittest.TestCase):
     publish = test_library_store.LibraryTest.publish
 
     def setUp(self):
+        no_ops = patch.object(test_permissions.gateway.ops.Ops, "start")
+        no_ops.start()
+        self.addCleanup(no_ops.stop)
         test_permissions.DesktopGrantTests.setUp(self)
         self.owner = self.root
         self.win, self.wid = self.enroll(["usage"])
@@ -87,18 +90,21 @@ class Originals(unittest.TestCase):
         self.a = self.put(self.data)
         self.b = self.put("乙".encode())
         self.head = self.put(b"encrypted library index")
-        self.publish("", self.head, [self.a, self.b])
-        self.windows = self.request(self.win)
-        self.macos = self.request(self.mac)
-        self.grant = {**self.windows, "action": "allow", "head": self.head, "blob": self.a,
+        self.second = int(api.time.time())
+        with patch.object(api.time, "time", return_value=self.second):
+            self.publish("", self.head, [self.a, self.b])
+            self.windows = self.request(self.win)
+            self.macos = self.request(self.mac)
+        self.grant = {**self.windows, "action": "allow", "publication": self.listing()["publication"],
+                      "head": self.head, "blob": self.a,
                       "size": len(self.data), "peer": public(), "nonce": b64(secrets.token_bytes(12)),
                       "box": b64(secrets.token_bytes(256))}
         self.session = dict(session=self.windows["session"])
         self.target = dict(**self.session, blob=self.a)
 
-    def mobile(self, data, *, key=None, scheme="https", audience="seoul"):
+    def mobile(self, data, *, key=None, scheme="https", audience="seoul", ts=None):
         body = data if isinstance(data, bytes) else library_store.encode({"v": 1, **data})
-        headers = signed(key or self.phone, api.PHONE, body, audience=audience).headers
+        headers = signed(key or self.phone, api.PHONE, body, audience=audience, ts=ts).headers
         env = {"HTTP_" + k.upper().replace("-", "_"): val
                for k, val in headers.items() if k.startswith("X-")}
         return self.send("/pulse-edge" + api.PHONE, "POST", body, scheme=scheme, **env)
@@ -111,10 +117,20 @@ class Originals(unittest.TestCase):
     def request(self, token):
         code, raw = self.computer("request", {"public": public()}, token)
         self.assertEqual(200, code, raw)
+        result = json.loads(raw)
+        now = result.pop("serverTimeMs")
+        self.assertIs(type(now), int)
+        self.assertTrue(0 < result["expires"] * 1000 - now <= api.TTL * 1000)
+        return result
+
+    def listing(self):
+        status, raw = self.mobile(dict(action="list"))
+        self.assertEqual(200, status)
         return json.loads(raw)
 
     def approve(self):
-        self.assertEqual(200, self.mobile(self.grant)[0])
+        with patch.object(api, "_now_ms", return_value=self.second * 1000):
+            self.assertEqual(200, self.mobile(self.grant)[0])
 
     def revoke(self):
         self.assertEqual(200, self.mobile(dict(action="revoke", device=self.wid, **self.session))[0])
@@ -155,7 +171,12 @@ class Originals(unittest.TestCase):
                 self.assertEqual([], value, key)
         token = issued["token"]
         headers = dict(HTTP_AUTHORIZATION="Bearer " + token)
-        status, raw = self.send(**headers)
+        with patch.object(test_permissions.gateway, "codex") as usage, \
+                patch.object(self.app.db, "nodes") as monitor:
+            status, raw = self.send(**headers)
+            usage.assert_not_called()
+            monitor.assert_not_called()
+            self.assertEqual([], self.calls)
         self.assertEqual(200, status)
         self.assertEqual({"device", "grants", "version", "generatedAt"}, set(json.loads(raw)))
         self.assertEqual([], json.loads(raw)["grants"])
@@ -240,6 +261,7 @@ class Originals(unittest.TestCase):
         code, raw = self.computer("request", {"public": public(win)})
         self.assertEqual(200, code)
         reg = json.loads(raw)
+        reg.pop("serverTimeMs")
         peer = public(phone)
         nonce = secrets.token_bytes(12)
         aad = "\n".join(("litz-desktop-book-v1", self.wid, reg["session"], str(reg["expires"]),
@@ -254,7 +276,8 @@ class Originals(unittest.TestCase):
         fields = library_store.encode(dict(key=b64(obj_key), title="甲", ext="txt",
                                            length=len(original), hash=hashlib.sha256(original).hexdigest()))
         box = cipher(phone, reg["public"]).encrypt(nonce, fields, aad)
-        grant = dict(reg, action="allow", head=head, blob=blob, size=len(outer),
+        grant = dict(reg, action="allow", publication=self.listing()["publication"],
+                     head=head, blob=blob, size=len(outer),
                      peer=peer, nonce=b64(nonce), box=b64(box))
         self.assertEqual(200, self.mobile(grant)[0])
         self.assertEqual([], self.books(self.mac, self.macos))
@@ -306,8 +329,12 @@ class Originals(unittest.TestCase):
                        {"size": True}, {"size": len(self.data) + 1}, {"size": api.MAX_BYTES + 1},
                        {"blob": self.head}, {"blob": "../x"}, {"head": "1" * 64},
                        {"nonce": "?"}, {"peer": b64(bytes(65))}, {"box": "x"},
+                       {"publication": None}, {"publication": "0" * 32}, {"serverTimeMs": 1},
                        {"path": "secret"}, {"v": True}, {"master": "never"}):
             self.assertIn(self.mobile({**self.grant, **change})[0], (400, 403, 409), change.keys())
+        legacy = self.grant.copy()
+        legacy.pop("publication")
+        self.assertEqual(400, self.mobile(legacy)[0])
         self.assertEqual(400, self.mobile(b'{"v":1,"action":"list","action":"allow"}')[0])
         self.assertEqual(400, self.computer("request", b'{"v":1,"public":false}')[0])
         self.approve()
@@ -318,6 +345,145 @@ class Originals(unittest.TestCase):
         self.publish(self.head, self.put(b"new index"), [self.a, self.b])
         self.assertEqual((403, b""), self.computer("finish", self.target))
         self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+
+    def republish_before_delivery(self):
+        other = self.put(b"synthetic second index")
+        # No book endpoint or client poll between H1 -> H2 -> H1.
+        with patch.object(library_store.time, "time", return_value=self.windows["expires"] - api.TTL):
+            self.publish(self.head, other, [self.a, self.b])
+            self.publish(other, self.head, [self.a, self.b])
+
+    def test_same_second_rollback_forbids_chunk_without_intervening_poll(self):
+        self.approve()
+        self.republish_before_delivery()
+        self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+
+    def test_same_second_rollback_forbids_finish_without_intervening_poll(self):
+        self.approve()
+        for index in (0, 1):
+            self.assertEqual(200, self.computer("chunk", dict(index=index, **self.target))[0])
+        self.republish_before_delivery()
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+
+    def test_rollback_during_read_or_before_phone_confirmation_needs_new_approval(self):
+        self.republish_before_delivery()
+        self.assertEqual(409, self.mobile(self.grant)[0])
+        current = self.listing()["publication"]
+        self.assertNotEqual(self.grant["publication"], current)
+        self.assertEqual(200, self.mobile(dict(self.grant, publication=current))[0])
+        read = api._chunk
+
+        def late(*args):
+            data = read(*args)
+            other = hashlib.sha256(b"synthetic second index").hexdigest()
+            self.publish(self.head, other, [self.a, self.b])
+            self.publish(other, self.head, [self.a, self.b])
+            return data
+
+        with patch.object(api, "_chunk", late):
+            self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+        self.assertEqual([], self.books(self.mac, self.macos))
+
+    def test_old_library_gets_one_marker_but_old_approval_never_inherits_it(self):
+        self.approve()
+        directory = self.root / "library-v1"
+        editions = library_store.state(directory)
+        old = editions.pop("publication")
+        library_store.atomic(directory / "editions.json", library_store.encode(editions))
+        state = api._load(self.root)
+        del state[self.wid]["ticket"]["publication"]
+        library_store.atomic(self.root / api.STATE, library_store.encode({"v": 1, "sessions": state}))
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+        self.assertNotIn("publication", library_store.state(directory))
+        listing = self.listing()
+        self.assertEqual([self.mid], [r["device"] for r in listing["devices"]])
+        self.assertRegex(listing["publication"], "^[a-f0-9]{32}$")
+        self.assertNotEqual(old, listing["publication"])
+        self.assertEqual(listing["publication"], self.listing()["publication"])
+        self.assertEqual(dict(editions, publication=listing["publication"]), library_store.state(directory))
+        fresh = self.request(self.win)
+        self.assertEqual(200, self.mobile({**self.grant, **fresh, "publication": listing["publication"]})[0])
+        self.assertEqual(1, len(self.books(self.win, fresh)))
+
+    def test_signed_phone_clock_skew_does_not_change_expiry_or_relax_credentials(self):
+        self.approve()
+        end = self.windows["expires"]
+        with patch.object(api.time, "time", return_value=end - 45):
+            for skew in (-5, 60):
+                status, raw = self.mobile(dict(action="list"), ts=end - 45 + skew)
+                self.assertEqual(200, status)
+                result = json.loads(raw)
+                self.assertEqual((end - 45) * 1000, result["serverTimeMs"])
+                self.assertEqual({self.wid, self.mid}, {r["device"] for r in result["devices"]})
+                self.assertTrue(all(r["expires"] == end for r in result["devices"]))
+            revoke = dict(action="revoke", device=self.wid, **self.session)
+            self.assertEqual(401, self.mobile(revoke, ts=end - 45 + 121)[0])
+            self.assertEqual(200, self.mobile(revoke, ts=end - 45 + 60)[0])
+            self.assertEqual((403, b""), self.computer("finish", self.target))
+
+    def test_server_clock_retry_requery_near_expiry_and_final_checks(self):
+        now = self.second * 1000 + 125
+        with patch.object(api, "_now_ms", return_value=now):
+            status, raw = self.computer("request", {"public": self.windows["public"]})
+            self.assertEqual(200, status)
+            self.assertEqual(dict(self.windows, serverTimeMs=now), json.loads(raw))
+            self.assertEqual(now, self.listing()["serverTimeMs"])
+        self.approve()
+        end = self.windows["expires"] * 1000
+        with patch.object(api, "_now_ms", return_value=end - 45000):
+            listing = self.listing()
+            self.assertEqual(end - 45000, listing["serverTimeMs"])
+            self.assertEqual(2, len(listing["devices"]))
+            code, raw = self.computer("list", self.session)
+            self.assertEqual(200, code)
+            self.assertEqual(end - 45000, json.loads(raw)["serverTimeMs"])
+            self.assertNotIn(b"publication", raw)
+            self.assertNotIn(self.grant["publication"].encode(), raw)
+        with patch.object(api, "_now_ms", return_value=end - 1):
+            self.assertEqual(200, self.computer("chunk", dict(index=0, **self.target))[0])
+        with patch.object(api, "_now_ms", return_value=end):
+            self.assertEqual((403, b""), self.computer("finish", self.target))
+            self.assertEqual([], self.listing()["devices"])
+
+    def test_impossible_duration_is_pruned_independently(self):
+        self.approve()
+        for skew in (-5, 60):
+            status, raw = self.mobile(dict(action="list"), ts=self.second + skew)
+            self.assertEqual(200, status)
+            self.assertEqual(2, len(json.loads(raw)["devices"]))
+        state = api._load(self.root)
+        state[self.mid]["expires"] = self.second + api.TTL + 1
+        library_store.atomic(self.root / api.STATE, library_store.encode({"v": 1, "sessions": state}))
+        with patch.object(api, "_now_ms", return_value=self.second * 1000):
+            self.assertEqual([self.wid], [r["device"] for r in self.listing()["devices"]])
+            self.revoke()
+
+    def test_expiry_during_chunk_discards_bytes(self):
+        self.approve()
+        read = api._chunk
+        with patch.object(api, "_now_ms", return_value=self.windows["expires"] * 1000 - 1) as now:
+            def late(*args):
+                data = read(*args)
+                now.return_value += 1
+                return data
+
+            with patch.object(api, "_chunk", late):
+                self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+
+    def test_reject_pending_request_and_revoke_near_expiry_are_session_scoped(self):
+        self.approve()
+        with patch.object(api, "_now_ms", return_value=self.windows["expires"] * 1000 - 45000):
+            pending = {"action": "revoke", "device": self.mid, "session": self.macos["session"]}
+            self.assertEqual(403, self.mobile(dict(pending, device=self.wid))[0])
+            self.assertEqual(200, self.mobile(pending)[0])
+            self.assertEqual(403, self.computer("list", {"session": pending["session"]}, self.mac)[0])
+            replacement = self.request(self.mac)
+            self.assertEqual(403, self.mobile(pending)[0])
+            self.assertEqual(1, len(self.books(self.win, self.windows)))
+            self.revoke()
+            self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+            self.assertEqual([], self.books(self.mac, replacement))
 
     def test_revoke_while_reading_discards_bytes_and_cannot_resurrect(self):
         self.approve()

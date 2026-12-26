@@ -1,6 +1,6 @@
 use super::package::{self, Original, Ticket};
 use super::transport::{Api, BLOCK};
-use super::{digest, hex_id, now, Book, Cache, Cancel, E_DENIED, E_INVALID};
+use super::{digest, hex_id, Book, Cache, Cancel, E_DENIED, E_INVALID};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{agreement, rand::SystemRandom};
 use serde::Deserialize;
@@ -10,9 +10,34 @@ use std::{
     fs::File,
     io::{Read, Seek, Write},
     sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
 };
 
 const STORAGE: &str = "无法保存原件，请检查磁盘空间后重新申请";
+
+// Only the server's absolute expiry is authenticated in the envelope. Treat
+// the full round trip as elapsed, starting before this particular request.
+pub(super) fn server_deadline(
+    started: Instant,
+    server_ms: i64,
+    expires: i64,
+) -> Result<Instant, String> {
+    if !(1..=253_402_300_799_999).contains(&server_ms)
+        || !(1..=253_402_300_799).contains(&expires)
+    {
+        return Err(E_INVALID.into());
+    }
+    let remaining = expires * 1000 - server_ms;
+    if remaining <= 0 {
+        return Err(E_DENIED.into());
+    }
+    if remaining > 1_800_000 {
+        return Err(E_INVALID.into());
+    }
+    started
+        .checked_add(Duration::from_millis(remaining as u64))
+        .ok_or_else(|| E_INVALID.into())
+}
 
 #[derive(Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +47,8 @@ pub(super) struct Registration {
     pub session: String,
     pub public: String,
     pub expires: i64,
+    #[serde(rename = "serverTimeMs")]
+    server_time_ms: i64,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +59,8 @@ struct List {
     session: String,
     public: String,
     expires: i64,
+    #[serde(rename = "serverTimeMs")]
+    server_time_ms: i64,
     books: Vec<Ticket>,
 }
 
@@ -45,6 +74,7 @@ struct Receipt {
 
 pub(super) struct Transfer {
     pub registration: Registration,
+    pub deadline: Instant,
     pub fingerprint: String,
     private: Option<agreement::EphemeralPrivateKey>,
     pub approved: Option<Original>,
@@ -54,7 +84,7 @@ pub(super) struct Transfer {
 pub(super) struct Ready {
     pub dir: super::super::runtime::ReceivingDir,
     pub book: Book,
-    pub expires: i64,
+    pub deadline: Instant,
 }
 
 struct Partial {
@@ -127,20 +157,22 @@ impl Transfer {
                 .map_err(|_| E_INVALID)?;
         let key = private.compute_public_key().map_err(|_| E_INVALID)?;
         let public = STANDARD.encode(key.as_ref());
+        let started = Instant::now();
         let raw = api.post("request", &json!({"v":1,"public":public}), cancel)?;
+        cancel.check()?;
         let reg: Registration = serde_json::from_slice(&raw).map_err(|_| E_INVALID)?;
-        let time = now();
+        let deadline = server_deadline(started, reg.server_time_ms, reg.expires)?;
         if reg.v != 1
             || reg.public != public
             || !hex_id(&reg.session, 32)
             || !hex_id(&reg.device, 16)
-            || reg.expires <= time
-            || reg.expires > time + 1800
+            || deadline <= Instant::now()
         {
             return Err(E_INVALID.into());
         }
         Ok(Self {
             registration: reg,
+            deadline,
             fingerprint: digest(key.as_ref())[..16].to_owned(),
             private: Some(private),
             approved: None,
@@ -150,8 +182,7 @@ impl Transfer {
 
     fn check(&self, cancel: &Cancel) -> Result<(), String> {
         cancel.check()?;
-        let time = now();
-        if time >= self.registration.expires || self.registration.expires > time + 1800 {
+        if Instant::now() >= self.deadline {
             return Err(E_DENIED.into());
         }
         Ok(())
@@ -167,6 +198,7 @@ impl Transfer {
     pub fn refresh(&mut self, api: &impl Api, cancel: &Cancel) -> Result<(), String> {
         self.check(cancel)?;
         let reg = &self.registration;
+        let started = Instant::now();
         let raw = api.post("list", &json!({"v":1,"session":reg.session}), cancel)?;
         self.check(cancel)?;
         let reply: List = serde_json::from_slice(&raw).map_err(|_| E_INVALID)?;
@@ -179,6 +211,14 @@ impl Transfer {
         {
             return Err(E_DENIED.into());
         }
+        // Re-listing after a disconnect may shorten the deadline. A delayed
+        // reply or a backward clock correction must never renew this session.
+        self.deadline = self.deadline.min(server_deadline(
+            started,
+            reply.server_time_ms,
+            reply.expires,
+        )?);
+        self.check(cancel)?;
         match (reply.books.into_iter().next(), &self.approved) {
             (None, None) => {}
             (Some(ticket), None) => {
@@ -188,7 +228,7 @@ impl Transfer {
             (Some(ticket), Some(old)) if old.ticket == ticket => {}
             _ => return Err(E_DENIED.into()),
         }
-        Ok(())
+        self.check(cancel)
     }
 
     pub fn receive(
@@ -213,7 +253,7 @@ impl Transfer {
         let partial = self.partial.as_mut().ok_or(STORAGE)?;
         while partial.offset < ticket.size {
             cancel.check()?;
-            if now() >= reg.expires {
+            if Instant::now() >= self.deadline {
                 return Err(E_DENIED.into());
             }
             let raw = api.post(
@@ -223,7 +263,7 @@ impl Transfer {
                 }),
                 cancel,
             )?;
-            if now() >= reg.expires {
+            if Instant::now() >= self.deadline {
                 return Err(E_DENIED.into());
             }
             partial.append(&raw, ticket.size, cancel)?;
@@ -255,7 +295,7 @@ impl Transfer {
         Ok(Ready {
             dir,
             book,
-            expires: reg.expires,
+            deadline: self.deadline,
         })
     }
 }

@@ -1,5 +1,6 @@
 package site.litzs.pulse.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -9,9 +10,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import site.litzs.pulse.data.*
@@ -54,7 +52,15 @@ internal fun DesktopBookSheet(owner: DesktopBookOwner, close: () -> Unit) {
     var message by remember { mutableStateOf("") }
     var running by remember { mutableStateOf<Job?>(null) }
     val busy = running != null
-    val time = remember { DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault()) }
+    val tickMs by produceState(SystemClock.elapsedRealtime(), requests) {
+        val latest = requests.maxOfOrNull { it.deadlineMs } ?: return@produceState
+        do {
+            value = SystemClock.elapsedRealtime()
+            if (value >= latest) break
+            delay(minOf(1000L, latest - value))
+        } while (isActive)
+    }
+    val elapsedMs = maxOf(tickMs, SystemClock.elapsedRealtime())
     fun size(n: Long) = android.text.format.Formatter.formatShortFileSize(c, n)
     fun reset() {
         consent = false
@@ -96,11 +102,30 @@ internal fun DesktopBookSheet(owner: DesktopBookOwner, close: () -> Unit) {
             if (requests.isEmpty()) "暂无申请。请先在电脑书房点「接收手机原书」。" else ""
         }
     }
+    fun remove(row: BookRequest) {
+        val rejecting = row.file == null
+        reset()
+        perform(if (rejecting) "正在拒绝这次申请" else "正在撤销这本原书") {
+            requests = checked {
+                api.revoke(row)
+                api.requests()
+            }
+            if (rejecting) "已拒绝这次申请，电脑配对仍保留。"
+            else "已撤权。已导出的本机副本不会被删除。"
+        }
+    }
     LaunchedEffect(api) {
         if (Part.READER.enabled(c) && service === ServiceProfile.routes) refresh()
     }
     val device = target
     val book = selected
+    val expired = device != null && !device.pending(elapsedMs)
+    LaunchedEffect(expired, busy) {
+        if (expired && !busy) {
+            reset()
+            message = "本次申请预计已到期，请刷新核对。"
+        }
+    }
     LibrarySheet("单本原书授权", close, "仅限已批准的电脑", initiallyFull = true) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
@@ -112,31 +137,29 @@ internal fun DesktopBookSheet(owner: DesktopBookOwner, close: () -> Unit) {
             items(requests, key = { it.session }) { row ->
                 PanelBox(pad = 12) {
                     Strong("电脑 " + row.device, 15, lines = 2)
-                    Small("核对码 " + row.fingerprint + "  ·  截止 " +
-                        time.format(Instant.ofEpochSecond(row.expires)), lines = 3)
+                    val seconds = (row.deadlineMs - elapsedMs + 999L).coerceAtLeast(0) / 1000L
+                    val time = if (seconds > 0) "剩余 ${seconds / 60} 分 ${seconds % 60} 秒"
+                        else "预计已到期，请刷新核对"
+                    Small("核对码 " + row.fingerprint + "  ·  " + time, lines = 3)
                     val granted = row.file
                     if (granted != null) {
                         Small("已批准原件 " + granted.id.take(12) + "  ·  " + size(granted.size) +
                             "  ·  书库版本 " + row.head.orEmpty().take(12), lines = 3)
-                        OutlinedButton({
-                            reset()
-                            perform("撤销本次授权") {
-                                requests = checked {
-                                    api.revoke(row)
-                                    api.requests()
-                                }
-                                "已撤权。已导出的本机副本不会被删除。"
-                            }
-                        }, enabled = !busy) { Text("撤销这本原书") }
+                        // Keep revocation available even if our conservative
+                        // countdown reached zero while the reply was in flight.
+                        OutlinedButton({ remove(row) }, enabled = !busy) { Text("撤销这本原书") }
                     } else {
                         FilterChip(device == row, {
                             reset()
                             target = row
-                        }, { Text(if (device == row) "已选择此电脑" else "选择此电脑") }, enabled = !busy)
+                        }, { Text(if (device == row) "已选择此电脑" else "选择此电脑") },
+                            enabled = !busy && row.pending(elapsedMs))
+                        if (row.publication == null) Small("请先上传原书，再刷新申请。", lines = 2)
+                        OutlinedButton({ remove(row) }, enabled = !busy) { Text("拒绝这次申请") }
                     }
                 }
             }
-            if (device != null) {
+            if (device != null && !expired) {
                 item {
                     PasswordField(password, "书库口令，仅用于本机核对", !busy) {
                         password = it.take(256)

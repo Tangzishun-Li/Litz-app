@@ -4,7 +4,7 @@ mod transfer;
 mod transport;
 
 use super::{
-    action, content, digest, now_ms, runtime::hex_id, surface, Book, Books, Cache, Cancel, Job,
+    action, content, digest, runtime::hex_id, surface, Book, Books, Cache, Cancel, Job,
 };
 use crate::shared::Store;
 use egui::Ui;
@@ -23,10 +23,6 @@ const E_INVALID: &str = "原件格式或校验不符，已丢弃本次下载。�
 const E_DENIED: &str = "授权已撤销、过期或书库版本已变化，已清理本次接收。请重新申请";
 const E_OFFLINE: &str = "连接中断，原书和进度未改变";
 const E_OLD: &str = "服务器尚未提供单本接收，仍可使用原有同步";
-
-fn now() -> i64 {
-    now_ms() / 1000
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
@@ -47,7 +43,7 @@ pub(super) struct Receiver {
     pub open: bool,
     identity: String,
     session: String,
-    expires: i64,
+    deadline: Option<Instant>,
     active: Option<Box<Transfer>>,
     pending: Option<Job<Outcome>>,
     action: Option<Action>,
@@ -128,7 +124,7 @@ impl Receiver {
             return None;
         }
         if !access(store).is_some_and(|a| a.identity == self.identity)
-            || (self.expires != 0 && self.expires <= now())
+            || self.deadline.is_some_and(|end| end <= Instant::now())
         {
             self.reset(E_DENIED);
             return None;
@@ -146,8 +142,12 @@ impl Receiver {
             let closing = self.action.take() == Some(Action::Close);
             match event {
                 Ok(Outcome::Session(task, paused)) => {
+                    if task.deadline <= Instant::now() {
+                        self.reset(E_DENIED);
+                        return None;
+                    }
                     self.session = task.registration.session.clone();
-                    self.expires = task.registration.expires;
+                    self.deadline = Some(task.deadline);
                     self.total = task.approved.as_ref().map_or(0, |b| b.ticket.size);
                     self.active = Some(task);
                     if paused {
@@ -206,7 +206,11 @@ impl Receiver {
             }
             let mut start = None;
             if let Some(task) = &self.active {
-                let seconds = (self.expires - now()).max(0);
+                let seconds = task
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .div_ceil(1000);
                 ui.label(format!(
                     "电脑 {} · 核对码 {}",
                     task.registration.device, task.fingerprint
@@ -291,9 +295,9 @@ impl Books {
         let Ready {
             dir,
             mut book,
-            expires,
+            deadline,
         } = ready;
-        if expires <= now() || !book.has_file() {
+        if deadline <= Instant::now() || !book.has_file() {
             return Err(E_DENIED.into());
         }
         if let Some(old) = self.shelf.book(&book.id) {

@@ -30,7 +30,11 @@ TTL = 1800
 MAX_BYTES = 130 * 1024 * 1024
 MAX_STATE = 256 * 1024
 IDENTITY = {"session", "device", "public", "expires"}
-TICKET = {"head", "blob", "size", "peer", "nonce", "box"}
+TICKET = {"head", "blob", "size", "peer", "nonce", "box", "publication"}
+
+
+def _now_ms():
+    return int(time.time() * 1000)
 
 
 def _unique(pairs):
@@ -109,19 +113,36 @@ def _load(root):
               and type(row["expires"]) is int, 503)
         _point(row["public"])
         if row["ticket"] is not None:
-            check(type(row["ticket"]) is dict and set(row["ticket"]) == TICKET, 503)
+            # A pre-marker approval may be read for pruning, never upgraded
+            # into a live grant against whatever edition happens to be current.
+            check(type(row["ticket"]) is dict and
+                  set(row["ticket"]) in (TICKET, TICKET - {"publication"}), 503)
             _check_ticket(row["ticket"])
     return sessions
 
 
-def _current(root, ticket):
+def _edition(root, initialize=False):
+    # Caller holds library_store.LOCK. Only the signed phone list may initialize
+    # a pre-marker library, atomically preserving its history and copy state.
     directory = root / "library-v1"
     index = directory / "editions.json"
     if directory.is_symlink() or index.is_symlink() or not index.is_file():
-        return False
-    history = library_store.state(directory)["history"]
+        return {}
+    state = library_store.state(directory)
+    if initialize and state["history"] and "publication" not in state:
+        state["publication"] = secrets.token_hex(16)
+        library_store.atomic(index, library_store.encode(state))
+    return state
+
+
+def _current(root, ticket):
+    directory = root / "library-v1"
+    state = _edition(root)
+    history = state.get("history")
     blob = ticket["blob"]
-    if (not history or history[0]["head"] != ticket["head"]
+    if (not _hex(ticket.get("publication"), 32)
+            or ticket["publication"] != state.get("publication")
+            or not history or history[0]["head"] != ticket["head"]
             or any(item["head"] == blob for item in history)
             or history[0]["objects"].get(blob) != ticket["size"]):
         return False
@@ -143,7 +164,7 @@ def _locked(root, expected=None):
         check(expected is None or owner == expected, 403)
         devices = desktop_grants._read_state(root)["devices"]
         entries = _load(root)
-        now = int(time.time())
+        now = _now_ms() // 1000
         live = {key: r for key, r in entries.items()
                 if r["owner"] == owner and now < r["expires"] <= now + TTL
                 and devices.get(key, {}).get("token") == r["token"]
@@ -173,13 +194,18 @@ def phone(root, access, handler):
     with _locked(root, owner) as (sessions, _, _devices):
         if action == "list":
             check(set(obj) == {"v", "action"})
+            publication = _edition(root, initialize=True).get("publication")
+            now = _now_ms()
             rows = []
             for row in sessions.values():
+                if row["expires"] * 1000 <= now:
+                    continue
                 item = _identity(row)
                 if row["ticket"]:
                     item.update({k: row["ticket"][k] for k in ("head", "blob", "size")})
                 rows.append(item)
-            return {"v": 1, "devices": rows}
+            return {"v": 1, "devices": rows, "serverTimeMs": now,
+                    "publication": publication if _hex(publication, 32) else None}
         check(action in ("allow", "revoke"))
         check(_hex(obj.get("device"), 16) and _hex(obj.get("session"), 32))
         row = sessions.get(obj["device"])
@@ -190,10 +216,11 @@ def phone(root, access, handler):
         else:
             check(set(obj) == {"v", "action"} | IDENTITY | TICKET)
             check(_identity(obj) == _identity(row) and type(obj["expires"]) is int, 403)
+            check(_hex(obj["publication"], 32))
             _check_ticket(obj)
             ticket = {key: obj[key] for key in TICKET}
             check(row["ticket"] is None and _current(root, ticket), 409)
-            check(row["expires"] > int(time.time()), 403)
+            check(row["expires"] * 1000 > _now_ms(), 403)
             row["ticket"] = ticket
         return {"v": 1, "session": row["session"]}
 
@@ -242,14 +269,16 @@ def receive(root, env):
         if action == "request":
             check(set(obj) == {"v", "public"})
             _point(obj["public"])
-            previous = sessions.get(device)
-            if previous and previous["public"] == obj["public"]:
-                return {"v": 1, **_identity(previous)}
-            row = dict(owner=owner, token=devices[device]["token"], device=device,
-                       session=secrets.token_hex(16), public=obj["public"],
-                       expires=int(time.time()) + TTL, ticket=None)
-            sessions[device] = row
-            return {"v": 1, **_identity(row)}
+            now = _now_ms()
+            row = sessions.get(device)
+            if not row or row["public"] != obj["public"]:
+                row = dict(owner=owner, token=devices[device]["token"], device=device,
+                           session=secrets.token_hex(16), public=obj["public"],
+                           expires=now // 1000 + TTL, ticket=None)
+                sessions[device] = row
+            # Retrying a lost request with the same public key never renews it.
+            check(row["expires"] * 1000 > now, 403)
+            return {"v": 1, **_identity(row), "serverTimeMs": now}
         fields = {"v", "session"}
         if action in ("chunk", "finish"):
             fields.add("blob")
@@ -257,14 +286,15 @@ def receive(root, env):
             fields.add("index")
         check(set(obj) == fields and _hex(obj["session"], 32))
         row = sessions.get(device)
-        check(row and row["session"] == obj["session"] and row["expires"] > int(time.time()), 403)
+        now = _now_ms()
+        check(row and row["session"] == obj["session"] and row["expires"] * 1000 > now, 403)
         ticket = row["ticket"]
         if action == "close":
             del sessions[device]
             return obj
         if action == "list":
-            books = [{k: ticket[k] for k in TICKET - {"head"}}] if ticket else []
-            return {"v": 1, **_identity(row), "books": books}
+            books = [{k: ticket[k] for k in ("blob", "size", "peer", "nonce", "box")}] if ticket else []
+            return {"v": 1, **_identity(row), "serverTimeMs": now, "books": books}
         check(_hex(obj["blob"], 64))
         check(ticket and obj["blob"] == ticket["blob"], 403)
         if action == "finish":
@@ -275,5 +305,6 @@ def receive(root, env):
         check(type(obj["index"]) is int and 0 <= obj["index"] < 260)
     data = _chunk(root, ticket, obj["index"])
     with _locked(root, owner) as (sessions, _, _devices):
-        check(_principal(root, auth) == device and sessions.get(device) == row, 403)
+        check(_principal(root, auth) == device and sessions.get(device) == row
+              and row["expires"] * 1000 > _now_ms(), 403)
         return data

@@ -59,6 +59,8 @@ fn archive(plain: &[u8], name: &str, complete: bool) -> Vec<u8> {
 struct Fixture {
     device: String,
     registration: RefCell<Value>,
+    server_ms: Cell<i64>,
+    expires: Cell<i64>,
     approved: RefCell<Option<Value>>,
     data: Vec<u8>,
     plain: Vec<u8>,
@@ -77,6 +79,8 @@ impl Fixture {
         Self {
             device: device.repeat(16),
             registration: RefCell::new(Value::Null),
+            server_ms: Cell::new(1_800_000_000_000),
+            expires: Cell::new(1_800_001_800),
             approved: RefCell::new(None),
             data: archive(&plain, "original", true),
             plain,
@@ -140,11 +144,13 @@ impl Api for Fixture {
         let reply = match action {
             "request" => {
                 *reg = json!({"v":1, "public":body["public"], "session":self.device.repeat(2),
-                              "device":self.device, "expires":now()+1200});
+                              "device":self.device, "expires":self.expires.get(),
+                              "serverTimeMs":self.server_ms.get()});
                 reg.clone()
             }
             "list" => {
                 let mut result = reg.clone();
+                result["serverTimeMs"] = json!(self.server_ms.get());
                 result["books"] = Value::Array(self.approved.borrow().iter().cloned().collect());
                 result
             }
@@ -185,6 +191,70 @@ fn launch(api: &Fixture) -> Transfer {
 
 fn receive(task: &mut Transfer, api: &Fixture, cache: &Cache) -> Result<Ready, String> {
     task.receive(api, cache, &AtomicUsize::default(), &Cancel::default())
+}
+
+#[test]
+fn server_clock_controls_registration_and_renewed_queries_with_wall_clock_skew() {
+    let client_wall = 1_800_000_000_i64;
+    let cancel = Cancel::default();
+    for skew in [-5, 60] {
+        let win = Fixture::new("1", false);
+        let server = client_wall - skew;
+        win.server_ms.set(server * 1000);
+        win.expires.set(server + 1800);
+        let before = Instant::now();
+        let mut task = Transfer::request(&win, &cancel).unwrap();
+        let initial = task.deadline;
+        assert!(initial >= before + Duration::from_secs(1800));
+        assert!(initial <= Instant::now() + Duration::from_secs(1800));
+        win.approve("txt");
+        win.server_ms.set((win.expires.get() - 45) * 1000);
+        let queried = Instant::now();
+        task.refresh(&win, &cancel).unwrap();
+        assert!(task.approved.is_some());
+        let near = task.deadline;
+        assert!(near >= queried + Duration::from_secs(45));
+        assert!(near <= Instant::now() + Duration::from_secs(45));
+        assert!(near < initial);
+        // Even an older snapshot with a longer remaining TTL cannot renew it.
+        win.server_ms.set(server * 1000);
+        task.refresh(&win, &cancel).unwrap();
+        assert_eq!(near, task.deadline);
+        win.server_ms.set(win.expires.get() * 1000);
+        assert!(task.refresh(&win, &cancel).is_err());
+        assert!(win.requests.borrow().is_empty());
+    }
+}
+
+#[test]
+fn deadline_charges_round_trip_and_rejects_invalid_or_unbounded_intervals() {
+    let start = Instant::now();
+    let end = 1_800_001_800_i64;
+    let last = transfer::server_deadline(start, end * 1000 - 1, end).unwrap();
+    assert_eq!(last, start + Duration::from_millis(1));
+    let arrival = start + Duration::from_millis(2);
+    assert!(arrival >= last);
+    for (clock, expiry) in [
+        (end * 1000, end),
+        (end * 1000 + 1, end),
+        (end * 1000 - 1_800_001, end),
+        (0, 1),
+        (-1, 1),
+        (i64::MIN, i64::MAX),
+        (1, i64::MAX),
+    ] {
+        assert!(transfer::server_deadline(start, clock, expiry).is_err());
+    }
+    let win = Fixture::new("1", false);
+    win.expires.set(end + 1);
+    assert!(Transfer::request(&win, &Cancel::default()).is_err());
+    let mut bad = win.registration.borrow().clone();
+    for value in [json!(null), json!(true), json!("1800000000000"), json!(1.5)] {
+        bad["serverTimeMs"] = value;
+        assert!(serde_json::from_value::<Registration>(bad.clone()).is_err());
+    }
+    bad.as_object_mut().unwrap().remove("serverTimeMs");
+    assert!(serde_json::from_value::<Registration>(bad).is_err());
 }
 
 #[test]
@@ -294,7 +364,7 @@ fn wrong_extension_tampered_envelope_and_expired_session() {
     }
     let win = Fixture::new("1", false);
     let mut task = launch(&win);
-    task.registration.expires = now();
+    task.deadline = Instant::now();
     assert!(task.refresh(&win, &Cancel::default()).is_err());
     assert_eq!(transport::status(404, "request").unwrap_err(), E_OLD);
     assert_eq!(transport::status(403, "chunk").unwrap_err(), E_DENIED);
@@ -356,7 +426,7 @@ fn cancellation_before_append_never_writes_or_installs_the_late_chunk() {
 fn resume_checks_receipt_expiry_and_partial_before_the_next_block() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = Cache::new(tmp.path().into(), [9; 32]);
-    for change in ["revoke", "version", "expiry", "damage"] {
+    for change in ["revoke", "version", "expiry", "server_expiry", "renew", "damage"] {
         let win = Fixture::new("1", true);
         let mut task = launch(&win);
         win.interrupt.set(true);
@@ -366,7 +436,9 @@ fn resume_checks_receipt_expiry_and_partial_before_the_next_block() {
             "version" => {
                 win.approved.borrow_mut().as_mut().unwrap()["blob"] = json!("b".repeat(64))
             }
-            "expiry" => task.registration.expires = now(),
+            "expiry" => task.deadline = Instant::now(),
+            "server_expiry" => win.server_ms.set(win.expires.get() * 1000),
+            "renew" => win.registration.borrow_mut()["expires"] = json!(win.expires.get() + 1),
             _ => task.damage_partial(),
         }
         assert!(receive(&mut task, &win, &cache).is_err());
@@ -374,6 +446,21 @@ fn resume_checks_receipt_expiry_and_partial_before_the_next_block() {
         drop(task);
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
+}
+
+#[test]
+fn queued_finish_cannot_install_after_the_monotonic_deadline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = Cache::new(tmp.path().into(), [9; 32]);
+    let win = Fixture::new("1", false);
+    let mut task = launch(&win);
+    let mut ready = receive(&mut task, &win, &cache).unwrap();
+    let mut shelf = Books::default();
+    shelf.cache = Some(cache);
+    ready.deadline = Instant::now();
+    assert!(shelf.install_received(ready).is_err());
+    assert!(shelf.shelf.books.is_empty());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
 #[test]

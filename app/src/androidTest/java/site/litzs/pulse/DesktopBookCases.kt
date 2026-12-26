@@ -35,7 +35,7 @@ internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume)
     val delayed = DesktopBookAccess(owner, { current }) { _, _, _ ->
         calls++
         current = if (calls == 1) null else renewed
-        """{"v":1,"devices":[]}""".toByteArray()
+        """{"v":1,"devices":[],"serverTimeMs":300000,"publication":null}""".toByteArray()
     }
     val closed = DesktopBooks(c, delayed)
     assertTrue(runCatching { closed.requests() }.exceptionOrNull() is LibraryIssue)
@@ -48,6 +48,10 @@ internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume)
     assertEquals(2, calls)
     val old = DesktopBooks(c, DesktopBookAccess(owner, { owner }) { _, _, _ -> throw LibraryHttp(404) })
     assertTrue((runCatching { old.requests() }.exceptionOrNull() as LibraryIssue).detail.contains("原有同步"))
+    val outdated = DesktopBooks(c, DesktopBookAccess(owner, { owner }) { _, _, _ ->
+        """{"v":1,"devices":[]}""".toByteArray()
+    })
+    assertTrue(runCatching { outdated.requests() }.exceptionOrNull() is LibraryIssue)
     assertTrue(DesktopBooks.eligible(a))
     assertFalse(DesktopBooks.eligible(a.copy(syncBook = false)))
     assertFalse(DesktopBooks.eligible(a.copy(secret = true)))
@@ -71,12 +75,14 @@ internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume)
         }
         val windows = pair()
         val mac = pair()
-        fun request(pair: KeyPair, digit: String) = BookRequest.parse(JSONObject()
+        fun request(pair: KeyPair, digit: String) = requireNotNull(BookRequest.parse(JSONObject()
             .put("device", digit.repeat(16)).put("session", digit.repeat(32)).put("expires", 2000)
-            .put("public", box.encode(box.publicPoint(pair.public as ECPublicKey))))
+            .put("public", box.encode(box.publicPoint(pair.public as ECPublicKey))),
+            1_999_000L, 1000L, "c".repeat(32)))
         val win = request(windows, "1")
         val other = request(mac, "2")
         assertNotEquals(win.fingerprint, other.fingerprint)
+        verifyBookTiming(c, owner, win, other)
         fun allow(target: BookRequest = win, confirmed: Boolean = true, now: Long = 1000) =
             box.seal(target, book, source.id, objectKey, confirmed, now)
         assertTrue(runCatching { allow(confirmed = false) }.isFailure)
@@ -85,6 +91,8 @@ internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume)
         assertTrue(runCatching { box.seal(win, book.copy(id = b.id), source.id, objectKey, true, 1000) }.isFailure)
         val grant = allow()
         assertTrue(grant.toString().toByteArray().size <= 4096)
+        assertEquals(win.publication, grant.getString("publication"))
+        assertFalse(grant.has("serverTimeMs") || grant.has("deadlineMs"))
         assertFalse(grant.toString().contains(b.id))
         assertFalse(grant.toString().contains(a.title))
         assertFalse(grant.toString().contains(box.encode(master)))
@@ -144,6 +152,70 @@ internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume)
     } finally {
         outer.delete()
         master.fill(0)
+    }
+}
+
+private suspend fun verifyBookTiming(
+    c: Context, owner: DesktopBookOwner, win: BookRequest, mac: BookRequest,
+) {
+    fun row(value: BookRequest, end: Any) = JSONObject().put("device", value.device)
+        .put("session", value.session).put("public", value.publicKey).put("expires", end)
+    val clientSeconds = 1_800_000_000L
+    for (skew in listOf(-5L, 60L)) {
+        val server = clientSeconds - skew
+        var serverMs = server * 1000L
+        var elapsed = 7000L
+        val revoked = mutableListOf<String>()
+        val access = DesktopBookAccess(owner, { owner }) { _, body, _ ->
+            val command = JSONObject(requireNotNull(body).decodeToString())
+            val result = JSONObject().put("v", 1)
+            if (command.getString("action") == "list") {
+                val rows = org.json.JSONArray()
+                    .put(row(win, server + 1800))
+                    .put(row(mac, server + 45).put("head", "a".repeat(64))
+                        .put("blob", "b".repeat(64)).put("size", 123))
+                val tooLong = serverMs / 1000L + 1801L
+                for (bad in listOf(server, server - 1, tooLong, -1L, Long.MAX_VALUE, "1", 1.5, true)) {
+                    rows.put(row(win, bad))
+                }
+                result.put("devices", rows).put("publication", win.publication).put("serverTimeMs", serverMs)
+                elapsed += 250L // Transmission time must never be added to the TTL.
+            } else {
+                assertEquals("revoke", command.getString("action"))
+                assertEquals(4, command.length())
+                val id = command.getString("session")
+                assertEquals(if (id == win.session) win.device else mac.device, command.getString("device"))
+                revoked += id
+                result.put("session", id)
+            }
+            result.toString().toByteArray()
+        }
+        val api = DesktopBooks(c, access) { elapsed }
+        val first = api.requests()
+        assertEquals(2, first.size)
+        val pending = first.first()
+        val approved = first.last()
+        assertEquals(1_799_750L, pending.deadlineMs - elapsed)
+        assertEquals(44_750L, approved.deadlineMs - elapsed)
+        assertTrue(pending.pending(elapsed))
+        assertFalse(approved.pending(elapsed))
+        assertFalse(pending.pending(pending.deadlineMs))
+        assertTrue(pending.pending(pending.deadlineMs - 1))
+        assertFalse(pending.copy(publication = null).pending(elapsed))
+        assertEquals(pending, pending.reconfirm(api.requests().first(), elapsed))
+        serverMs += 44_999L
+        val near = api.requests().last()
+        assertTrue(near.deadlineMs <= elapsed)
+        api.revoke(near) // A conservative timer must not hide the revoke action.
+        serverMs += 1L
+        val fresh = api.requests().single()
+        assertTrue(pending.reconfirm(fresh, elapsed).deadlineMs < pending.deadlineMs)
+        api.revoke(fresh) // Reject a still pending request with the same scoped command.
+        assertEquals(listOf(mac.session, win.session), revoked)
+        serverMs = Long.MAX_VALUE
+        assertTrue(runCatching { api.requests() }.isFailure)
+        serverMs = 0L
+        assertTrue(runCatching { api.requests() }.isFailure)
     }
 }
 
@@ -217,7 +289,7 @@ private suspend fun verifyApprovalFlow(
     renewed: DesktopBookOwner, master: ByteArray, original: File,
 ) {
     val password = "synthetic-books-only"
-    val target = request.copy(expires = System.currentTimeMillis() / 1000 + 1700)
+    val target = request.copy(deadlineMs = 1_701_000L)
     val index = File.createTempFile("synthetic-", ".index", c.cacheDir)
     val swapped = File.createTempFile("synthetic-", ".blob", c.cacheDir)
     try {
@@ -234,6 +306,8 @@ private suspend fun verifyApprovalFlow(
             var approvals = 0
             var revoked = false
             var changeDuringBlock = false
+            var republishDuringBlock = false
+            var publication = target.publication
             val access = DesktopBookAccess(owner, { current }) { path, body, _ ->
                 when (path) {
                     "/library/status" -> JSONObject().put("head", head.id).put("block", DesktopBookAccess.BLOCK)
@@ -242,6 +316,7 @@ private suspend fun verifyApprovalFlow(
                     "/library/get/" + head.id + "/0" -> index.readBytes()
                     "/library/get/" + ref.id + "/0" -> {
                         if (changeDuringBlock) current = renewed
+                        if (republishDuringBlock) publication = "d".repeat(32)
                         payload.readBytes()
                     }
                     "/library/desktop-books" -> {
@@ -253,11 +328,13 @@ private suspend fun verifyApprovalFlow(
                                 if (!revoked) rows.put(JSONObject().put("device", target.device)
                                     .put("session", target.session).put("public", target.publicKey)
                                     .put("expires", target.expires))
-                                result.put("devices", rows)
+                                result.put("devices", rows).put("serverTimeMs", 300_000L)
+                                    .put("publication", publication)
                             }
                             "allow" -> {
                                 approvals++
                                 check(!revoked && command.getString("blob") == ref.id)
+                                check(command.getString("publication") == publication)
                                 result.put("session", target.session)
                             }
                             "revoke" -> {
@@ -271,7 +348,8 @@ private suspend fun verifyApprovalFlow(
                     else -> error("Unexpected path")
                 }
             }
-            val api = DesktopBooks(c, access)
+            val api = DesktopBooks(c, access) { 1000L }
+            assertEquals(target, api.requests().single())
             val chosen = api.books(password).single()
             if (payload == swapped) {
                 assertTrue(runCatching { api.allow(target, chosen, password, true) }.isFailure)
@@ -282,8 +360,13 @@ private suspend fun verifyApprovalFlow(
                 assertEquals(0, approvals)
                 current = owner
                 changeDuringBlock = false
-                api.allow(target, chosen, password, true)
-                api.revoke(target.copy(file = ref, head = head.id))
+                republishDuringBlock = true
+                assertTrue(runCatching { api.allow(target, chosen, password, true) }.exceptionOrNull() is LibraryIssue)
+                assertEquals(0, approvals)
+                republishDuringBlock = false
+                val refreshed = api.requests().single()
+                api.allow(refreshed, chosen, password, true)
+                api.revoke(refreshed.copy(file = ref, head = head.id))
                 assertTrue(revoked && api.requests().isEmpty())
                 assertTrue(runCatching { api.allow(target, chosen, password, true) }.isFailure)
                 assertEquals(1, approvals)

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import tempfile
 import threading
@@ -171,6 +172,9 @@ def publish(root, data, v):
         objects[key] = obj.stat().st_size
     check(objects[head] <= 64*1024**2 and sum(objects.values()) <= LIMIT,413)
     new = dict(head=head,at=int(time.time()),objects=objects)
+    # A publish, even of a previous head in the same second, invalidates
+    # outstanding exports. This local marker never enters history or the replica.
+    v = dict(v, publication=secrets.token_hex(16))
     v["history"] = [new] + [e for e in v["history"] if e["head"]!=head][:HISTORY-1]
     atomic(root/"editions.json",encode(v))
     return summary(v)
