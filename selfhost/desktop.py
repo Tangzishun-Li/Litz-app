@@ -138,23 +138,21 @@ def _field(body, key):
     return None
 
 
-def link(root, body):
-    """Call only with the verified body from the signed phone /desktop/link operation."""
-    try:
-        import desktop_grants
-        if desktop_grants.is_v2_body(body):
-            return desktop_grants.handle_link(root, body)
-    except (OSError, ValueError):
-        pass
+def link(root, body, *, phone=None, netease_scope=None):
+    """HTTP callers must pass the phone and binding verified with this body."""
+    import desktop_grants
+    if desktop_grants.is_v2_body(body):
+        return desktop_grants.handle_link(root, body, phone=phone, netease_scope=netease_scope)
     action = _field(body, "action")
     if action not in ("status", "issue", "cancel", "revoke"):
         return 400, None
     try:
-        with _file(root, "desktop.lock", lock=True):
+        with desktop_grants._link_locked(root, phone) as current:
+            if not current:
+                return 401, None
             if action == "revoke":
                 _replace(root, "")
                 try:
-                    import desktop_grants
                     desktop_grants.revoke_all_locked(root)
                 except Exception:
                     return 503, None

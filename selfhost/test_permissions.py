@@ -45,7 +45,8 @@ class DesktopGrantTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.app = gateway.Gateway(self.root, monitor=False)
+        with patch.object(gateway.ops.Ops, "start"):
+            self.app = gateway.Gateway(self.root, monitor=False)
         self.phone = ec.generate_private_key(ec.SECP256R1())
         request = signed(self.phone, "/device/activate", manage.pair(self.root).encode())
         self.assertTrue(self.app.phone["hub"].verify(request))
@@ -102,6 +103,111 @@ class DesktopGrantTests(unittest.TestCase):
     def get(self, token):
         status, raw = self.send(HTTP_AUTHORIZATION="Bearer " + token)
         return status, json.loads(raw) if raw else None
+
+    def rebind_same_phone(self):
+        code = manage.pair(self.root, replace=True)
+        request = signed(self.phone, "/device/activate", code.encode())
+        self.assertTrue(self.app.phone["hub"].verify(request))
+
+    def test_link_rebind_after_scope_rejects_old_v2_management(self):
+        token, device = self.enroll(["monitor"])
+        status, offer = self.link(v=2, action="issue", grants=["monitor"])
+        self.assertEqual(200, status)
+        ticket = offer["ticketId"]
+        state = self.root / desktop_grants.FILE
+        before = state.read_bytes()
+        sync = desktop_music.sync_scope
+
+        def rotate(*args, **kwargs):
+            result = sync(*args, **kwargs)
+            self.rebind_same_phone()  # Same key and address, different generation.
+            return result
+
+        for payload in (dict(action="issue", grants=[], booksOnly=True),
+                        dict(action="cancel", ticketId=ticket),
+                        dict(action="status"), dict(action="devices"),
+                        dict(action="revoke", device=device)):
+            with self.subTest(action=payload["action"]):
+                with patch.object(desktop_music, "sync_scope", side_effect=rotate) as scope:
+                    status, raw = self.signed_link(field(v=2, **payload))
+                scope.assert_called_once()
+                self.assertIn(status, (401, 403))
+                self.assertFalse(raw)
+                self.assertTrue(before == state.read_bytes())
+                self.assertEqual([ticket], self.link(v=2, action="status")[1]["pendingIds"])
+
+        self.assertEqual(200, self.get(token)[0])
+        status, books = self.link(v=2, action="issue", grants=[], booksOnly=True)
+        self.assertEqual(200, status)
+        self.assertEqual(1, self.link(v=2, action="cancel", ticketId=books["ticketId"])[1]["cancelled"])
+        self.assertEqual(200, self.pair(v=2, code=offer["code"], grants=["monitor"])[0])
+
+    def test_link_revoke_after_verify_blocks_legacy_and_scope_side_effects(self):
+        legacy = desktop.issue(self.root)
+        self.assertEqual(200, self.link(action="issue")[0])
+        self.set_netease(self.app.db, "a" * 32)
+        self.issue(["netease"])
+        self.set_netease(self.app.db, "b" * 32)
+        files = (self.root / desktop.SECRET, self.root / desktop_grants.FILE)
+        before = [path.read_bytes() for path in files]
+        access = self.app.phone["seoul"]
+        verify = access.verify
+
+        def revoke(handler):
+            self.assertTrue(verify(handler))
+            manage.revoke(self.root)  # Policy disabled, old binding row still present.
+            return True
+
+        for payload in (dict(action="status"), dict(action="issue"), dict(action="cancel"),
+                        dict(action="revoke"), dict(v=2, action="status")):
+            with self.subTest(payload=payload):
+                with patch.object(access, "verify", side_effect=revoke) as verified:
+                    status, raw = self.signed_link(field(**payload))
+                self.rebind_same_phone()
+                verified.assert_called_once()
+                self.assertIn(status, (401, 403))
+                self.assertFalse(raw)
+                self.assertTrue(before == [path.read_bytes() for path in files])
+
+        self.assertTrue(self.link(action="status")[1]["enabled"])
+        self.assertEqual(200, self.get(legacy)[0])
+        # Only a current request may reconcile the changed scope.
+        self.assertEqual([], self.link(v=2, action="status")[1]["pendingIds"])
+
+    def test_link_requires_verified_generation_and_fingerprint(self):
+        access = self.app.phone["seoul"]
+        verify = access.verify
+
+        def mismatch(handler):
+            self.assertTrue(verify(handler))
+            generation, _ = handler.verified_binding
+            handler.verified_binding = (generation, "0" * 64) if present else None
+            return True
+
+        for present in (False, True):
+            with self.subTest(present=present), patch.object(access, "verify", side_effect=mismatch):
+                self.assertEqual((401, b""), self.signed_link(field(v=2, action="status")))
+
+    def test_link_holds_binding_lock_during_actual_read_and_write(self):
+        def check_locked(operation):
+            def checked(*args, **kwargs):
+                # A rotation uses this same transaction. No sleep or thread scheduling.
+                with closing(sqlite3.connect(self.app.phone["seoul"].db, timeout=0)) as other:
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        other.execute("BEGIN IMMEDIATE")
+                return operation(*args, **kwargs)
+            return checked
+
+        for module, read, write, body in (
+                (desktop, "_state", "_replace", field(action="issue")),
+                (desktop_grants, "_read_state", "_write_state",
+                 field(v=2, action="issue", grants=[], booksOnly=True))):
+            with self.subTest(module=module.__name__), \
+                    patch.object(module, read, side_effect=check_locked(getattr(module, read))) as reads, \
+                    patch.object(module, write, side_effect=check_locked(getattr(module, write))) as writes:
+                self.assertEqual(200, self.signed_link(body)[0])
+                reads.assert_called_once()
+                writes.assert_called_once()
 
     def test_extended_desktop_reads_are_separate_scoped_and_revocable(self):
         self.app.reading = dict(cpu=17, memory=45, disk=33, cores=8, memory_gb=12,

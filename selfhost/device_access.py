@@ -42,6 +42,7 @@ class DeviceAccess:
         method, path = handler.command, handler.path
         headers = handler.headers
         handler.verified_body = b""
+        handler.verified_binding = None
         try:
             policy = json.loads(self.policy.read_text(encoding="utf-8-sig"))
             if policy.get("mode") != "pinned":
@@ -99,6 +100,7 @@ class DeviceAccess:
                 self._log(conn, now, event)
                 if ok:
                     handler.verified_body = body
+                    handler.verified_binding = (generation, fingerprint)
                 return ok
         except (ValueError, TypeError, OSError, KeyError, AttributeError, OverflowError,
                 InvalidSignature, UnsupportedAlgorithm, sqlite3.Error):

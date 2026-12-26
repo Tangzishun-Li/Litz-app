@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import stat
 import tempfile
 import threading
@@ -205,6 +206,29 @@ def _locked(root):
         yield
 
 
+@contextmanager
+def _link_locked(root, phone):
+    # Desktop lock first, then the same write transaction as pair/revoke.
+    # Keep both through the snapshot or atomic replacement, never over HTTP.
+    with _locked(root):
+        if phone is None:  # Direct local helpers only. The gateway requires a receipt.
+            yield True
+            return
+        access, binding = phone
+        with closing(sqlite3.connect(access.db, timeout=2)) as db, db:
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                policy = json.loads(access.policy.read_text(encoding="utf-8-sig"))
+                row = db.execute("SELECT generation,fingerprint FROM binding WHERE id=1").fetchone()
+                generation, fingerprint = binding
+                current = (policy.get("mode") == "pinned" and policy.get("generation") == generation
+                           and row is not None and row[0] == generation
+                           and hmac.compare_digest(row[1], fingerprint))
+            except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
+                current = False
+            yield current
+
+
 def _digest(value):
     return sha256(value.encode("ascii")).hexdigest()
 
@@ -282,6 +306,21 @@ def _validate_scope(scope):
     return scope
 
 
+def _sync_link_scope_locked(root, state, scope):
+    # None means no options to reconcile. An empty scope explicitly invalidates
+    # old music grants, even when the saved scope is already empty.
+    if scope is None or (scope == "" and not (Path(root) / FILE).is_file()):
+        return
+    _validate_scope(scope)
+    changed = state.get("neteaseScope") != scope
+    if scope and not changed:
+        return
+    removed = _shrink_netease(state)
+    if changed or removed:
+        state["neteaseScope"] = scope
+        _write_state(root, state)
+
+
 def _new_ticket_id(state):
     used = {row.get("ticketId") for row in state["pending"].values() if "ticketId" in row}
     while True:
@@ -306,7 +345,7 @@ def _issue_code():
             return text
 
 
-def handle_link(root, raw):
+def handle_link(root, raw, *, phone=None, netease_scope=None):
     """Handle phone-signed v2 desktop management after caller verification."""
 
     try:
@@ -341,9 +380,12 @@ def handle_link(root, raw):
             cancel_ticket = body["ticketId"]
             if not isinstance(cancel_ticket, str) or not re.fullmatch("[0-9a-f]{32}", cancel_ticket):
                 raise InvalidGrant("invalid_fields")
-        now = int(time.time())
-        with _locked(root):
+        with _link_locked(root, phone) as current:
+            if not current:
+                return 401, None
+            now = int(time.time())
             state = _read_state(root)
+            _sync_link_scope_locked(root, state, netease_scope)
             dirty = _prune(state, now)
             if action in ("status", "devices"):
                 active_legacy, pending_legacy = _legacy_active(root, now)
