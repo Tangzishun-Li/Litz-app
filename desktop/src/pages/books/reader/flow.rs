@@ -64,7 +64,7 @@ pub(super) fn paragraph(
     job
 }
 
-fn measure(
+pub(super) fn measure(
     ui: &egui::Ui,
     line: &str,
     p: &Preferences,
@@ -72,8 +72,33 @@ fn measure(
     ink: Color32,
     mark: Color32,
 ) -> Arc<egui::Galley> {
-    ui.painter()
-        .layout_job(paragraph(line, p, width, ink, mark))
+    let layout = |w| ui.painter().layout_job(paragraph(line, p, w, ink, mark));
+    let first = layout(width);
+    // A full-width comma can fall at the start of a soft-wrapped line.
+    // Try one character less without changing text or bookmark byte offsets.
+    let breaks = |galley: &egui::Galley| {
+        galley
+            .rows
+            .windows(2)
+            .filter(|pair| {
+                !pair[0].ends_with_newline
+                    && pair[1]
+                        .glyphs
+                        .first()
+                        .is_some_and(|g| "，？：；！）”’％".contains(g.chr))
+            })
+            .count()
+    };
+    if first.rows.len() >= 2 && line.len() <= 4096 && width >= 12. * p.font {
+        let count = breaks(&first);
+        if count > 0 {
+            let alternate = layout(width - p.font - p.tracking);
+            if breaks(&alternate) < count {
+                return alternate;
+            }
+        }
+    }
+    first
 }
 
 fn arrange(ui: &egui::Ui, lines: &[String], p: &Preferences, size: Size) -> Vec<Vec<Piece>> {
@@ -89,10 +114,24 @@ fn arrange(ui: &egui::Ui, lines: &[String], p: &Preferences, size: Size) -> Vec<
             Color32::TRANSPARENT,
         );
         let mut byte = 0;
-        for row in &galley.rows {
+        let rows = &galley.rows;
+        let mut first_on_sheet = 0;
+        for (row_idx, row) in rows.iter().enumerate() {
             let h = row.rect.height();
-            // A page boundary can fall inside a paragraph, but never inside a row.
-            if y > 0. && y + h > size.height + 0.1 {
+            // Keep short paragraphs together. For longer ones avoid a single
+            // isolated line at either edge if a full pair fits the next page.
+            let pair = rows
+                .get(row_idx + 1)
+                .map_or(h, |next| h + next.rect.height());
+            let keep_pair = pair <= size.height
+                && y + pair > size.height + 0.1
+                && (row_idx == 0 || row_idx + 2 == rows.len() && row_idx >= first_on_sheet + 2);
+            let keep_short = row_idx == 0
+                && rows.len() <= 3
+                && galley.size().y <= size.height
+                && y + galley.size().y > size.height + 0.1;
+            if y > 0. && (y + h > size.height + 0.1 || keep_short || keep_pair) {
+                first_on_sheet = row_idx;
                 pages.push(Vec::new());
                 y = 0.;
             }
@@ -206,8 +245,10 @@ impl Flow {
 }
 
 fn columns(mode: u8, w: f32, h: f32, p: &Preferences) -> usize {
-    let min = (p.font * 10.).max(288.) + 2. * p.margin;
-    if h < (p.font * p.leading * 2. + 116.).max(226.) || w < min {
+    let (left, right) = p.sides();
+    let (above, below) = p.vertical();
+    let min = (p.font * 10.).max(288.) + left + right;
+    if h < (p.font * p.leading * 2. + above + below + 10.).max(226.) || w < min {
         return 0;
     }
     match mode {
@@ -252,12 +293,14 @@ impl Session {
         }
         let gap = 14.;
         let sheet = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
-        let body = (sheet - 2. * p.margin).min(p.width).floor();
+        let (inside, outside) = p.sides();
+        let (above, below) = p.vertical();
+        let body = (sheet - inside - outside).min(p.width).floor();
         let size = Size {
             chapter: self.page,
             count: page.lines.len(),
             width: body,
-            height: (height - 105.).floor(),
+            height: (height - above - below).floor(),
             columns,
             font: p.font,
             indent: p.indent,
@@ -313,30 +356,30 @@ impl Session {
             let idx = self.flow.first + col;
             let left = r.min.x + col as f32 * (sheet + gap);
             let rect = Rect::from_min_size(pos2(left, r.top()), vec2(sheet, height));
-            let x = left + (sheet - body) / 2.;
+            let x = left + (sheet - body + inside - outside) / 2.;
             let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
             painter.rect_filled(rect, 14, fill);
-            painter.line_segment(
-                [pos2(x, r.top() + 49.), pos2(x + body, r.top() + 49.)],
-                Stroke::new(1.0_f32, hairline),
-            );
-            let title = if col == 0 || columns == 1 {
-                &page.title
-            } else {
-                &book.title
-            };
-            painter
-                .with_clip_rect(
-                    Rect::from_min_size(pos2(x, r.top()), vec2(body, 48.))
-                        .intersect(ui.clip_rect()),
-                )
-                .text(
-                    pos2(x, r.top() + 27.),
-                    Align2::LEFT_CENTER,
-                    trim_title(title, (body / 18.).floor() as usize),
-                    FontId::proportional(if col == 0 { 17. } else { 15. }),
-                    if col == 0 { ink } else { muted },
+            if p.header != 4 {
+                let rule = r.top() + above - p.title_gap;
+                painter.line_segment(
+                    [pos2(x, rule), pos2(x + body, rule)],
+                    Stroke::new(1.0_f32, hairline),
                 );
+                let title = p.header_title(col, &book.title, &page.title);
+                let font = p.title_size;
+                painter
+                    .with_clip_rect(
+                        Rect::from_min_max(pos2(x, r.top()), pos2(x + body, rule))
+                            .intersect(ui.clip_rect()),
+                    )
+                    .text(
+                        pos2(x, rule - font * 0.6 - 8.),
+                        Align2::LEFT_CENTER,
+                        trim_title(&title, (body / (font + 1.)).floor() as usize),
+                        FontId::proportional(font),
+                        if col == 0 { ink } else { muted },
+                    );
+            }
             let Some(leaf) = self.flow.leaves.get(idx) else {
                 painter.text(
                     rect.center(),
@@ -351,13 +394,21 @@ impl Session {
                 );
                 continue;
             };
-            painter.text(
-                pos2(rect.center().x, rect.bottom() - 19.),
-                Align2::CENTER_CENTER,
-                format!("{}", idx + 1),
-                FontId::proportional(14.),
-                muted,
+            let footer = p.footer(
+                idx + 1,
+                self.flow.leaves.len(),
+                self.page,
+                self.doc.chapters.len(),
             );
+            if !footer.is_empty() {
+                painter.text(
+                    pos2(rect.center().x, rect.bottom() - p.below - 12.),
+                    Align2::CENTER_CENTER,
+                    footer,
+                    FontId::proportional(14.),
+                    muted,
+                );
+            }
             for part in leaf {
                 let line = part.anchor.0;
                 let text = &page.lines[line];
@@ -368,7 +419,7 @@ impl Session {
                     dark,
                 );
                 let galley = measure(ui, text, p, body, ink, mark);
-                let top = r.top() + 65. + part.y;
+                let top = r.top() + above + part.y;
                 let clip = Rect::from_min_size(pos2(x - 2., top), vec2(body + 4., part.height))
                     .intersect(ui.clip_rect());
                 let bounds =
@@ -387,6 +438,11 @@ impl Session {
                     self.excerpt = Some(part.anchor);
                 }
             }
+            p.ruler_at(
+                ui,
+                Rect::from_min_size(pos2(x, r.top() + above), vec2(body, size.height)),
+                dark,
+            );
         }
         true
     }
@@ -437,14 +493,19 @@ mod tests {
         };
         let _ = ctx.run(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
+                let mut settings = Settings {
+                    common: prefs.clone(),
+                    ..Default::default()
+                };
                 reader.ui(
                     ui,
                     book,
-                    prefs,
+                    &mut settings,
                     &mut Pictures::default(),
                     &mut Changes::default(),
                     true,
                 );
+                *prefs = settings.common;
                 assert!(ui.min_rect().right() <= w + 1., "{w} {:?}", ui.min_rect());
             });
         });
@@ -458,6 +519,52 @@ mod tests {
             modifiers: m,
         }]
     }
+    #[test]
+    fn short_paragraph_is_not_stranded_across_two_pages() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let style = Preferences {
+                    paragraph: 0.,
+                    ..Default::default()
+                };
+                let lines = vec![
+                    "One".to_owned(),
+                    "Two".to_owned(),
+                    "Three\nFour\nFive".to_owned(),
+                ];
+                let row = measure(
+                    ui,
+                    "One",
+                    &style,
+                    400.,
+                    Color32::WHITE,
+                    Color32::TRANSPARENT,
+                )
+                .size()
+                .y;
+                let size = Size {
+                    chapter: 0,
+                    count: lines.len(),
+                    width: 400.,
+                    height: 4.1 * row,
+                    columns: 1,
+                    font: style.font,
+                    indent: false,
+                    tracking: 0.,
+                    leading: style.leading,
+                    paragraph: 0.,
+                    justify: false,
+                    scale: 1.,
+                };
+                let pages = arrange(ui, &lines, &style, size);
+                assert_eq!(pages.len(), 2);
+                assert_eq!(pages[0].len(), 2);
+                assert_eq!(pages[1][0].anchor, (2, 0));
+            });
+        });
+    }
+
     #[test]
     fn page_fragments_never_skip_long_lines_or_break_a_character() {
         let (mut book, doc) = sample();
