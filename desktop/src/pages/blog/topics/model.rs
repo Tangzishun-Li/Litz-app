@@ -65,6 +65,7 @@ pub(super) struct Fields {
     pub stage: Stage,
     pub tried: bool,
     pub selected: bool,
+    #[serde(deserialize_with = "Option::<u8>::deserialize")]
     pub score: Option<u8>,
     pub tag: String,
     pub summary: String,
@@ -93,6 +94,21 @@ fn safe_link(raw: &str) -> bool {
 }
 
 impl Fields {
+    pub(super) fn normalized(&self) -> Self {
+        let mut fields = self.clone();
+        for value in [
+            &mut fields.tag,
+            &mut fields.summary,
+            &mut fields.note,
+            &mut fields.reference_url,
+            &mut fields.image_url,
+        ] {
+            *value = value.trim().to_owned();
+        }
+        fields.apply_stage();
+        fields
+    }
+
     pub(super) fn apply_stage(&mut self) {
         match self.stage {
             Stage::Tried => self.tried = true,
@@ -196,6 +212,8 @@ impl Topic {
 pub(in crate::pages::blog) struct Submission {
     repo: String,
     base: Option<(Uuid, u64)>,
+    source: Source,
+    expected: Fields,
     pub(in crate::pages::blog) body: Value,
 }
 
@@ -208,11 +226,13 @@ impl Submission {
         let row: Topic = serde_json::from_value(data).map_err(|_| INVALID)?;
         row.validate()?;
         if !self.repo.eq_ignore_ascii_case(&row.repo)
+            || row.source != self.source
+            || row.fields != self.expected
             || self
                 .base
                 .is_some_and(|(id, v)| row.id != id || row.version <= v)
         {
-            return Err("站点未确认所选仓库的新版本，请先刷新核对。");
+            return Err("站点回执与本次选题修改不符。已保留编辑，请先刷新核对。");
         }
         Ok(row)
     }
@@ -255,8 +275,8 @@ impl Edit {
         )
     }
 
-    fn changes(&self) -> Value {
-        let mut patch = json!(self.fields);
+    fn changes(&self, fields: &Fields) -> Value {
+        let mut patch = json!(fields);
         let base = self
             .original
             .as_ref()
@@ -275,10 +295,11 @@ impl Edit {
         if input::repo(&self.repo) != Some(&self.repo) {
             return Err("仓库名不正确。");
         }
-        self.fields.validate()?;
-        let mut body = self.changes();
+        let expected = self.fields.normalized();
+        expected.validate()?;
+        let mut body = self.changes(&expected);
         let base = if let Some(row) = &self.original {
-            if !self.dirty() || !self.repo.eq_ignore_ascii_case(&row.repo) {
+            if row.fields == expected || !self.repo.eq_ignore_ascii_case(&row.repo) {
                 return Err("请核对仓库和修改内容。");
             }
             body["version"] = json!(row.version);
@@ -291,6 +312,8 @@ impl Edit {
         Ok(Submission {
             repo: self.repo.clone(),
             base,
+            source: self.source,
+            expected,
             body,
         })
     }
@@ -317,7 +340,7 @@ impl Edit {
         let row = self.compare.as_ref().ok_or(INVALID)?;
         let mut fields = json!(row.fields);
         if keep_edits {
-            if let Value::Object(changes) = self.changes() {
+            if let Value::Object(changes) = self.changes(&self.fields) {
                 for (key, value) in changes {
                     fields[key] = value;
                 }

@@ -582,7 +582,7 @@ mod tests {
                     }
                     10 => {
                         assert_eq!(data, json!({"repo":"Demo/Example","source":"stars"}));
-                        fixture::item(1)
+                        fixture::created()
                     }
                     11 => {
                         assert!(data.is_null());

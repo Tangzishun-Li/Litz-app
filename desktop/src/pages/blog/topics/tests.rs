@@ -34,6 +34,45 @@ pub(in crate::pages::blog) fn create() -> Submission {
         .unwrap()
 }
 
+pub(in crate::pages::blog) fn created() -> Value {
+    let mut reply = item(1);
+    for (key, value) in json!(Fields::default()).as_object().unwrap() {
+        reply[key] = value.clone();
+    }
+    reply
+}
+
+#[test]
+fn a_new_version_alone_cannot_acknowledge_ignored_fields() {
+    let mut draft = Edit::new("Demo/Example".into(), Source::Stars, None);
+    draft.fields.summary = "  首行\n第二行  ".into();
+    draft.fields.note = "  新笔记 ".into();
+    draft.fields.reference_url = " https://EXAMPLE.invalid/R?a=B#c ".into();
+    let post = draft.submission().unwrap();
+    let mut reply = created();
+    assert!(post.accepted(reply.clone()).is_err());
+    reply["note"] = json!("新笔记");
+    reply["summary"] = json!("首行\n第二行");
+    reply["referenceUrl"] = json!("https://EXAMPLE.invalid/R?a=B#c");
+    assert!(post.accepted(reply.clone()).is_ok());
+    reply["source"] = json!("radar");
+    assert!(post.accepted(reply).is_err());
+
+    let mut board = board();
+    let edit = board.edit.as_mut().unwrap();
+    edit.fields.score = None;
+    edit.fields.selected = true;
+    let change = edit.submission().unwrap();
+    let mut stale = item(2);
+    assert!(change.accepted(stale.clone()).is_err());
+    stale["selected"] = json!(true);
+    stale.as_object_mut().unwrap().remove("score");
+    assert!(change.accepted(stale).is_err());
+    board.interrupted();
+    let edit = board.edit.as_ref().unwrap();
+    assert!(edit.must_refresh && edit.fields.selected && edit.fields.score.is_none());
+}
+
 pub(in crate::pages::blog) fn select(row: Topic) -> Submission {
     let mut edit = Edit::new(row.repo.clone(), row.source, Some(row));
     edit.fields.selected = true;

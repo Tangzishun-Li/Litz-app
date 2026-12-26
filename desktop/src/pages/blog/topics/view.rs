@@ -461,7 +461,8 @@ fn editor(
             field(ui, "配图链接", &mut f.image_url, 500, 1);
             ui.small("仅填写公开的 HTTPS 地址。桌面端不会访问这些链接。");
         });
-        let valid = edit.fields.validate();
+        let normalized = edit.fields.normalized();
+        let valid = normalized.validate();
         if let Err(error) = valid {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -491,7 +492,10 @@ fn editor(
                     "保存到工作室",
                     valid.is_ok()
                         && edit.compare.is_none()
-                        && (edit.original.is_none() || edit.dirty()),
+                        && edit
+                            .original
+                            .as_ref()
+                            .is_none_or(|row| row.fields != normalized),
                 ) {
                     edit.confirm = true;
                 }
