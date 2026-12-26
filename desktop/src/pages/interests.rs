@@ -10,10 +10,12 @@ mod views;
 #[cfg(test)]
 mod tests;
 
+use crate::pages::blog::TopicEntry;
 use crate::shared::{now_ms, Context, Store};
 use chrono::{Datelike, Local, NaiveDate};
 use egui::{RichText, Ui};
 use history::History;
+pub(crate) use import::repo_valid;
 use model::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -268,9 +270,23 @@ pub struct Interests {
     profile_page: usize,
     message: String,
     job: Option<Job>,
+    topic_entry: Option<TopicEntry>,
 }
 
 impl Interests {
+    pub(crate) fn take_topic_entry(&mut self) -> Option<TopicEntry> {
+        self.topic_entry.take()
+    }
+
+    fn open_topics(&mut self, cx: &mut Context<'_>, entry: TopicEntry) {
+        if cx.store.enabled("blog") {
+            self.topic_entry = Some(entry);
+            cx.navigate = Some("blog".into());
+        } else {
+            self.message = "选题工作台使用博客登录，请先在设置中开启博客工作室。".into();
+        }
+    }
+
     fn refresh(&mut self, store: &mut Store) {
         let space = self.atlas.active();
         let today = Local::now().date_naive();
@@ -632,6 +648,28 @@ impl Interests {
                 }
                 if ui.button("来源与空间").clicked() {
                     self.view = View::Sources;
+                }
+                if self.shelf == Shelf::Saved && ui.button("选题工作台").clicked() {
+                    self.open_topics(cx, TopicEntry::Board);
+                }
+            }
+            if self.view == View::Edit && self.job.is_none() {
+                if let Some(detail) = self.detail.as_ref().filter(|d| {
+                    !d.remove
+                        && d.prior.is_some()
+                        && d.item.origin == Origin::Github
+                        && !d.item.missing
+                        && repo_valid(&d.item.title)
+                        && d.item.url == format!("https://github.com/{}", d.item.title)
+                }) {
+                    if ui
+                        .button("带到选题工作台")
+                        .on_hover_text("仅带入此仓库名。收藏、专题和本机备注不会上传。")
+                        .clicked()
+                    {
+                        let repo = detail.item.title.clone();
+                        self.open_topics(cx, TopicEntry::Star(repo));
+                    }
                 }
             }
         });

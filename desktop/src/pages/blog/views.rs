@@ -2,7 +2,7 @@ use super::*;
 use chrono::{DateTime, Local};
 use egui::{Button, Color32, Frame, RichText, TextEdit};
 
-fn accent(ui: &Ui) -> Color32 {
+pub(super) fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(130, 221, 207)
     } else {
@@ -10,7 +10,7 @@ fn accent(ui: &Ui) -> Color32 {
     }
 }
 
-fn card<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn card<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
     let fill = if ui.visuals().dark_mode {
         ui.visuals().faint_bg_color
     } else {
@@ -27,7 +27,7 @@ fn card<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-fn primary(ui: &mut Ui, text: &str, enabled: bool) -> bool {
+pub(super) fn primary(ui: &mut Ui, text: &str, enabled: bool) -> bool {
     ui.add_enabled(
         enabled,
         Button::new(RichText::new(text).color(Color32::WHITE).strong())
@@ -38,7 +38,7 @@ fn primary(ui: &mut Ui, text: &str, enabled: bool) -> bool {
     .clicked()
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub(super) fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).strong().size(18.));
 }
 
