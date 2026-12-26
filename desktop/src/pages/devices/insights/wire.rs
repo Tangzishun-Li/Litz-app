@@ -424,12 +424,14 @@ pub(super) enum Request {
     Summary(Option<i64>),
     History(String),
     Nas,
+    Delivery,
     Costs(String),
 }
 pub(super) enum Response {
     Summary(Summary, Vec<Event>),
     History(History),
     Nas(Nas),
+    Delivery(delivery::Snapshot),
     Costs(String, Costs),
 }
 impl Request {
@@ -493,6 +495,7 @@ impl Request {
                 h.points.sort_by_key(|p| p.checked);
                 Ok(Response::History(h))
             }
+            Self::Delivery => delivery::read(&keys).await.map(Response::Delivery),
             Self::Nas => {
                 let n: Nas = keys.insight("nas").await?;
                 if !valid_time(n.now)

@@ -258,6 +258,7 @@ impl Control {
 }
 
 pub(super) struct Player {
+    _proof: Arc<super::delivery::Proof>,
     ctrl: Arc<Control>,
     events: Receiver<Outcome<()>>,
 }
@@ -272,18 +273,24 @@ impl Player {
         pos: u64,
         volume: f32,
     ) -> Self {
+        let proof = super::delivery::Proof::playing(&t.id);
+        let current = Arc::downgrade(&proof);
         let ctrl = Arc::new(Control::new(pos, volume));
         let shared = ctrl.clone();
         let (tx, events) = mpsc::sync_channel(1);
         let _ = thread::Builder::new()
             .name("music-decoder".into())
             .spawn(move || {
-                let outcome = run(&t, profile, online, &shared);
+                let outcome = run(&t, profile, online, &shared, current);
                 shared.detach();
                 shared.stop.cancel();
                 let _ = tx.send(outcome);
             });
-        Self { ctrl, events }
+        Self {
+            ctrl,
+            events,
+            _proof: proof,
+        }
     }
     pub fn quality(&self) -> Option<&str> {
         self.ctrl.quality.get().map(String::as_str)
@@ -334,6 +341,7 @@ fn run(
     profile: Option<Profile>,
     online: Option<super::online::Request>,
     ctrl: &Arc<Control>,
+    current: std::sync::Weak<super::delivery::Proof>,
 ) -> Outcome<()> {
     match &t.source {
         Location::Local(path) => {
@@ -351,7 +359,11 @@ fn run(
                     let append = |part: &[u8], size| feed.extend(part, size);
                     let status = match (online, profile) {
                         (Some(request), _) => request.stream(&stop, append),
-                        (_, Some(user)) => user.stream(&track, &stop, append),
+                        (_, Some(user)) => user.stream(&track, &stop, append, |route| {
+                            if let Some(owner) = current.upgrade() {
+                                owner.record(super::delivery::Kind::Audio, route);
+                            }
+                        }),
                         _ => Err("请重新连接音乐服务"),
                     };
                     feed.finish(status);
@@ -603,6 +615,7 @@ mod tests {
         let ctrl = Arc::new(Control::new(0, 0.5));
         let (_tx, events) = mpsc::sync_channel(1);
         let p = Player {
+            _proof: Arc::default(),
             ctrl: ctrl.clone(),
             events,
         };

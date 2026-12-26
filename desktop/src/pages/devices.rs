@@ -866,6 +866,7 @@ impl Devices {
     }
 
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        crate::pages::music::delivery::invalidate();
         if self.pairing {
             cx.notice = Some("配对已中止，服务器可能已兑换配对码，请在手机核对".into());
         }

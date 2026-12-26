@@ -48,11 +48,13 @@ internal class LibrarySync(
     val pendingReview get() = prefs.getStringSet("chapterReview",emptySet()).orEmpty().toSet()
 
     private fun checkReader() {
+        net.checkBinding()
         if (!Part.READER.enabled(c) || PhoneIdentity.EDGE != net.server || net.server.isBlank())
             throw LibraryIssue("请启用阅读并在连接设置里连接服务器")
         check(pending.mkdirs() || pending.isDirectory)
     }
     private fun checkMusic() {
+        net.checkBinding()
         if (!Part.MUSIC.enabled(c) || PhoneIdentity.EDGE != net.server || net.server.isBlank())
             throw LibraryIssue("请启用音乐并连接已绑定的服务器")
         check(pending.mkdirs() || pending.isDirectory)
@@ -71,7 +73,7 @@ internal class LibrarySync(
                 val edition = net.status().editions.firstOrNull { it.head == which.head } ?: throw LibraryHttp(404)
                 val pass = password.toCharArray()
                 try {
-                    index(edition,pass).optJSONObject("nowPlaying")
+                    index(edition,pass, ::checkMusic).optJSONObject("nowPlaying")
                         ?: throw LibraryIssue("这份存档没有播放队列，可选择其他时间")
                 } finally { pass.fill('\u0000') }
             }
@@ -88,7 +90,7 @@ internal class LibrarySync(
                 if (state.head != expectedHead) throw LibraryHttp(409)
                 val pass = password.toCharArray()
                 try {
-                    val root = state.editions.firstOrNull()?.let { index(it,pass) } ?: run {
+                    val root = state.editions.firstOrNull()?.let { index(it,pass, ::checkMusic) } ?: run {
                         if (deck == null) throw LibraryIssue("服务器上还没有存档")
                         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
                         try {
@@ -225,12 +227,15 @@ internal class LibrarySync(
     }
 
     private suspend fun <T> unpack(ref: BlobId, password: CharArray, master: ByteArray?,
-                                label: String, read: suspend (File) -> T): T {
+                                label: String, allowed: () -> Unit = ::checkReader,
+                                observe: Boolean = false, read: suspend (File) -> T): T {
         val file = File(pending,ref.id+".blob")
         val plain = File.createTempFile("library-",".clear",c.cacheDir)
         try {
-            net.download(ref,file,label)
+            net.download(ref,file,label, observe && Part.DEVICES.enabled(c), allowed)
             file.inputStream().use { ArchiveCipher.open(it,plain,password,master) }
+            currentCoroutineContext().ensureActive()
+            allowed()
             return read(plain)
         } finally {
             plain.delete()
@@ -238,8 +243,11 @@ internal class LibrarySync(
         }
     }
 
-    private suspend fun index(edition: Edition, password: CharArray) =
-        unpack(BlobId(edition.head,edition.size),password,null,"读取目录") { LibraryBooks.readIndex(it) }
+    // Queue previews, progress comparisons and upload planning also need the index.
+    // Only an explicit book merge may publish a download receipt.
+    private suspend fun index(edition: Edition, password: CharArray, allowed: () -> Unit = ::checkReader,
+                              observe: Boolean = false) =
+        unpack(BlobId(edition.head,edition.size),password,null,"读取目录",allowed,observe) { LibraryBooks.readIndex(it) }
 
     private fun master(root: JSONObject) =
         Base64.decode(root.getString("key"),Base64.NO_WRAP).also { require(it.size == 32) }
@@ -380,7 +388,7 @@ internal class LibrarySync(
             val current = ReaderStore.last(c)
             try {
                 notice("核对口令与目录")
-                val root = index(edition,pass)
+                val root = index(edition,pass,observe = true)
                 key = master(root)
                 val rows = root.getJSONArray("books").objects()
                 LibraryBooks.mergeRules(c,root)
@@ -398,7 +406,7 @@ internal class LibrarySync(
                     if (fresh) {
                         val ref = row.optJSONObject("file")
                         if (ref != null) {
-                            unpack(BlobId.read(ref),pass,key,label) { LibraryBooks.importOriginal(c,row,it) }
+                            unpack(BlobId.read(ref),pass,key,label,observe = true) { LibraryBooks.importOriginal(c,row,it) }
                         } else Serials.restoreIndex(c,row)
                         added++
                     }

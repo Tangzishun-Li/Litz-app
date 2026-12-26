@@ -18,20 +18,29 @@ internal fun interface GatewaySource {
 
 internal class GatewayLink(
     private val current: suspend () -> Boolean,
+    private val delivery: Boolean = false,
+    private val evidence: DeliveryLedger = deliveryEvidence,
     private val request: () -> Call,
 ) : GatewaySource {
-    override suspend fun read(): GatewayResult = withContext(Dispatchers.IO) {
-        try {
-            if (!current()) return@withContext GatewayIssue.UNVERIFIED
-            currentCoroutineContext().ensureActive()
-            val result = await(request())
-            if (current()) result else GatewayIssue.UNVERIFIED
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: IOException) {
-            GatewayIssue.OFFLINE
-        } catch (_: Exception) {
-            GatewayIssue.UNVERIFIED
+    private val binding = evidence.binding()
+
+    override suspend fun read(): GatewayResult {
+        val start = evidence.startQuery(binding) ?: return GatewayIssue.UNVERIFIED
+        return withContext(Dispatchers.IO) {
+            try {
+                if (!current() || binding != evidence.binding()) return@withContext GatewayIssue.UNVERIFIED
+                currentCoroutineContext().ensureActive()
+                val result = await(request())
+                currentCoroutineContext().ensureActive()
+                if (!current() || binding != evidence.binding()) return@withContext GatewayIssue.UNVERIFIED
+                evidence.finishQuery(start, result, delivery)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                GatewayIssue.OFFLINE
+            } catch (_: Exception) {
+                GatewayIssue.UNVERIFIED
+            }
         }
     }
 
@@ -44,7 +53,11 @@ internal class GatewayLink(
 
             override fun onResponse(call: Call, response: Response) {
                 val result = try {
-                    response.use { decode(it) }
+                    response.use {
+                        if (delivery) require(it.request.url == call.request().url &&
+                            it.priorResponse == null && it.cacheResponse == null)
+                        decode(it, delivery)
+                    }
                 } catch (_: IOException) {
                     GatewayIssue.OFFLINE
                 } catch (_: Exception) {
@@ -58,19 +71,25 @@ internal class GatewayLink(
     companion object {
         private const val LIMIT = 256L * 1024
 
-        fun from(context: Context, settings: SettingsState): GatewayLink? {
+        fun from(context: Context, settings: SettingsState, delivery: Boolean = false): GatewayLink? {
             val profile = settings.pairing ?: return null
             if (settings.localOnly || !settings.servicesReady || !Seoul.supports(profile)) return null
             val app = context.applicationContext
             val repo = SettingsRepository(app)
             val routes = ServiceProfile.routes
             return GatewayLink({
-                Part.DEVICES.enabled(app) && repo.registered() && repo.current().pairing == profile &&
-                    routes === ServiceProfile.routes && profile.url.trimEnd('/') == routes.hub
-            }) { Seoul.gatewayCall(routes) }
+                Part.DEVICES.enabled(app) && repo.registered() && repo.current().let {
+                    it.servicesReady && !it.localOnly && it.pairing == profile
+                } && routes == ServiceProfile.routes && profile.url.trimEnd('/') == routes.hub
+            }, delivery) { if (delivery) Seoul.deliveryCall(routes) else Seoul.gatewayCall(routes) }
         }
 
-        private fun decode(response: Response): GatewayResult {
+        private fun decode(response: Response, delivery: Boolean): GatewayResult {
+            if (delivery) when (response.code) {
+                204 -> return DeliveryIssue.EMPTY
+                409 -> return DeliveryIssue.OLDER
+                502, 503 -> return DeliveryIssue.UNREADABLE
+            }
             when (response.code) {
                 200 -> Unit
                 401, 403 -> return GatewayIssue.UNVERIFIED
@@ -82,12 +101,14 @@ internal class GatewayLink(
             val body = response.body
             val mime = body.contentType()
             require(mime?.type == "application" && mime.subtype == "json")
-            require(body.contentLength() <= LIMIT)
+            val limit = if (delivery) 64L * 1024 else LIMIT
+            require(body.contentLength() <= limit)
             val source = body.source()
-            require(!source.request(LIMIT + 1))
+            require(!source.request(limit + 1))
             val bytes = source.readByteArray()
             return try {
-                GatewayParser.parse(bytes.decodeToString(throwOnInvalidSequence = true))
+                val raw = bytes.decodeToString(throwOnInvalidSequence = true)
+                if (delivery) DeliveryParser.parse(raw) else GatewayParser.parse(raw)
             } catch (_: Exception) {
                 GatewayIssue.INVALID
             }

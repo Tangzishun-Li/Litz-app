@@ -271,6 +271,16 @@ impl Credentials {
         Ok(client.get(format!("{origin}{GATEWAY}")).bearer_auth(token))
     }
 
+    pub(super) fn delivery_request(&self) -> Result<RequestBuilder> {
+        self.checked()?;
+        let Self::Read { origin, token } = self else {
+            return Err(BAD_TOKEN);
+        };
+        Ok(net::client()?
+            .get(format!("{origin}/pulse-edge/gateway/delivery"))
+            .bearer_auth(token))
+    }
+
     pub(super) async fn insight<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.checked()?;
         let Self::Read { origin, token } = self else {
@@ -386,6 +396,9 @@ pub(super) struct Report {
     pub device: Option<String>,
     #[serde(default)]
     pub grants: Option<Vec<String>>,
+    // Live server feature, never a grant or a persisted pairing receipt.
+    #[serde(default, skip_serializing)]
+    pub gateway_delivery: bool,
 }
 
 impl Report {

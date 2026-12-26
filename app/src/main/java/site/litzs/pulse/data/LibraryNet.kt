@@ -4,7 +4,11 @@ import java.io.*
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,11 +24,12 @@ internal data class BlobId(val id: String, val size: Long) {
     fun json() = JSONObject().put("id",id).put("size",size)
     companion object {
         fun read(j: JSONObject) = BlobId(j.getString("id"), j.getLong("size"))
-        fun identify(file: File): BlobId {
+        fun identify(file: File, checkActive: () -> Unit = {}): BlobId {
             val hash = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(65536)
             file.inputStream().use { src ->
                 while (true) {
+                    checkActive()
                     val n = src.read(buffer)
                     if (n <= 0) break
                     hash.update(buffer,0,n)
@@ -39,19 +44,29 @@ internal data class BlobId(val id: String, val size: Long) {
 internal class LibraryNet(
     val server: String = PhoneIdentity.EDGE,
     client: OkHttpClient? = null,
+    private val evidence: DeliveryLedger = deliveryEvidence,
     private val notice: (String) -> Unit = {},
 ) {
+    private val binding = evidence.binding()
+    fun checkBinding() {
+        if (binding != evidence.binding() || server != PhoneIdentity.EDGE)
+            throw LibraryIssue("书库连接已变化，请重新核对")
+    }
+
     private val http by lazy { (client ?: OkHttpClient()).newBuilder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(10,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build() }
     private val block = 512 * 1024
     private suspend fun call(path: String, body: ByteArray? = null): ByteArray {
         currentCoroutineContext().ensureActive()
+        checkBinding()
         val req = PhoneIdentity.request(server,"/library/"+path,body)
-        return http.newCall(req).execute().use { res ->
+        return http.signedCall(req).execute().use { res ->
+            checkBinding()
             if (res.code != 200) throw LibraryHttp(res.code)
             val data = res.peekBody(block+1L).bytes()
             require(data.size in 1..block)
+            checkBinding()
             data
         }
     }
@@ -99,12 +114,68 @@ internal class LibraryNet(
                 }
                 return ref
             } catch (e: IOException) {
-                if (e is LibraryHttp && e.status !in listOf(409,502,503,504) || ++attempts > 2) throw e
+                if (e is SignedExchangeRejected || e is LibraryIssue ||
+                    e is LibraryHttp && e.status !in listOf(409,502,503,504) || ++attempts > 2) throw e
                 delay(650L*attempts)
             }
         }
     }
-    suspend fun download(ref: BlobId, file: File, label: String) {
+    private class Chunk(val bytes: ByteArray, val route: String?)
+
+    private suspend fun receive(req: Request, expected: Int): Chunk = suspendCancellableCoroutine { wait ->
+        val call = http.signedCall(req)
+        wait.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = wait.resumeWith(Result.failure(e))
+
+            override fun onResponse(call: Call, response: Response) {
+                wait.resumeWith(runCatching {
+                    response.use {
+                        if (it.request.url != req.url || it.priorResponse != null || it.cacheResponse != null)
+                            throw LibraryIssue("书库地址已变化，请核对原绑定服务")
+                        if (it.code != 200) throw LibraryHttp(it.code)
+                        val length = it.body.contentLength()
+                        if (length != -1L && length != expected.toLong())
+                            throw LibraryIssue("书库分块长度错误，请重新下载")
+                        val bytes = it.peekBody(expected + 1L).bytes()
+                        if (bytes.size != expected) throw LibraryIssue("书库分块不完整，请重新下载")
+                        Chunk(bytes, Transfer.BOOK.route(req, it))
+                    }
+                })
+            }
+        })
+    }
+
+    private suspend fun chunk(path: String, size: Int, guard: () -> Unit): Chunk {
+        var failures = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            guard()
+            val req = PhoneIdentity.request(server, path).newBuilder().header("Cache-Control", "no-store")
+                .header("Accept-Encoding", "identity").build()
+            try {
+                return receive(req, size)
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (e is SignedExchangeRejected || e is LibraryIssue || e is javax.net.ssl.SSLException ||
+                    e is LibraryHttp && e.status !in listOf(500, 502, 503, 504) || ++failures > 2) throw e
+                delay(350L * failures)
+            }
+        }
+    }
+
+    suspend fun download(ref: BlobId, file: File, label: String, observe: Boolean = false,
+                         allowed: () -> Unit = {}) {
+        val start = evidence.capture()
+        val context = currentCoroutineContext()
+        fun guard() {
+            context.ensureActive()
+            checkBinding()
+            allowed()
+        }
+        guard()
+        val ticket = if (observe) evidence.begin(Transfer.BOOK, scope = start) else null
+        var lastRoute: String? = null
         require(file.parentFile!!.usableSpace > ref.size + (32L shl 20))
         var offset = if (file.isFile) file.length() else 0L
         if (offset !in 0..ref.size || offset != ref.size && offset % block != 0L) {
@@ -113,16 +184,27 @@ internal class LibraryNet(
         }
         FileOutputStream(file,true).use { dst ->
             while (offset < ref.size) {
-                val chunk = call("get/"+ref.id+"/"+(offset/block))
-                check(chunk.size.toLong() == minOf(ref.size-offset,block.toLong()))
-                dst.write(chunk)
-                offset += chunk.size
+                val part = try {
+                    chunk("/library/get/"+ref.id+"/"+(offset/block),
+                        minOf(ref.size-offset, block.toLong()).toInt(), ::guard)
+                } catch (error: LibraryHttp) {
+                    guard()
+                    if (error.status == 401 || error.status == 403) evidence.denied(ticket)
+                    throw error
+                }
+                guard()
+                dst.write(part.bytes)
+                lastRoute = part.route
+                offset += part.bytes.size
                 if (ref.size > block) notice(label+"  ·  "+offset*100/ref.size+"%")
             }
         }
-        if (BlobId.identify(file) != ref) {
+        guard()
+        if (BlobId.identify(file) { context.ensureActive() } != ref) {
             file.delete()
             throw LibraryIssue("文件校验失败，请重新下载")
         }
+        guard()
+        evidence.record(ticket, lastRoute)
     }
 }
