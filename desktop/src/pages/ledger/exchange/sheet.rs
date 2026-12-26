@@ -31,21 +31,40 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Vec<String>>> {
         .map(std::borrow::Cow::Borrowed)
         .or_else(|| encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes))
         .ok_or(BAD)?;
+    delimited(&decoded, false)
+}
+
+pub fn portable(bytes: &[u8]) -> Result<Vec<Vec<String>>> {
+    delimited(std::str::from_utf8(bytes).map_err(|_| BAD)?, true)
+}
+
+fn delimited(decoded: &str, portable: bool) -> Result<Vec<Vec<String>>> {
     let text = decoded
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
         .replace('\r', "\n");
     require(!text.contains('\0'), BAD)?;
-    let sep = [',', '\t', ';']
-        .into_iter()
-        .max_by_key(|c| {
-            text.lines()
-                .take(70)
-                .map(|line| line.matches(*c).count())
-                .max()
-                .unwrap_or_default()
-        })
-        .ok_or(BAD)?;
+    let head = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim_matches('"').to_owned())
+        .collect::<Vec<_>>();
+    let sep = if portable || super::bills::original_head(&head) {
+        ','
+    } else {
+        [',', '\t', ';']
+            .into_iter()
+            .max_by_key(|c| {
+                text.lines()
+                    .take(70)
+                    .map(|line| line.matches(*c).count())
+                    .max()
+                    .unwrap_or_default()
+            })
+            .ok_or(BAD)?
+    };
     let (mut out, mut row, mut field, mut quoted, mut count) =
         (vec![], vec![], String::new(), false, 0);
     let mut chars = text.chars().chain(std::iter::once('\n')).peekable();

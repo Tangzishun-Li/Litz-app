@@ -7,6 +7,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Currency
@@ -16,8 +17,8 @@ import java.util.UUID
 // Limit both the size and aggregate exposure of an imported journal.
 internal const val BEE_MONEY_LIMIT = 90_000_000_000_000L
 internal const val BEE_ROWS_LIMIT = 40_000
-internal val beeCards = listOf("本期收支", "今日与本周", "净资产", "预算", "最近流水", "支出排行", "记账日历", "即将入账")
-internal val beeWalletTypes = listOf("现金", "银行卡", "微信", "支付宝", "信用卡", "贷款", "投资", "其他")
+internal val beeCards = listOf("本期收支", "常用分类", "最近流水", "今日与本周", "净资产", "预算", "支出排行", "记账日历", "即将入账", "消费节奏")
+internal val beeWalletTypes = listOf("现金", "银行卡", "微信", "支付宝", "信用卡", "贷款", "投资", "其他", "应收款", "不动产", "车辆", "保险", "公积金/社保")
 internal val beeFrequencies = listOf("每天", "每周", "每月", "每年")
 
 internal fun beeId() = UUID.randomUUID().toString()
@@ -47,6 +48,9 @@ internal fun beeConverted(amount: Long, rate: String): Long {
 internal data class BeeWallet(
     val name: String, val currency: String, val initial: Long = 0, val type: String = "现金",
     val rate: String = "1", val icon: Int = 0, val color: Int = 0,
+    val hidden: Boolean = false, val defaultExpense: Boolean = false, val defaultIncome: Boolean = false,
+    val bank: String = "", val lastFour: String = "", val note: String = "",
+    val creditLimit: Long = 0, val billingDay: Int = 0, val paymentDueDay: Int = 0,
 )
 
 internal data class BeeCategory(
@@ -58,7 +62,16 @@ internal data class BeeCategory(
 
 internal data class BeeLocalTag(val name: String, val color: Int = 0)
 
-internal data class BeeReceipt(val mime: String, val data: String)
+internal data class BeeReceipt(val mime: String, val data: String, val extra: List<BeeReceipt> = emptyList()) {
+    fun images(): List<BeeReceipt> = listOf(copy(extra = emptyList())) + extra
+    val encodedSize: Long get() = data.length.toLong() + extra.sumOf { it.data.length.toLong() }
+    companion object {
+        fun combine(images: List<BeeReceipt>): BeeReceipt? {
+            require(images.size <= 9 && images.all { it.extra.isEmpty() })
+            return images.firstOrNull()?.copy(extra = images.drop(1))
+        }
+    }
+}
 
 internal data class BeeRow(
     val kind: String, val amount: Long, val currency: String, val date: LocalDateTime,
@@ -78,16 +91,21 @@ internal data class BeeRow(
     val budgeted get() = expense && !noBudget
 }
 
+internal fun BeeRow.usesHiddenWallet(accounts: Map<String, BeeWallet>) =
+    accounts[account]?.hidden == true || accounts[toAccount]?.hidden == true
+
 internal data class BeePeriodical(
     val template: BeeRow, val frequency: String, val next: LocalDate,
     val id: String = beeId(), val active: Boolean = true,
-    val until: LocalDate? = null, val anchor: Int = next.dayOfMonth,
+    val until: LocalDate? = null, val anchor: Int = next.dayOfMonth, val interval: Int = 1,
+    val conflict: Boolean = false,
 ) {
+    val label: String get() = if (interval == 1) frequency else "每 $interval ${frequency.last()}"
     fun following(): LocalDate = when (frequency) {
-        "每天" -> next.plusDays(1)
-        "每周" -> next.plusWeeks(1)
-        "每月" -> YearMonth.from(next).plusMonths(1).let { it.atDay(minOf(anchor, it.lengthOfMonth())) }
-        "每年" -> YearMonth.from(next).plusYears(1).let { it.atDay(minOf(anchor, it.lengthOfMonth())) }
+        "每天" -> next.plusDays(interval.toLong())
+        "每周" -> next.plusWeeks(interval.toLong())
+        "每月" -> YearMonth.from(next).plusMonths(interval.toLong()).let { it.atDay(minOf(anchor, it.lengthOfMonth())) }
+        "每年" -> YearMonth.from(next).plusYears(interval.toLong()).let { it.atDay(minOf(anchor, it.lengthOfMonth())) }
         else -> error("无效周期")
     }
 }
@@ -120,9 +138,9 @@ internal data class BeeBookData(
     val categories: List<BeeCategory> = beeTemplates(), val tags: List<BeeLocalTag> = emptyList(),
     val schedules: List<BeePeriodical> = emptyList(), val cards: List<String> = beeCards,
     val icon: Int = 0, val color: Int = 0, val cover: String = "",
-    val coverImage: BeeReceipt? = null,
+    val coverImage: BeeReceipt? = null, val summaryStyle: Int = 1,
 ) {
-    fun toJson(): JSONObject = BeeLocalJson.encode(this)
+    fun toJson(): JSONObject = BeeLocalJson.encode(this, local = false)
     companion object {
         fun fromJson(json: JSONObject) = BeeLocalJson.decode(json).also { it.validate() }
     }
@@ -182,6 +200,7 @@ internal data class BeeLibrary(
     val hidden: Boolean = false, val revision: Long = 0,
     val defaultId: String = "", val reminder: String = "", val remindedOn: String = "",
     val budgetNotices: Boolean = false, val notified: Set<String> = emptySet(),
+    val cardLead: Int = -1, val cardNotifiedOn: String = "",
 ) {
     val active: BeeBookData get() = books.single { it.id == activeId }
     fun replacing(book: BeeBookData): BeeLibrary {
@@ -197,10 +216,11 @@ internal data class BeeLibrary(
         require(reminder.isEmpty() || reminder.matches(Regex("""(?:[01]\d|2[0-3]):[0-5]\d""")))
         require(remindedOn.isEmpty() || LocalDate.parse(remindedOn).year in 1900..2200)
         require(notified.size <= 64 && notified.all { it.length <= 128 })
+        require(cardLead in -1..14 && (cardNotifiedOn.isEmpty() || LocalDate.parse(cardNotifiedOn).year in 1900..2200))
         books.forEach { it.validate() }
         require(books.sumOf { it.entries.size } <= BEE_ROWS_LIMIT)
         require(books.sumOf { book ->
-            (book.coverImage?.data?.length ?: 0) + book.entries.sumOf { it.receipt?.data?.length?.toLong() ?: 0L }
+            (book.coverImage?.data?.length ?: 0) + book.entries.sumOf { it.receipt?.encodedSize ?: 0L }
         } <= 8_000_000L)
     }
 }
@@ -243,7 +263,8 @@ internal fun BeeBookData.validate() {
     fun validAmount(value: Long) = value in 1..BEE_MONEY_LIMIT
     require(clean(id, 128) && clean(name) && beeCurrency(currency) && startDay in 1..28)
     require(style(icon, color) && cover.length <= 80 && budget in 0..BEE_MONEY_LIMIT)
-    coverImage?.let { require(it.mime == "image/jpeg" && it.data.length in 4..1_600_000) }
+    coverImage?.let { require(it.extra.isEmpty() && it.mime == "image/jpeg" && it.data.length in 4..1_600_000) }
+    require(summaryStyle in 0..2)
     require(cards.size == cards.distinct().size && cards.all { it in beeCards })
     require(entries.size <= BEE_ROWS_LIMIT && schedules.size <= 500 && accounts.size <= 512 &&
         categories.size <= 1_024 && tags.size <= 1_024)
@@ -251,7 +272,13 @@ internal fun BeeBookData.validate() {
     val groups = categories.associateBy { it.kind to it.name }
     val labels = tags.associateBy { it.name }
     require(wallets.size == accounts.size && groups.size == categories.size && labels.size == tags.size)
+    require(accounts.count { it.defaultExpense } <= 1 && accounts.count { it.defaultIncome } <= 1)
     accounts.forEach {
+        require(!it.hidden || (!it.defaultExpense && !it.defaultIncome))
+        require(it.creditLimit in 0..BEE_MONEY_LIMIT && it.billingDay in 0..31 && it.paymentDueDay in 0..31)
+        require(it.bank.isEmpty() || clean(it.bank))
+        require(it.lastFour.isEmpty() || it.lastFour.matches(Regex("[0-9]{4}")))
+        require(it.note.length <= 240 && it.note.none { ch -> ch.isISOControl() && ch != '\n' })
         require(clean(it.name) && beeCurrency(it.currency) && it.type in beeWalletTypes && style(it.icon, it.color))
         require(it.initial in -BEE_MONEY_LIMIT..BEE_MONEY_LIMIT && beeRate(it.rate) != null)
         require(it.currency != currency || it.rate.toBigDecimal().compareTo(BigDecimal.ONE) == 0)
@@ -279,7 +306,10 @@ internal fun BeeBookData.validate() {
             require(row.category.isEmpty() || (row.kind to row.category) in groups)
         }
         require(row.tags.size <= 32 && row.tags.distinct().size == row.tags.size && row.tags.all { it in labels })
-        row.receipt?.let { require(it.mime == "image/jpeg" && it.data.length in 4..1_600_000) }
+        row.receipt?.let { receipt ->
+            require(receipt.extra.size <= 8 && receipt.extra.all { it.extra.isEmpty() })
+            require(receipt.images().all { it.mime == "image/jpeg" && it.data.length in 4..1_600_000 })
+        }
     }
     val seen = mutableSetOf<String>()
     // Bound the sum of absolute movement so any interval or order of display is safe.
@@ -296,10 +326,16 @@ internal fun BeeBookData.validate() {
     require(totalExposure < BigDecimal.valueOf(Long.MAX_VALUE / 2))
     require(schedules.map { it.id }.distinct().size == schedules.size)
     schedules.forEach {
-        require(clean(it.id, 64) && it.frequency in beeFrequencies && it.next.year in 1900..2201 && it.anchor in 1..31)
+        // Retain every old local id and accept desktop ids of up to 100 UTF-8 bytes.
+        // The auto- prefix, separator and civil date add 16 units (mirror limit 128).
+        require(clean(it.id, 100) && (it.id.length <= 64 || it.id.toByteArray().size <= 100))
+        require(it.frequency in beeFrequencies && it.next.year in 1900..2565 && it.anchor in 1..31)
+        require(it.interval in 1..365)
         require(it.until == null || it.until.year in 1900..2200)
         require(!it.active || it.next.year <= 2200 && (it.until == null || it.until >= it.next))
         require(it.template.receipt == null)
+        require(!it.active || !it.template.usesHiddenWallet(wallets))
+        require(!it.active || !it.conflict)
         validateRow(it.template)
     }
 }
@@ -314,22 +350,61 @@ internal fun BeeLibrary.settleAll(now: LocalDateTime): BeeLibrary {
     })
 }
 
+// Use the scheduled civil date, even if daylight saving moves the posting time.
+// An older desktop backup can have an unrelated serial number after restoration.
+private fun BeeRow.occurrenceKey(): String? {
+    if (id.startsWith("auto-")) return id
+    if (!id.startsWith("plan-")) return null
+    val serial = id.lastIndexOf('-')
+    if (serial <= 5 || id.substring(serial + 1).toUIntOrNull() == null) return null
+    return "auto-" + id.substring(5, serial) + "-" + day
+}
+
+private fun BeeRow.postedValue() = copy(
+    id = "", receipt = null, date = date.withNano(0),
+    noStats = transfer || noStats, noBudget = transfer || noBudget,
+)
+
 /** A missed run advances only in the same atomic update that persists all generated entries. */
 internal fun BeeBookData.settle(now: LocalDateTime, available: Int = 4_096): BeeBookData {
     val capacity = minOf(available, BEE_ROWS_LIMIT - entries.size)
-    if (capacity <= 0 || schedules.none { it.active && it.next <= now.toLocalDate() }) return this
+    if (schedules.none { it.active && it.next <= now.toLocalDate() }) return this
+    val zone = ZoneId.systemDefault().rules
     val generated = mutableListOf<BeeRow>()
-    val ids = entries.mapTo(mutableSetOf()) { it.id }
+    val existing = hashMapOf<String, MutableList<BeeRow>>()
+    val imports = hashMapOf<String, MutableList<BeeRow>>()
+    for (row in entries) {
+        val key = row.occurrenceKey()
+        if (key != null) existing.getOrPut(key) { mutableListOf() }.add(row)
+        else if (row.id.startsWith("I-")) beeImportKey(row.id)?.let {
+            imports.getOrPut(it) { mutableListOf() }.add(row)
+        }
+    }
     val rules = schedules.map { source ->
         var rule = source
         var count = 0
-        while (rule.active && count++ < 366 && generated.size < capacity &&
-            rule.next.atTime(rule.template.date.toLocalTime()) <= now) {
+        while (rule.active && count++ < 366) {
+            val scheduled = rule.next.atTime(rule.template.date.toLocalTime())
+            val at = zone.getTransition(scheduled)?.takeIf { it.isGap }?.dateTimeAfter ?: scheduled
+            if (at > now) break
             val row = rule.template.copy(
-                date = rule.next.atTime(rule.template.date.toLocalTime()),
+                date = at,
                 id = "auto-" + rule.id + "-" + rule.next,
             )
-            if (ids.add(row.id)) generated.add(row)
+            val saved = existing[row.id]
+            val imported = if (imports.isEmpty()) null else imports[beeDigest("litz|" + row.id).take(32)]
+            val matches = (saved?.size ?: 0) + (imported?.size ?: 0)
+            if (matches == 0) {
+                if (generated.size >= capacity) break
+                generated.add(row)
+            } else {
+                val prior = saved?.singleOrNull() ?: imported?.singleOrNull()
+                if (matches != 1 || prior?.postedValue() != row.postedValue()) {
+                    // Keep the cursor on the disputed day, leaving the original and its photos alone.
+                    rule = rule.copy(active = false, conflict = true)
+                    break
+                }
+            }
             val next = rule.following()
             val end = rule.until
             rule = rule.copy(next = next, active = next.year <= 2200 && (end == null || next <= end))

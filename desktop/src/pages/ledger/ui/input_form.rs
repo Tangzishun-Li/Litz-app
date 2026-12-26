@@ -1,11 +1,12 @@
 use super::super::local::exact_money as money;
+use super::super::operations::{Facet, Run};
 use super::super::{
     entry::{calculate, ratio, Entry},
     local::CYCLES,
 };
 use super::*;
 use super::{home::go, manager::tint};
-use chrono::Utc;
+use chrono::{Days, Local, NaiveDateTime, Utc};
 
 // Holding the preview shortcut must not also confirm the transaction.
 fn confirm_key(ui: &Ui) -> bool {
@@ -20,7 +21,7 @@ fn confirm_key(ui: &Ui) -> bool {
 fn calculate_ui(ui: &mut Ui, d: &mut Draft, ext: &mut Entry) {
     let digits = ext.precision();
     muted(ui, format!("金额  ·  {}", ext.currency));
-    private_edit(
+    let amount = private_edit(
         ui,
         TextEdit::singleline(&mut d.amount)
             .hint_text("0.00 或 20+8×2")
@@ -28,8 +29,14 @@ fn calculate_ui(ui: &mut Ui, d: &mut Draft, ext: &mut Entry) {
             .desired_width(ui.available_width())
             .char_limit(90),
     );
+    if d.amount.is_empty() && ui.memory(|m| m.focused().is_none()) {
+        amount.request_focus();
+    }
     ui.horizontal_wrapped(|ui| {
-        if button(ui, "计算结果") {
+        if button(ui, "计算结果")
+            || (amount.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.command))
+        {
             match calculate(&d.amount, digits) {
                 Ok(value) => {
                     d.amount = number(value, digits);
@@ -51,16 +58,40 @@ fn calculate_ui(ui: &mut Ui, d: &mut Draft, ext: &mut Entry) {
             ["4", "5", "6", "×"],
             ["1", "2", "3", "-"],
             ["0", ".", "退格", "+"],
+            ["清空", "00", "÷2", "="],
         ] {
             ui.horizontal_wrapped(|ui| {
                 let width = ((ui.available_width() - 3. * ui.spacing().item_spacing.x) / 4.)
                     .clamp(34., 96.);
                 for key in row {
                     if ui.add_sized([width, 34.], Button::new(key)).clicked() {
-                        if key == "退格" {
-                            d.amount.pop();
-                        } else if d.amount.len() < 90 {
-                            d.amount.push_str(key);
+                        match key {
+                            "退格" => {
+                                d.amount.pop();
+                            }
+                            "清空" => {
+                                d.amount.clear();
+                                ext.error = None;
+                            }
+                            "=" | "÷2" => match calculate(&d.amount, digits) {
+                                Ok(n) => {
+                                    let result = if key == "÷2" {
+                                        calculate(&format!("{}/2", number(n, digits)), digits)
+                                    } else {
+                                        Ok(n)
+                                    };
+                                    match result {
+                                        Ok(value) => {
+                                            d.amount = number(value, digits);
+                                            ext.error = None;
+                                        }
+                                        Err(e) => ext.error = Some(e),
+                                    }
+                                }
+                                Err(e) => ext.error = Some(e),
+                            },
+                            _ if d.amount.len() < 90 => d.amount.push_str(key),
+                            _ => {}
                         }
                     }
                 }
@@ -73,7 +104,14 @@ fn account(ui: &mut Ui, label: &str, value: &mut String, currency: &str, book: &
     input(ui, label, value, "选择或输入新账户名", 64);
     ui.horizontal_wrapped(|ui| {
         for a in book.accounts.iter().filter(|a| a.currency == currency) {
-            let text = RichText::new(named(&a.icon, &a.name)).color(tint(ui, a.color));
+            if a.hidden && a.name != *value {
+                continue;
+            }
+            let mut display = named(&a.icon, &a.name);
+            if a.hidden {
+                display.push_str(" · 已隐藏");
+            }
+            let text = RichText::new(display).color(tint(ui, a.color));
             if ui.selectable_label(*value == a.name, text).clicked() {
                 if *value == a.name {
                     value.clear();
@@ -241,21 +279,55 @@ fn categories(ui: &mut Ui, book: &LocalBook, draft: &mut Draft) {
     }
 }
 
-fn picture(ui: &mut Ui, ext: &Entry, a: &mut Action) {
-    if button(
-        ui,
-        if ext.preview.is_some() {
-            "收起小票"
-        } else {
-            "预览小票"
-        },
-    ) {
-        go(a, Command::Picture);
-    }
+fn picture(ui: &mut Ui, ext: &Entry, album: &super::super::local::Receipt, a: &mut Action) {
+    let count = album.count();
+    let index = ext.picture_index.min(count.saturating_sub(1));
+    ui.horizontal_wrapped(|ui| {
+        if count > 1 {
+            muted(ui, format!("小票 {} / {count}", index + 1));
+            for n in 0..count {
+                if ui
+                    .selectable_label(index == n, (n + 1).to_string())
+                    .clicked()
+                {
+                    go(a, Command::SelectPicture(n));
+                }
+            }
+        }
+        if let Some(current) = album.images().nth(index) {
+            muted(
+                ui,
+                format!(
+                    "{} · 约 {} KiB",
+                    current.format.to_uppercase(),
+                    (current.content.len() * 3 / 4).div_ceil(1024)
+                ),
+            );
+        }
+        if button(
+            ui,
+            if ext.preview.is_some() {
+                "收起小票"
+            } else {
+                "预览小票"
+            },
+        ) {
+            go(a, Command::Picture);
+        }
+        if button(ui, "查看原图") {
+            *a = Action::Tool(Run::Original);
+        }
+    });
     if let Some(texture) = &ext.preview {
         let original = texture.size_vec2();
         let scale = (ui.available_width() / original.x).min(1.);
-        ui.image((texture.id(), original * scale));
+        if ui
+            .add(egui::Image::new((texture.id(), original * scale)).sense(Sense::click()))
+            .on_hover_text("查看当前小票原图")
+            .clicked()
+        {
+            *a = Action::Tool(Run::Original);
+        }
     }
 }
 
@@ -307,8 +379,19 @@ fn entry_fields(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook) {
                 .changed()
             {
                 d.category.clear();
+                d.no_budget = false;
+                d.no_stats = false;
                 ext.reset_target();
                 ext.to_currency.clear();
+                if d.editing.is_none() && ext.plan.is_none() && kind != Kind::Transfer {
+                    let old = ext.currency.clone();
+                    d.account.clear();
+                    ext.apply_default(d, book);
+                    if old != ext.currency {
+                        ext.rate.clear();
+                        ext.imported_digits = 0;
+                    }
+                }
             }
         }
     });
@@ -379,6 +462,31 @@ fn entry_options(
     });
     input(ui, "新增标签", &mut d.tag, "多个标签用逗号分隔", 300);
     input(ui, "备注", &mut d.note, "选填，最多 1024 字", 1024);
+    ui.collapsing("从近期备注填入", |ui| {
+        let mut seen = BTreeSet::new();
+        for row in book
+            .rows
+            .iter()
+            .filter(|r| !r.note.is_empty() && r.kind == d.kind)
+        {
+            if !seen.insert(row.note.as_str()) {
+                continue;
+            }
+            if ui
+                .add(egui::Label::new(&row.note).truncate().sense(Sense::click()))
+                .on_hover_text(format!("{} · 点击替换当前备注", row.category_label()))
+                .clicked()
+            {
+                d.note.clone_from(&row.note);
+            }
+            if seen.len() == 12 {
+                break;
+            }
+        }
+        if seen.is_empty() {
+            muted(ui, "此类型暂无历史备注。");
+        }
+    });
     if !transfer {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut d.no_stats, "不计入统计");
@@ -392,9 +500,18 @@ fn entry_options(
     }
     if ext.repeat {
         ui.horizontal_wrapped(|ui| {
-            for (i, text) in CYCLES.iter().enumerate() {
-                ui.selectable_value(&mut ext.cycle, i as u8, *text);
+            ui.label("每");
+            private_edit(
+                ui,
+                TextEdit::singleline(&mut ext.interval)
+                    .desired_width(43.)
+                    .char_limit(3)
+                    .hint_text("1"),
+            );
+            for (i, text) in ["天", "周", "月", "年"].into_iter().enumerate() {
+                ui.selectable_value(&mut ext.cycle, i as u8, text);
             }
+            muted(ui, "间隔 1 至 365");
         });
     }
     input(
@@ -408,6 +525,22 @@ fn entry_options(
         "年-月-日 时:分",
         16,
     );
+    ui.horizontal_wrapped(|ui| {
+        let now = Local::now().naive_local();
+        let current = NaiveDateTime::parse_from_str(d.at.trim(), FORMAT).unwrap_or(now);
+        for (name, date) in [
+            ("前一天", current.date() - Days::new(1)),
+            ("今天", now.date()),
+            ("后一天", current.date() + Days::new(1)),
+        ] {
+            if button(ui, name) {
+                d.at = date.and_time(current.time()).format(FORMAT).to_string();
+            }
+        }
+        if button(ui, "现在") {
+            d.at = now.format(FORMAT).to_string();
+        }
+    });
     if ext.repeat {
         input(
             ui,
@@ -421,26 +554,40 @@ fn entry_options(
             "从这个时间起按期入账。遇短月取月末，后续恢复原定日期。错过的日期在下次运行时补记。",
         );
     } else {
+        let count = ext.receipt.as_ref().map_or(0, |pic| pic.count());
         ui.horizontal_wrapped(|ui| {
             if !synthetic
-                && button(
-                    ui,
-                    if ext.receipt.is_none() {
-                        "附加小票"
-                    } else {
-                        "更换小票"
-                    },
-                )
+                && ui
+                    .add_enabled(
+                        count < 9,
+                        Button::new(if count == 0 {
+                            "附加小票"
+                        } else {
+                            "追加小票"
+                        }),
+                    )
+                    .clicked()
             {
                 go(a, Command::PickPicture);
             }
-            if ext.receipt.is_some() && button(ui, "移除小票") {
+            if count != 0 && button(ui, "移除当前图片") {
                 go(a, Command::RemovePicture);
             }
-            muted(ui, "本机加密保留一张 4 MiB 以内的图片");
+            muted(
+                ui,
+                format!("已选 {count} / 9 张 · 每张不超过 4 MiB，本机加密保存"),
+            );
         });
-        if ext.receipt.is_some() {
-            picture(ui, ext, a);
+        if let Some(album) = ext.receipt.as_ref() {
+            let size = album.images().map(|pic| pic.content.len()).sum::<usize>();
+            muted(
+                ui,
+                format!(
+                    "本笔附件编码后约 {:.1} MiB · 所有本机账本与附件合计上限 32 MiB",
+                    size as f64 / 1_048_576.
+                ),
+            );
+            picture(ui, ext, album, a);
         }
     }
     ui.horizontal_wrapped(|ui| {
@@ -477,10 +624,10 @@ pub(super) fn detail(
             },
         );
         pair(ui, "本机账本", &book.name);
-        let color = if row.kind == Kind::Expense {
-            expense(ui)
-        } else {
-            ink(ui)
+        let color = match row.kind {
+            Kind::Expense => expense(ui),
+            Kind::Income => ink(ui),
+            Kind::Transfer => ui.visuals().text_color(),
         };
         ui.colored_label(
             color,
@@ -520,10 +667,23 @@ pub(super) fn detail(
         pair(
             ui,
             "发生时间",
-            &Zone::Local.show(row.at).format(FORMAT).to_string(),
+            &Zone::Local
+                .show(row.at)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
         );
         if entry.repeat {
-            pair(ui, "周期", CYCLES[entry.cycle as usize]);
+            let unit = CYCLES[entry.cycle as usize];
+            let interval = entry.interval.trim().parse::<u32>().unwrap_or(1);
+            let text = if interval == 1 {
+                unit.to_owned()
+            } else {
+                format!(
+                    "每 {interval} {}",
+                    ["天", "周", "月", "年"][entry.cycle as usize]
+                )
+            };
+            pair(ui, "周期", &text);
             if !entry.until.trim().is_empty() {
                 pair(ui, "结束日期 · 含当天", entry.until.trim());
             }
@@ -541,21 +701,116 @@ pub(super) fn detail(
                 );
             }
         }
-        for (label, text) in [
-            ("分类", row.category_label().to_owned()),
-            ("账户", row.account_label()),
-            ("标签", row.tags.join("、")),
-            ("备注", row.note.clone()),
-        ] {
-            if !text.is_empty() {
-                pair(ui, label, &text);
-            }
+        let can_follow = sheet == Sheet::Detail;
+        if row.kind != Kind::Transfer {
+            let category = book.category(row.kind, &row.category);
+            let label = category
+                .map(|c| c.label())
+                .unwrap_or_else(|| row.category_label().to_owned());
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, "分类");
+                if can_follow && category.is_some() {
+                    if ui.link(label).clicked() {
+                        *a = Action::Tool(Run::Inspect(Facet::Category(
+                            row.kind,
+                            row.category.clone(),
+                        )));
+                    }
+                } else {
+                    ui.label(label);
+                }
+            });
         }
-        muted(ui, exclusions(row));
-        if (sheet == Sheet::Preview && entry.receipt.is_some())
-            || (sheet == Sheet::Detail && book.receipts.contains_key(&row.id))
-        {
-            picture(ui, entry, a);
+        let transfer = row.kind == Kind::Transfer;
+        for (label, name, amount) in [
+            (
+                if transfer { "转出账户" } else { "账户" },
+                &row.account,
+                money(row.amount, &row.currency),
+            ),
+            (
+                "转入账户",
+                &row.to_account,
+                money(row.received(), row.received_currency()),
+            ),
+        ] {
+            if label == "转入账户" && !transfer {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, label);
+                if name.is_empty() {
+                    muted(ui, "未指定");
+                } else if can_follow {
+                    if ui.link(name).on_hover_text("查看该账户全部流水").clicked() {
+                        *a = Action::Find(Filter {
+                            account: name.clone(),
+                            all_dates: true,
+                            ..Default::default()
+                        });
+                    }
+                } else {
+                    ui.label(name);
+                }
+                if transfer {
+                    ui.strong(amount);
+                }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            muted(ui, "标签");
+            if row.tags.is_empty() {
+                muted(ui, "无");
+            }
+            for tag in &row.tags {
+                let label = format!("#{tag}");
+                if can_follow {
+                    if ui.link(label).clicked() {
+                        *a = Action::Tool(Run::Inspect(Facet::Tag(tag.clone())));
+                    }
+                } else {
+                    ui.label(label);
+                }
+            }
+        });
+        if !row.note.is_empty() {
+            pair(ui, "备注", &row.note);
+        }
+        pair(
+            ui,
+            "收支统计",
+            if row.no_stats || transfer {
+                "不计入"
+            } else {
+                "计入"
+            },
+        );
+        pair(
+            ui,
+            "支出预算",
+            if row.no_budget || row.kind != Kind::Expense {
+                "不计入"
+            } else {
+                "计入"
+            },
+        );
+        if can_follow {
+            ui.collapsing("流水编号与来源", |ui| {
+                pair(ui, "本机编号", &row.id);
+                if row.id.starts_with("I-") {
+                    muted(ui, "批量导入流水");
+                }
+                if row.id.starts_with("plan-") {
+                    muted(ui, "周期计划生成的流水");
+                }
+            });
+        }
+        if let Some(album) = match sheet {
+            Sheet::Preview => entry.receipt.as_ref(),
+            Sheet::Detail => book.receipts.get(&row.id),
+            _ => None,
+        } {
+            picture(ui, entry, album, a);
         }
         ui.horizontal_wrapped(|ui| match sheet {
             Sheet::Preview => {
@@ -583,11 +838,21 @@ pub(super) fn detail(
                 }
             }
             _ => {
-                if button(ui, "修改") {
+                if button(ui, "修改")
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E))
+                {
                     *a = Action::Edit;
                 }
-                if button(ui, "复制为新交易") {
+                if button(ui, "复制为新交易")
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D))
+                {
                     go(a, Command::Copy);
+                }
+                if button(ui, "移动到账本") {
+                    *a = Action::Tool(Run::MoveOne(row.id.clone()));
+                }
+                if button(ui, "创建周期计划") {
+                    *a = Action::Tool(Run::Repeat(row.id.clone()));
                 }
                 if button(ui, "删除") {
                     *a = Action::Remove;

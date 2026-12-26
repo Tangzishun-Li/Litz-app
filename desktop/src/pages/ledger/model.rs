@@ -242,6 +242,7 @@ pub struct Catalog {
 
 #[derive(Default, Clone)]
 pub struct Filter {
+    pub extra: super::operations::Criteria,
     pub kind: Option<Kind>,
     pub rent: bool,
     pub text: String,

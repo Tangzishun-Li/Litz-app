@@ -16,30 +16,60 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import site.litzs.pulse.ui.*
 import java.time.LocalDate
 import java.time.YearMonth
 
 @Composable
-internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () -> Unit) {
+internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, quickTarget: Int = 0, cloud: () -> Unit) {
     val app = LocalContext.current.applicationContext
+    val privacy = LocalBeePrivacy.current
+    if (privacy == null && BeePrivacy.enabled(app)) {
+        Notice("请先返回蜜蜂记账入口并完成验证。")
+        return
+    }
+    val allowed = privacy?.allowed != false
     val scope = rememberCoroutineScope()
     val ui = remember(app) { BeeLocalState(app, scope) }
     // Widget totals come from the active book. Only an ordinary launch selects the pinned one.
-    LaunchedEffect(ui) { ui.load(useDefault = quickEntry == 0L) }
-    LaunchedEffect(quickEntry, ui.library != null, ui.busy, ui.pane != null) {
-        if (quickEntry != 0L && ui.library != null && !ui.busy && ui.pane == null) {
+    LaunchedEffect(ui, allowed) {
+        if (privacy?.allowed != false && ui.library == null && !ui.busy) ui.load(useDefault = quickEntry == 0L)
+    }
+    LaunchedEffect(quickEntry, ui.library != null, ui.busy, ui.pane != null, allowed) {
+        if (privacy?.allowed != false && quickEntry != 0L && ui.library != null && !ui.busy && ui.pane == null) {
             consumed(quickEntry)
-            if (quickEntry > 0L) ui.open(BeePane.Edit())
+            if (quickEntry > 0L) {
+                val category = if (!ui.hidden && quickTarget == 7)
+                    BeeActivitySummary(ui.book, ui.today).frequent.firstOrNull().orEmpty() else ""
+                ui.open(BeePane.Edit(category = category))
+            } else if (!ui.hidden) {
+                when (quickTarget) {
+                    1 -> ui.flow(BeeFind(ui.book.period(ui.today), stats = true))
+                    2 -> { ui.month = MonthWindow.current(ui.today, ui.book.startDay); ui.select(BeeArea.BUDGET) }
+                    3 -> { ui.walletFocus = ""; ui.assetUnit = ""; ui.select(BeeArea.MONEY) }
+                    4 -> ui.flow(BeeFind(BeeDates(ui.today, ui.today)))
+                    5 -> { ui.day = ui.today; ui.month = YearMonth.from(ui.today); ui.select(BeeArea.DAYS) }
+                    6 -> ui.flow(BeeFind(BeeDates(ui.today.minusDays(29), ui.today), kind = "expense", stats = true))
+                    7 -> ui.open(BeePane.Edit())
+                    8 -> { ui.ordering = 0; ui.flow(BeeFind(stats = true)) }
+                    9 -> ui.select(BeeArea.REPEAT)
+                    10 -> ui.select(BeeArea.BOOKS)
+                    else -> ui.select(BeeArea.HOME)
+                }
+            }
         }
     }
-    LaunchedEffect(ui) {
-        while (true) {
+    LaunchedEffect(ui, allowed) {
+        while (allowed) {
             delay(60_000)
             val today = LocalDate.now()
             if (today != ui.today && ui.library != null) {
@@ -51,9 +81,9 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
         }
     }
 
-    val back = rememberLocalReturn(ui.pane == null &&
+    val back = rememberLocalReturn(allowed && ui.pane == null &&
         (ui.area != BeeArea.HOME || ui.selection.isNotEmpty() || ui.busy), ui.area) { ui.back() }
-    Column(Modifier.fillMaxSize().localReturn(back).testTag("bee-local-desk")) {
+    Column(Modifier.fillMaxSize().beeProtected(privacy).localReturn(back).testTag("bee-local-desk")) {
         BeePlaces(local = true, enabled = !ui.busy, switch = cloud)
         if (ui.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide)
         val current = ui.library
@@ -110,13 +140,26 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
             }
         }
         val lists = remember(current.activeId) { BeeArea.entries.associateWith { androidx.compose.foundation.lazy.LazyListState() } }
-        val mirror = remember(current.activeId, current.hidden) { BeeMirror(app) }
-        DisposableEffect(mirror) { onDispose { mirror.clear() } }
-        if (!current.hidden) mirror.follow(ui, current)
+        val mirror = remember(current.activeId, current.hidden, privacy) {
+            BeeMirror(app, allowed = { privacy?.allowed != false })
+        }
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(mirror, lifecycle) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (privacy?.enabled == true && event == Lifecycle.Event.ON_PAUSE) mirror.clear()
+            }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                mirror.clear()
+            }
+        }
+        if (allowed && !current.hidden) mirror.follow(ui, current)
         if (ui.area != BeeArea.DATA && mirror.attention && !current.hidden) {
             BeeAction("跨端同步需要核对 · 打开数据", Modifier.padding(horizontal = 16.dp)) { ui.select(BeeArea.DATA) }
         }
         val list = lists.getValue(ui.area)
+        LaunchedEffect(ui.walletFocus) { if (ui.area == BeeArea.MONEY) list.scrollToItem(0) }
         LaunchedEffect(ui.filter, ui.ordering) { if (ui.area == BeeArea.FLOW) list.scrollToItem(0) }
         LazyColumn(
             state = list, modifier = Modifier.weight(1f).fillMaxWidth().imePadding().testTag("bee-local-list"),
@@ -138,10 +181,13 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
                     // Keep the exchange component alive during a system file chooser.
                     if (current.hidden) Notice("请先点账本旁的眼睛显示金额，再操作导入、导出和同步。")
                     else CompositionLocalProvider(LocalBeeMirror provides mirror) {
-                        BeeExchange(current, { ui.save(it, "已更新本机账本") }) { category, note, due ->
-                            ui.open(BeePane.Edit(repeat = true, category = category, note = note,
-                                day = due?.coerceAtLeast(ui.today)))
+                        BeeExchange(current, { ui.save(it, "已更新本机账本") }, history = { note ->
+                            ui.flow(BeeFind(query = note, kind = "expense", advanced = BeeAdvanced(noteOnly = true)))
+                        }) { category, note, due, repeat ->
+                            ui.open(BeePane.Edit(repeat = repeat, category = category, note = note,
+                                day = if (repeat) due?.coerceAtLeast(ui.today) else ui.today))
                         }
+                        BeeAttachments(ui)
                     }
                 }
                 BeeArea.SETUP -> item { LocalPreferences(ui) }
@@ -153,13 +199,18 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
 
 @Composable
 private fun LocalSheet(ui: BeeLocalState, panel: BeePane) {
+    val privacy = LocalBeePrivacy.current
     val properties = DialogProperties(
         dismissOnClickOutside = false, usePlatformDefaultWidth = false,
         securePolicy = SecureFlagPolicy.SecureOn,
     )
     ReturnDialog(ui::back, properties, sheet = true) {
+        val focus = LocalFocusManager.current
+        LaunchedEffect(privacy?.allowed) {
+            if (privacy?.allowed == false) focus.clearFocus(force = true)
+        }
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-            Box(Modifier.fillMaxSize().systemBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.fillMaxSize().beeProtected(privacy).systemBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
                 Surface(Modifier.fillMaxWidth().fillMaxHeight(.95f), color = Paper,
                     shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)) {
                     Column {
@@ -180,6 +231,9 @@ private fun LocalSheet(ui: BeeLocalState, panel: BeePane) {
                             } else when (panel) {
                                 is BeePane.Edit -> LocalEditor(ui, panel)
                                 is BeePane.Detail -> LocalDetail(ui, panel.row)
+                                is BeePane.Lens -> LocalLens(ui, panel)
+                                is BeePane.Move -> LocalMove(ui, panel.ids)
+                                is BeePane.Poster -> LocalPoster(ui, panel)
                                 is BeePane.Wallet -> LocalWalletEditor(ui, panel.wallet)
                                 is BeePane.Reconcile -> LocalReconcile(ui, panel.wallet)
                                 is BeePane.Book -> LocalBookEditor(ui, panel.book)

@@ -123,6 +123,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
                     ui,
                     "负数表示欠款，正数表示可用资产。调整期初余额会改变所有历史日期的估算净值。",
                 );
+                wealth::account_fields(ui, &mut e.account);
             }
             Target::Reconcile(_) => {
                 title(ui, "余额对账");
@@ -134,7 +135,15 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
                     "请填写实际余额，欠款填负数",
                     16,
                 );
-                muted(ui, "将差额记为一笔余额调整，保留原流水，排除统计和预算。");
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut e.account.adjust_opening, false, "生成平账流水");
+                    ui.selectable_value(&mut e.account.adjust_opening, true, "仅修改期初余额");
+                });
+                if e.account.adjust_opening {
+                    muted(ui, "仅修正期初，不新增流水。所有历史日期的余额将随之改变。");
+                } else {
+                    muted(ui, "差额将记为一笔余额调整，不计入统计和预算。");
+                }
             }
             Target::Rate => {
                 title(ui, "手工汇率");
@@ -154,7 +163,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
                     "例如 7.2000",
                     15,
                 );
-                muted(ui, "正数，最多四位小数。更新汇率影响当下资产估值和未来交易，保留历史交易折算金额。清空可移除未使用的汇率。");
+                muted(ui, "正数，最多四位小数。更新汇率影响资产估值和未来周期计划，保留历史交易折算金额。清空可移除未使用的汇率。");
             }
             Target::Category(index) => {
                 title(
@@ -235,7 +244,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
                             book.limits.get(&e.name).copied()
                         };
                         e.value = current
-                            .map(|n| number(n, scale(&book.currency)))
+                            .map(|n| number(n, local::places(n, &book.currency)))
                             .unwrap_or_default();
                     }
                 } else {
@@ -320,15 +329,19 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
     });
 }
 
-pub(super) fn assets(ui: &mut Ui, book: &LocalBook, p: &Profile, a: &mut Action) {
+pub(super) fn assets(
+    ui: &mut Ui,
+    book: &LocalBook,
+    p: &Profile,
+    state: &mut Wealth,
+    synthetic: bool,
+    a: &mut Action,
+) {
     card(ui, |ui| {
         net(ui, book, &p.balances);
         muted(
             ui,
-            format!(
-                "本位币 {}  ·  所有已入账流水  ·  负余额列为负债。",
-                book.currency
-            ),
+            format!("本位币 {}  ·  截至今天  ·  负余额列为负债。", book.currency),
         );
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "＋  新建账户") {
@@ -342,7 +355,13 @@ pub(super) fn assets(ui: &mut Ui, book: &LocalBook, p: &Profile, a: &mut Action)
             }
         });
     });
-    let render = |ui: &mut Ui, i: usize, a: &mut Action| {
+    if let Some(change) = state.fx.ui(ui, book, synthetic) {
+        go(a, Command::ExchangeRates(change));
+    }
+    wealth::dashboard(ui, book, p, state, a);
+    let visible = wealth::visible(book, state);
+    let render = |ui: &mut Ui, index: usize, a: &mut Action| {
+        let i = visible[index];
         let (account, balance) = (&book.accounts[i], &p.balances[i]);
         ui.push_id(i, |ui| {
             card(ui, |ui| {
@@ -362,6 +381,7 @@ pub(super) fn assets(ui: &mut Ui, book: &LocalBook, p: &Profile, a: &mut Action)
                         }
                     }
                 });
+                wealth::info(ui, account, balance.amount);
                 muted(
                     ui,
                     format!(
@@ -372,12 +392,22 @@ pub(super) fn assets(ui: &mut Ui, book: &LocalBook, p: &Profile, a: &mut Action)
                     ),
                 );
                 ui.horizontal_wrapped(|ui| {
+                    if button(ui, "余额走势") {
+                        go(a, Command::InspectAccount(account.name.clone()));
+                    }
                     if button(ui, "账户流水") {
                         *a = Action::Find(Filter {
                             account: account.name.clone(),
                             all_dates: true,
                             ..Default::default()
                         });
+                    }
+                    if account.kind == 4
+                        && balance.amount < 0
+                        && !account.hidden
+                        && button(ui, "记还款")
+                    {
+                        go(a, Command::Repay(i));
                     }
                     if button(ui, "调整余额") {
                         go(a, Command::Start(Target::Reconcile(i)));
@@ -398,7 +428,7 @@ pub(super) fn assets(ui: &mut Ui, book: &LocalBook, p: &Profile, a: &mut Action)
             })
         });
     };
-    pairs(ui, book.accounts.len().min(p.balances.len()), a, render);
+    pairs(ui, visible.len(), a, render);
 }
 
 fn pairs(ui: &mut Ui, len: usize, a: &mut Action, render: impl Fn(&mut Ui, usize, &mut Action)) {
@@ -418,6 +448,7 @@ fn pairs(ui: &mut Ui, len: usize, a: &mut Action, render: impl Fn(&mut Ui, usize
 }
 
 pub(super) fn categories(ui: &mut Ui, book: &LocalBook, desk: &mut Desk, a: &mut Action) {
+    use super::super::operations::{Facet, Run};
     let kind = desk.category_kind.get_or_insert(Kind::Expense);
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(kind, Kind::Expense, "支出");
@@ -425,8 +456,12 @@ pub(super) fn categories(ui: &mut Ui, book: &LocalBook, desk: &mut Desk, a: &mut
         if primary(ui, "＋  新建分类") {
             go(a, Command::Start(Target::Category(None)));
         }
-        muted(ui, "拖动左侧图标排序，点分类名称查看账单。");
+        muted(ui, "拖动图标排序，点名称查看分类收支与明细。");
     });
+    let mut uses = std::collections::BTreeMap::<&str, usize>::new();
+    for row in book.rows.iter().filter(|r| r.kind == *kind) {
+        *uses.entry(row.category.as_str()).or_default() += 1;
+    }
     let indexes: Vec<_> = book
         .categories
         .iter()
@@ -454,13 +489,17 @@ pub(super) fn categories(ui: &mut Ui, book: &LocalBook, desk: &mut Desk, a: &mut
                     if drag.drag_started() {
                         desk.drag_category = Some(i);
                     }
+                    let facet = Facet::Category(cat.kind, cat.name.clone());
                     if ui.link(cat.label()).clicked() {
-                        *a = Action::Find(Filter {
-                            kind: Some(cat.kind),
-                            category: cat.name.clone(),
-                            all_dates: true,
-                            ..Default::default()
-                        });
+                        *a = Action::Tool(Run::Inspect(facet.clone()));
+                    }
+                    let count = uses.get(cat.name.as_str()).copied().unwrap_or_default();
+                    muted(ui, format!("直属 {count} 笔"));
+                    if button(ui, "记一笔") {
+                        *a = Action::Tool(Run::Preset(facet.clone()));
+                    }
+                    if button(ui, "迁移记录") {
+                        *a = Action::Tool(Run::Migrate(facet));
                     }
                     if button(ui, "编辑") {
                         go(a, Command::Start(Target::Category(Some(i))));
@@ -504,6 +543,13 @@ pub(super) fn categories(ui: &mut Ui, book: &LocalBook, desk: &mut Desk, a: &mut
 }
 
 pub(super) fn tags(ui: &mut Ui, book: &LocalBook, a: &mut Action) {
+    use super::super::operations::{Facet, Run};
+    let mut uses = std::collections::BTreeMap::<&str, usize>::new();
+    for row in &book.rows {
+        for tag in &row.tags {
+            *uses.entry(tag.as_str()).or_default() += 1;
+        }
+    }
     if primary(ui, "＋  新建标签") {
         go(a, Command::Start(Target::Tag(None)));
     }
@@ -518,11 +564,15 @@ pub(super) fn tags(ui: &mut Ui, book: &LocalBook, a: &mut Action) {
                         .button(RichText::new(format!("#{}", tag.name)).color(tint(ui, tag.color)))
                         .clicked()
                     {
-                        *a = Action::Find(Filter {
-                            tag: tag.name.clone(),
-                            all_dates: true,
-                            ..Default::default()
-                        });
+                        *a = Action::Tool(Run::Inspect(Facet::Tag(tag.name.clone())));
+                    }
+                    let count = uses.get(tag.name.as_str()).copied().unwrap_or_default();
+                    muted(ui, format!("{count} 笔"));
+                    if button(ui, "记一笔") {
+                        *a = Action::Tool(Run::Preset(Facet::Tag(tag.name.clone())));
+                    }
+                    if button(ui, "迁移记录") {
+                        *a = Action::Tool(Run::Migrate(Facet::Tag(tag.name.clone())));
                     }
                     if button(ui, "编辑") {
                         go(a, Command::Start(Target::Tag(Some(i))));
@@ -619,7 +669,8 @@ pub(super) fn plans(ui: &mut Ui, book: &LocalBook, a: &mut Action) {
                     );
                     muted(
                         ui,
-                        format!("{}{}", CYCLES[p.cycle as usize], row.kind.label()),
+                        if p.interval <= 1 { format!("{}{}", CYCLES[p.cycle as usize], row.kind.label()) }
+                        else { format!("每 {} {} · {}",p.interval,["天","周","月","年"][p.cycle as usize],row.kind.label()) },
                     );
                     muted(ui, row.account_label());
                 });
@@ -629,18 +680,36 @@ pub(super) fn plans(ui: &mut Ui, book: &LocalBook, a: &mut Action) {
                 if let Some(d) = p.until {
                     pair(ui, "结束日期 · 含当天", &d.to_string());
                 }
+                let blocked = book.accounts.iter().any(|a| a.hidden && row.uses(&a.name));
+                if !p.enabled && book.plan_conflicts.contains(&p.id) {
+                    if let Some(day) = p.next() {
+                        ui.colored_label(expense(ui), format!(
+                            "{day} 的周期流水内容不符或存在多份，已暂停。原流水和小票均保留。请核对后恢复，恢复会跳过已过日期。"
+                        ));
+                    }
+                }
                 if p.enabled {
-                    if let Some(d) = p.next() {
-                        pair(ui, "下次入账", &format!("{d}  {}", p.clock));
+                    let mut future = p.clone();
+                    let mut times = Vec::new();
+                    for _ in 0..4 {
+                        let Some(date) = future.next() else { break };
+                        times.push(date.to_string());
+                        let Some(index) = future.index.checked_add(1) else { break };
+                        future.index = index;
+                    }
+                    if let Some((date, later)) = times.split_first() {
+                        pair(ui, "下次入账", &format!("{date}  {}", p.clock));
+                        if !later.is_empty() { muted(ui, format!("随后  {}", later.join(" · "))); }
                     }
                 } else if p.next().is_none() {
                     muted(ui, "已结束，可修改日期后恢复。");
+                } else if blocked {
+                    muted(ui, "已暂停 · 请先恢复关联的隐藏账户，或编辑计划改用其他账户。");
                 } else {
                     muted(ui, "已暂停");
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if p.next().is_some() && button(ui, if p.enabled { "暂停" } else { "恢复" })
-                    {
+                    if p.next().is_some() && ui.add_enabled(p.enabled || !blocked, Button::new(if p.enabled { "暂停" } else { "恢复" }).min_size(vec2(0.,30.))).clicked() {
                         go(a, Command::Pause(i));
                     }
                     if button(ui, "编辑") {

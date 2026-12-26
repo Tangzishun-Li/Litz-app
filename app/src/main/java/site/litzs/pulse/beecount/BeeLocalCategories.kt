@@ -16,8 +16,9 @@ import kotlin.math.roundToInt
 
 internal fun LazyListScope.localGroups(ui: BeeLocalState) {
     val book = ui.book
+    val counts = book.entries.groupingBy { it.kind to it.category }.eachCount()
     item {
-        Notice("长按同级分类后上下拖动可排序，也可用左右箭头。点分类查看对应流水。")
+        Notice("点分类查看明细、子分类占比和迁移选项。长按拖动同级分类或使用左右箭头排序。")
         LocalChip("补齐常用分类") {
             val groups = book.categories.toMutableList()
             beeTemplates().forEach { cat ->
@@ -38,6 +39,8 @@ internal fun LazyListScope.localGroups(ui: BeeLocalState) {
         items(ordered, key = { "category-${it.kind}-${it.name}" }) { group ->
             val siblings = groups.filter { it.parent == group.parent }
             val position = siblings.indexOf(group)
+            val count = (counts[group.kind to group.name] ?: 0) + groups
+                .filter { it.parent == group.name }.sumOf { counts[it.kind to it.name] ?: 0 }
             fun move(target: Int) {
                 if (target !in siblings.indices || target == position) return
                 val changes = siblings.reposition(position, target).iterator()
@@ -61,11 +64,14 @@ internal fun LazyListScope.localGroups(ui: BeeLocalState) {
                     )
                 }
             PanelBox(modifier = reorder, pad = 11, click = {
-                ui.flow(BeeFind(kind = group.kind, category = group.name, includeChildren = true))
+                ui.open(BeePane.Lens(category = group))
             }) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Badge(beeIcons[group.icon], beeColors[group.color], beeSurfaces[group.color], 34.dp)
-                    Strong(group.name, 15, modifier = Modifier.weight(1f), lines = 3)
+                    Column(Modifier.weight(1f)) {
+                        Strong(group.name, 15, lines = 3)
+                        Small("$count 笔")
+                    }
                     if (position > 0) Tool(Mark.BACK, "向上移") { move(position - 1) }
                     if (position < siblings.lastIndex) Tool(Mark.NEXT, "向下移") { move(position + 1) }
                     Tool(Mark.EDIT, "编辑分类", bg = Paper) { ui.open(BeePane.Group(group, kind)) }
@@ -113,6 +119,9 @@ internal fun LocalGroupEditor(ui: BeeLocalState, edit: BeePane.Group) {
         ui.update(next, "已保存分类")
     }
     if (original == null) return
+    BeeAction("查看明细与迁移", Modifier.fillMaxWidth(), SoftSea, Tide) {
+        ui.open(BeePane.Lens(category = original))
+    }
     if (!linked && children.isEmpty()) {
         BeeAction("删除分类", Modifier.fillMaxWidth(), SoftOrange, Copper) {
             ui.confirm("确认删除「${original.name}」及其预算？") {
@@ -124,9 +133,7 @@ internal fun LocalGroupEditor(ui: BeeLocalState, edit: BeePane.Group) {
     if (targets.isNotEmpty()) {
         Section("合并与迁移")
         Small("合并后会迁移相关流水、子分类和周期记账。仅保留目标分类的预算。", lines = 4)
-        LocalGrid(targets) { cat, m ->
-            LocalChip(cat.label, cat == target, m, cat.color) { target = cat }
-        }
+        LocalChoices(targets, { it.label }, { it == target }, { it.color }) { target = it }
         BeeAction("合并到所选分类", Modifier.fillMaxWidth(), SoftOrange, Copper, target != null) {
             val selected = target ?: return@BeeAction
             ui.confirm("将「${original.name}」并入「${selected.name}」，原分类及其预算将被移除。") {
@@ -157,7 +164,7 @@ internal fun LazyListScope.localLabels(ui: BeeLocalState) {
         if (book.tags.isEmpty()) Small("可为一笔交易添加多个标签。点标签可查看相关的全部流水。", lines = 4)
     }
     items(book.tags, key = { "label-${it.name}" }) { tag ->
-        PanelBox(pad = 13, click = { ui.flow(BeeFind(tag = tag.name)) }) {
+        PanelBox(pad = 13, click = { ui.open(BeePane.Lens(tag = tag)) }) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Dot(beeColors[tag.color], 12)
                 Strong(tag.name, 16, modifier = Modifier.weight(1f), lines = 3)
@@ -188,7 +195,29 @@ internal fun LocalTagEditor(ui: BeeLocalState, original: BeeLocalTag?) {
         }
         ui.update(next, "已保存标签")
     }
-    if (original != null) BeeAction("删除标签", Modifier.fillMaxWidth(), SoftOrange, Copper) {
+    if (original == null) return
+    BeeAction("查看明细与迁移", Modifier.fillMaxWidth(), SoftSea, Tide) { ui.open(BeePane.Lens(tag = original)) }
+    val targets = book.tags.filterNot { it == original }
+    if (targets.isNotEmpty()) {
+        var merge by remember { mutableStateOf(false) }
+        var target by remember { mutableStateOf<BeeLocalTag?>(null) }
+        LocalToggle("合并标签并移除原标签", merge) { merge = it }
+        if (merge) {
+            LocalChoices(targets, { it.name }, { it == target }, { it.color }) { target = it }
+            val count = book.entries.count { original.name in it.tags }
+            val rules = book.schedules.count { original.name in it.template.tags }
+            BeeAction("核对合并", Modifier.fillMaxWidth(), SoftOrange, Copper, target != null) {
+                val chosen = target ?: return@BeeAction
+                val next = book.copy(tags = targets).mapRows { row ->
+                    row.copy(tags = row.tags.map { if (it == original.name) chosen.name else it }.distinct())
+                }
+                ui.confirm("把「${original.name}」并入「${chosen.name}」并移除原标签。涉及 $count 笔流水和 $rules 个周期任务，重复标签只保留一个。") {
+                    ui.update(next, "已合并标签并更新关联记录")
+                }
+            }
+        }
+    }
+    BeeAction("删除标签", Modifier.fillMaxWidth(), SoftOrange, Copper) {
         ui.confirm("删除「${original.name}」并解除与流水及周期任务的关联？原流水会保留。") {
             val next = book.copy(tags = book.tags - original).mapRows { it.copy(tags = it.tags - original.name) }
             ui.update(next, "已删除标签")

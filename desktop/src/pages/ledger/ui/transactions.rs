@@ -1,8 +1,9 @@
 use super::super::local::exact_money as money;
+use super::super::operations::{Run, TaskKind};
 use super::super::workspace::Target;
 use super::home::go;
 use super::*;
-use chrono::Local;
+use chrono::{Datelike, Days, Local};
 use std::collections::BTreeMap;
 
 pub(super) fn dates(ui: &mut Ui, f: &mut Filter) {
@@ -16,6 +17,18 @@ pub(super) fn dates(ui: &mut Ui, f: &mut Filter) {
             f.date_from = Local::now().date_naive().to_string();
             f.date_to = f.date_from.clone();
             f.all_dates = false;
+        }
+        let today = Local::now().date_naive();
+        for (name, first) in [
+            ("近 7 天", today - Days::new(6)),
+            ("近 30 天", today - Days::new(29)),
+            ("今年", today.with_ordinal(1).unwrap_or(today)),
+        ] {
+            if button(ui, name) {
+                f.date_from = first.to_string();
+                f.date_to = today.to_string();
+                f.all_dates = false;
+            }
         }
         if button(ui, "跨全部账期") {
             f.date_from.clear();
@@ -102,7 +115,9 @@ pub(super) fn list(
 ) {
     let f = &v.query.filter;
     ui.horizontal_wrapped(|ui| {
-        if primary(ui, "筛选与搜索") {
+        if primary(ui, "筛选与搜索")
+            || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        {
             *a = Action::Filter;
         }
         if button(ui, "本期流水") {
@@ -119,6 +134,10 @@ pub(super) fn list(
                 rent: true,
                 ..Default::default()
             });
+        }
+        // ComboBox allocates its own frame before a wrapping layout can break the row.
+        if ui.available_size_before_wrap().x < 150. {
+            ui.end_row();
         }
         let mut order = f.sort;
         let sorts = ["时间倒序", "时间正序", "金额从大到小", "金额从小到大"];
@@ -143,7 +162,8 @@ pub(super) fn list(
             });
         }
     });
-    let filtered = f.all_dates
+    let filtered = f.extra != Default::default()
+        || f.all_dates
         || f.rent
         || f.kind.is_some()
         || [
@@ -192,6 +212,9 @@ pub(super) fn list(
             if !f.low.is_empty() || !f.high.is_empty() {
                 muted(ui, format!("金额 {} — {}", f.low, f.high));
             }
+            for label in f.extra.labels() {
+                muted(ui, label);
+            }
             if !search.trim().is_empty() {
                 muted(ui, "已应用顶部搜索条件");
             }
@@ -217,24 +240,56 @@ pub(super) fn list(
             muted(ui, "按分类、标签、备注匹配");
         }
         if !matched.is_empty() {
+            if ui.available_size_before_wrap().x < 200. {
+                ui.end_row();
+            }
             if button(ui, "选中已展开") {
                 desk.selected
                     .extend(matched.iter().take(shown).map(|&i| page.rows[i].id.clone()));
             }
-            if !desk.selected.is_empty() {
-                muted(ui, format!("已选 {} 笔", desk.selected.len()));
-                if button(ui, "批量改分类") {
-                    go(a, Command::Start(Target::Batch(false)));
-                }
-                if button(ui, "批量删除") {
-                    go(a, Command::Start(Target::Batch(true)));
-                }
-                if button(ui, "取消选择") {
-                    desk.selected.clear();
+            if matched.len() > shown && button(ui, "全选匹配项") {
+                desk.selected.clone_from(&cached.ids);
+            }
+            if button(ui, "反选已展开") {
+                for &index in matched.iter().take(shown) {
+                    let key = &page.rows[index].id;
+                    if !desk.selected.remove(key) {
+                        desk.selected.insert(key.clone());
+                    }
                 }
             }
         }
     });
+    if !desk.selected.is_empty() {
+        let total: Amount = matched
+            .iter()
+            .map(|&i| &page.rows[i])
+            .filter(|r| desk.selected.contains(&r.id))
+            .map(|r| r.base(&book.currency))
+            .sum();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("已选 {} 笔", desk.selected.len()));
+            muted(
+                ui,
+                format!("金额合计 {} · 含转账", money(total, &book.currency)),
+            );
+            if primary(ui, "批量修改") {
+                *a = Action::Tool(Run::Batch(TaskKind::Edit));
+            }
+            if button(ui, "批量复制") {
+                *a = Action::Tool(Run::Batch(TaskKind::Copy));
+            }
+            if button(ui, "移动到账本") {
+                *a = Action::Tool(Run::Batch(TaskKind::Move));
+            }
+            if button(ui, "批量删除") {
+                go(a, Command::Start(Target::Batch(true)));
+            }
+            if button(ui, "取消选择") {
+                desk.selected.clear();
+            }
+        });
+    }
     if matched.is_empty() {
         card(ui, |ui| {
             title(ui, "没有匹配的流水");
@@ -261,6 +316,19 @@ pub(super) fn list(
             ui.horizontal_wrapped(|ui| {
                 ui.strong(day.to_string());
                 muted(ui, format!("{count} 笔"));
+                if ui
+                    .link("选中当天")
+                    .on_hover_text("选择该日期全部匹配流水，含未展开项")
+                    .clicked()
+                {
+                    desk.selected.extend(
+                        matched
+                            .iter()
+                            .map(|&i| &page.rows[i])
+                            .filter(|row| Zone::Local.show(row.at).date() == day)
+                            .map(|row| row.id.clone()),
+                    );
+                }
                 if income > 0 {
                     ui.colored_label(ink(ui), format!("收入 {}", money(income, &book.currency)));
                 }
@@ -336,8 +404,8 @@ pub(super) fn list(
                             if row.kind != Kind::Transfer {
                                 ui.label(row.category_label());
                             }
-                            if book.receipts.contains_key(&row.id) {
-                                muted(ui, "有小票");
+                            if let Some(pic) = book.receipts.get(&row.id) {
+                                muted(ui, format!("小票 {} 张", pic.count()));
                             }
                             actions(ui, row, index, f, a);
                         });
@@ -392,11 +460,23 @@ fn actions(ui: &mut Ui, row: &Row, index: usize, f: &Filter, a: &mut Action) {
             go(a, Command::Duplicate(row.id.clone()));
             ui.close_menu();
         }
+        if ui.button("移动到账本").clicked() {
+            *a = Action::Tool(Run::MoveOne(row.id.clone()));
+            ui.close_menu();
+        }
+        if ui.button("用这笔创建周期计划").clicked() {
+            *a = Action::Tool(Run::Repeat(row.id.clone()));
+            ui.close_menu();
+        }
         if row.kind != Kind::Transfer
             && !row.category.is_empty()
             && ui.button("查看此类流水").clicked()
         {
+            let mut extra = f.extra.clone();
+            extra.no_category = false;
+            extra.children = false;
             *a = Action::Find(Filter {
+                extra,
                 category: row.category.clone(),
                 kind: Some(row.kind),
                 ..f.clone()
@@ -405,7 +485,11 @@ fn actions(ui: &mut Ui, row: &Row, index: usize, f: &Filter, a: &mut Action) {
         }
         for tag in &row.tags {
             if ui.button(format!("筛选 #{tag}")).clicked() {
+                let mut extra = f.extra.clone();
+                extra.no_tag = false;
+                extra.tags.clear();
                 *a = Action::Find(Filter {
+                    extra,
                     tag: tag.clone(),
                     ..f.clone()
                 });
@@ -464,8 +548,8 @@ fn compact(
         details.push(row.note.replace(['\r', '\n'], " "));
     }
     details.extend(row.tags.iter().map(|t| format!("#{t}")));
-    if book.receipts.contains_key(&row.id) {
-        details.push("有小票".to_owned());
+    if let Some(pic) = book.receipts.get(&row.id) {
+        details.push(format!("小票 {} 张", pic.count()));
     }
     if row.kind != Kind::Transfer && (row.no_stats || row.no_budget) {
         details.push(exclusions(row).to_owned());
@@ -531,5 +615,172 @@ fn compact(
             *a = Action::Detail(index);
         }
         actions(ui, row, index, f, a);
+    });
+}
+
+fn choice(ui: &mut Ui, value: &mut Option<bool>, labels: [&str; 3]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(labels[0]);
+        ui.selectable_value(value, None, "全部");
+        ui.selectable_value(value, Some(true), labels[1]);
+        ui.selectable_value(value, Some(false), labels[2]);
+    });
+}
+
+fn criteria_general(ui: &mut Ui, f: &mut Filter, book: &LocalBook) {
+    input(
+        ui,
+        "关键词",
+        &mut f.text,
+        "备注、分类、账户、标签或完整流水编号",
+        150,
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut f.extra.note_only, "只搜备注");
+        ui.checkbox(&mut f.extra.words, "空格分词，全部满足");
+        ui.checkbox(&mut f.rent, "只看租金");
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut f.kind, None, "全部");
+        for kind in [Kind::Expense, Kind::Income, Kind::Transfer] {
+            if ui
+                .selectable_value(&mut f.kind, Some(kind), kind.label())
+                .changed()
+            {
+                f.category.clear();
+                f.extra.children = false;
+                f.extra.no_category = false;
+            }
+        }
+    });
+    let codes: Vec<_> = std::iter::once(&book.currency)
+        .chain(book.rates.keys())
+        .map(|s| (s.clone(), s.clone()))
+        .collect();
+    if codes.len() > 1 {
+        select(ui, "原币", &mut f.extra.currency, &codes, "全部币种");
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("金额范围");
+        ui.selectable_value(&mut f.extra.native, false, "按原币");
+        ui.selectable_value(
+            &mut f.extra.native,
+            true,
+            format!("按本位币 {}", book.currency),
+        );
+    });
+    ui.columns(2, |cols| {
+        input(&mut cols[0], "最低金额 · 含", &mut f.low, "不限", 15);
+        input(&mut cols[1], "最高金额 · 含", &mut f.high, "不限", 15);
+    });
+    dates(ui, f);
+}
+
+fn criteria_labels(ui: &mut Ui, f: &mut Filter, book: &LocalBook) {
+    if f.kind != Some(Kind::Transfer) {
+        let items: Vec<_> = book
+            .categories
+            .iter()
+            .filter(|c| f.kind.is_none_or(|k| k == c.kind))
+            .map(|c| (c.name.clone(), c.label()))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        select(ui, "分类", &mut f.category, &items, "全部分类");
+        ui.horizontal_wrapped(|ui| {
+            if !f.category.is_empty() {
+                f.extra.no_category = false;
+                ui.checkbox(&mut f.extra.children, "包含子分类");
+            } else {
+                f.extra.children = false;
+                ui.checkbox(&mut f.extra.no_category, "仅未分类");
+            }
+        });
+    }
+    let accounts: Vec<_> = book
+        .accounts
+        .iter()
+        .map(|account| {
+            (
+                account.name.clone(),
+                format!(
+                    "{} · {}{}",
+                    account.name,
+                    account.currency,
+                    if account.hidden { " · 已隐藏" } else { "" }
+                ),
+            )
+        })
+        .collect();
+    select(
+        ui,
+        "账户 · 含转入和转出",
+        &mut f.account,
+        &accounts,
+        "全部账户",
+    );
+    if f.account.is_empty() {
+        ui.checkbox(&mut f.extra.no_account, "仅无账户");
+    } else {
+        f.extra.no_account = false;
+    }
+    if !f.tag.is_empty() {
+        f.extra.tags.insert(std::mem::take(&mut f.tag));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("标签");
+        if f.extra.tags.len() > 1 {
+            ui.selectable_value(&mut f.extra.all_tags, false, "任一");
+            ui.selectable_value(&mut f.extra.all_tags, true, "同时包含");
+        }
+        if ui.checkbox(&mut f.extra.no_tag, "仅无标签").changed() {
+            f.extra.tags.clear();
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for t in &book.tags {
+            let selected = f.extra.tags.contains(&t.name);
+            if ui
+                .selectable_label(selected, format!("#{}", t.name))
+                .clicked()
+            {
+                if selected {
+                    f.extra.tags.remove(&t.name);
+                } else {
+                    f.extra.tags.insert(t.name.clone());
+                    f.extra.no_tag = false;
+                }
+            }
+        }
+    });
+    choice(ui, &mut f.extra.receipt, ["小票", "有", "无"]);
+    choice(ui, &mut f.extra.stats, ["统计", "计入", "未计入"]);
+    choice(ui, &mut f.extra.budget, ["预算", "计入", "未计入"]);
+    muted(ui, "转账不计收支与预算。预算仅统计未排除的支出。");
+}
+
+pub(super) fn advanced(ui: &mut Ui, f: &mut Filter, book: &LocalBook, a: &mut Action) {
+    card(ui, |ui| {
+        title(ui, "筛选流水");
+        if ui.available_width() >= 780. {
+            ui.columns(2, |cols| {
+                criteria_general(&mut cols[0], f, book);
+                criteria_labels(&mut cols[1], f, book);
+            });
+        } else {
+            criteria_general(ui, f, book);
+            criteria_labels(ui, f, book);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if primary(ui, "查询流水")
+                || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
+            {
+                *a = Action::Find(f.clone());
+            }
+            if button(ui, "重置条件") {
+                *f = Filter::default();
+            }
+            muted(ui, "Ctrl + Enter 查询");
+        });
     });
 }

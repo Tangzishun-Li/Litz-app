@@ -324,9 +324,83 @@ class BeeJourneyTest {
         assertNotNull(fake.saved!!.pending)
     }
 
+    @Test fun localUpgradePreservesOldCardsThenProtectsIntervalsAndNewWalletTypes() {
+        val sample = localLibrary(hidden = false)
+        val old = sample.active.copy(cards = listOf("净资产", "本期收支"), summaryStyle = 0)
+        val oldData = BeeLocalJson.encode(sample.replacing(old))
+        oldData.remove("cardLead")
+        oldData.remove("cardNotifiedOn")
+        val original = oldData.getJSONArray("books").getJSONObject(0)
+        original.remove("summaryStyle")
+        original.getJSONArray("schedules").getJSONObject(0).remove("interval")
+        assertEquals(1, original.getInt("schema"))
+        val read = BeeLocalJson.library(oldData)
+        assertEquals(old, read.active)
+        assertEquals(1, read.active.toJson().getInt("schema"))
+        assertEquals(1, BeeLocalJson.encode(read).getInt("schema"))
+        assertEquals(2, BeeBookData().toJson().getInt("schema"))
+
+        val next = java.time.LocalDate.of(2026, 1, 31)
+        val plan = old.schedules.single().copy(interval = 2, next = next, anchor = 31)
+        val revised = old.copy(schedules = listOf(plan))
+        val extended = read.replacing(revised).copy(cardLead = 2)
+        val encoded = BeeLocalJson.encode(extended)
+        assertEquals(2, encoded.getInt("schema"))
+        assertEquals(2, revised.toJson().getInt("schema"))
+        val loaded = BeeLocalJson.library(encoded)
+        assertEquals(extended, loaded)
+        assertEquals(next.plusMonths(2), loaded.active.schedules.single().following())
+        val wallet = BeeWallet("合成车辆", "CNY", type = "车辆")
+        assertEquals(2, old.copy(accounts = old.accounts + wallet).toJson().getInt("schema"))
+        encoded.put("schema", 3)
+        assertTrue(runCatching { BeeLocalJson.library(encoded) }.isFailure)
+        assertEquals(1, read.active.schedules.single().interval)
+    }
+
+    @Test fun bundlePreviewKeepsTheSourceAndPausesRecoveredPlansBeforeSaving() {
+        val original = localLibrary(hidden = false)
+        val incoming = original.active.copy(schedules = original.active.schedules.map { it.copy(interval = 2) })
+        val item = BeeBundleItem(incoming.name, "copy-1", incoming, "")
+        val bad = BeeBundleItem("不能恢复的合成账本", "copy-2", null, "")
+        val preview = BeeBundlePreview("desktop", "UTC", "2026-04-17", listOf(item, bad))
+        val before = BeeLocalJson.encode(original).toString()
+        assertTrue(runCatching { preview.apply(original, setOf(item.id, bad.id)) }.isFailure)
+        assertEquals(before, BeeLocalJson.encode(original).toString())
+        val restored = preview.apply(original, setOf(item.id))
+        assertEquals(2, restored.books.size)
+        assertEquals(original.active, restored.books.first())
+        assertTrue(original.active.schedules.single().active)
+        assertFalse(restored.active.schedules.single().active)
+        assertEquals(2, restored.active.schedules.single().interval)
+        assertTrue(runCatching { preview.apply(restored, setOf(item.id)) }.isFailure)
+        assertEquals(before, BeeLocalJson.encode(original).toString())
+    }
+
+    @Test fun savingAfterACardReminderKeepsItsMarkerButRejectsAConcurrentLedgerChange() {
+        withLocalVault(hidden = false) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            runBlocking {
+                val before = requireNotNull(BeeLocalVault.read(context))
+                val marker = "2026-04-17"
+                BeeLocalVault.save(context, before.copy(cardNotifiedOn = marker))
+                val updated = BeeLocalVault.save(context, before.copy(hidden = true), previous = before)
+                assertEquals(marker, updated.cardNotifiedOn)
+                assertTrue(updated.hidden)
+
+                val changed = updated.replacing(updated.active.copy(name = "另一笔合成修改"))
+                val latest = BeeLocalVault.save(context, changed)
+                val stale = runCatching {
+                    BeeLocalVault.save(context, updated.copy(hidden = false), previous = updated)
+                }.exceptionOrNull()
+                assertTrue(stale is BeeRevisionConflict)
+                assertEquals(latest, BeeLocalVault.read(context))
+            }
+        }
+    }
+
     @Test fun localHiddenModeLocksPrefilledEditorsAndRestoresOriginalData() {
         withLocalVault(hidden = true) {
-            ui.setContent { BeeLocalDesk(0L, {}, {}) }
+            ui.setContent { BeeLocalDesk(0L, consumed = {}, cloud = {}) }
             waitFor(hasText("合成账本"))
             assertTrue(ui.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isNotEmpty())
             ui.onNodeWithContentDescription("显示金额").assertExists()
@@ -393,7 +467,7 @@ class BeeJourneyTest {
 
     @Test fun localHiddenModeHidesAndLocksExistingFilterAmountPrefill() {
         withLocalVault(hidden = false) {
-            ui.setContent { BeeLocalDesk(0L, {}, {}) }
+            ui.setContent { BeeLocalDesk(0L, consumed = {}, cloud = {}) }
             waitFor(hasText("合成账本"))
             openLocalArea("FLOW")
             waitFor(hasText("筛选与搜索"))
@@ -447,6 +521,8 @@ class BeeJourneyTest {
             val wallet = BeePane.Wallet(book.accounts.first())
             val reconcile = BeePane.Reconcile(book.accounts.first())
             val entry = BeePane.Edit(row = book.entries.single())
+            val repayment = BeePane.Edit(repayment = book.accounts.first())
+            val cover = BeePane.Book(book.copy(cover = "合成账本说明"))
             val total = BeePane.Limit()
             val category = BeePane.Limit(book.categories.first { it.budget > 0L })
             val blankEntry = BeePane.Edit()
@@ -460,7 +536,7 @@ class BeeJourneyTest {
                 assertTrue(state.requiresVisibleAmounts(category))
                 assertFalse(state.requiresVisibleAmounts(blankEntry))
                 assertFalse(state.requiresVisibleAmounts(blankWallet))
-                for (pane in listOf(existing, entry, wallet, reconcile, total, category)) {
+                for (pane in listOf(existing, entry, wallet, reconcile, repayment, cover, total, category)) {
                     state.open(pane)
                     assertNull(state.pane)
                     assertEquals(BEE_HIDDEN_EDIT_HINT, state.problem)
@@ -477,7 +553,7 @@ class BeeJourneyTest {
             ui.waitUntil(15_000) { state.hidden == false && !state.busy }
             ui.waitForIdle()
             ui.runOnIdle {
-                for (pane in listOf(existing, entry, wallet, reconcile, total, category)) {
+                for (pane in listOf(existing, entry, wallet, reconcile, repayment, cover, total, category)) {
                     assertFalse(state.requiresVisibleAmounts(pane))
                     state.open(pane)
                     assertEquals(pane, state.pane)
