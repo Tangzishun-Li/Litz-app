@@ -332,7 +332,10 @@ impl Service {
             "暂无"
         };
         ui.label(format!("下笔推荐 · {choice}"));
-        let last = self.last_delivered.as_deref().filter(|s| v2 && !s.is_empty());
+        let last = self
+            .last_delivered
+            .as_deref()
+            .filter(|s| v2 && !s.is_empty());
         if let Some(id) = last {
             let when = time(self.last_delivered_at);
             quiet(ui, format!("最近实际交付 · {id} · {when}"));
@@ -395,7 +398,10 @@ impl Route {
         let streams = self.active_streams;
         let busy = if self.busy { " · 占用" } else { "" };
         quiet(ui, format!("读取 {reads} 次 · 读取量 {bytes} B"));
-        quiet(ui, format!("业务交付 {delivered} B · {streams} 路在传{busy}"));
+        quiet(
+            ui,
+            format!("业务交付 {delivered} B · {streams} 路在传{busy}"),
+        );
     }
 }
 
@@ -504,7 +510,8 @@ mod tests {
         devices.apply(&mut store, report.clone()).unwrap();
         devices.insights.queue(Request::Delivery);
         assert!(matches!(devices.insights.pending, Some(Request::Delivery)));
-        let cached: Report = serde_json::from_value(serde_json::to_value(&report).unwrap()).unwrap();
+        let cached: Report =
+            serde_json::from_value(serde_json::to_value(&report).unwrap()).unwrap();
         assert!(!cached.gateway_delivery);
         devices.apply(&mut store, cached).unwrap();
         assert!(devices.insights.pending.is_none());

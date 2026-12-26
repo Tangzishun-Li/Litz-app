@@ -202,9 +202,10 @@ impl Offline {
                         return Err(INVALID);
                     }
                 }
-                Source::Nas { .. } => user
-                    .ok_or("飞牛连接不可用")?
-                    .stream(&track, &stop, append, |id| route = id)?,
+                Source::Nas { .. } => {
+                    user.ok_or("飞牛连接不可用")?
+                        .stream(&track, &stop, append, |id| route = id)?
+                }
             }
             stop.check()?;
             temp.as_file().sync_all().map_err(|_| DISK)?;
