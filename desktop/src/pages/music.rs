@@ -24,6 +24,8 @@ mod tests;
 mod views;
 mod work;
 
+mod audiobooks;
+
 use crate::shared::{now_ms, Context, Store};
 use bridge::{Inbox, Snapshot};
 use library::{Library, Mode, Queue, Removed, Source, Track};
@@ -194,6 +196,7 @@ pub struct Music {
     started: bool,
     drag_ms: Option<u64>,
     timer: Timer,
+    audio: audiobooks::Rack,
     undo: Option<Removed>,
     remote: Remote,
     tasks: tasks::ImportTasks,
@@ -600,6 +603,7 @@ impl Music {
         } else if automatic {
             self.release_player();
             self.db.queue.ms = 0;
+            self.audiobook_finished();
             self.changed("queue");
         }
     }
@@ -753,7 +757,9 @@ impl Music {
         if self.unreadable {
             return;
         }
-        self.sync_view_auth(cx.store);
+        if self.sync_view_auth(cx.store) {
+            self.close_audiobooks(cx);
+        }
         let (changed, warning) = self
             .incoming
             .apply(&mut self.db, cx.store.take_incoming("music"));
@@ -772,6 +778,7 @@ impl Music {
         self.poll_offline();
         self.poll_share();
         self.pulse(cx.store);
+        self.audiobook_tick(cx);
         let drawing = self.art.poll(ctx) | self.words.poll();
         if drawing
             || self.offline.busy()
@@ -791,6 +798,7 @@ impl Music {
     }
 
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        self.close_audiobooks(cx);
         if self.loaded && !self.unreadable {
             self.cancel_player();
             self.dirty = true;
