@@ -14,6 +14,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,6 +55,264 @@ class GatewayStatusTest {
            {"name":"backup","state":"exited"},
            {"name":"notes","state":"restarting","restarts":0}]}}
     """.trimIndent()
+
+    private val delivery = """
+        {"version":2,"services":[{"service":"music","revision":12,"expiresAt":4600,"observedAt":1000,
+         "startedAtMs":901000,"selected":"north","lastDelivered":"east","lastDeliveredAt":980,
+         "switchFrom":"north","switchTo":"east","switchReason":"failover","switchedAt":970,
+         "routes":[{"id":"north","state":"active","expiresAt":0,"online":true,"rttMs":28,"kbps":6400,
+           "reads":6,"bytes":1024,"deliveredBytes":4000,"busy":false,"activeStreams":0},
+          {"id":"east","state":"draining","expiresAt":7200,"online":true,"rttMs":40,"kbps":2300,
+           "reads":1,"bytes":1024,"deliveredBytes":2048,"busy":true,"activeStreams":1}]}]}
+    """.trimIndent()
+
+    @Test fun snapshotsSeparateRecommendationsHistoryAndBusinessBytes() {
+        fun row(raw: String) = DeliveryParser.parse(raw).services.single()
+        val first = row(delivery)
+        assertEquals("north", first.recommendation(1090))
+        assertEquals("east", first.last)
+        assertEquals("east", first.to)
+        assertEquals("failover", first.reason)
+        assertEquals(4000L, first.routes.first().delivered)
+        assertNull(first.recommendation(1091))
+        assertNull(first.recommendation(999))
+        assertNull(row(delivery.replace("4600", "1000")).recommendation(1000))
+        for (blocked in listOf("testing", "draining", "expired", "revoked"))
+            assertTrue(row(delivery.replace("\"active\"", "\"$blocked\"")).candidates(1000).isEmpty())
+        assertNull(row(delivery.replace("\"online\":true", "\"online\":false")).recommendation(1000))
+        assertNull(row(delivery.replace("\"busy\":false", "\"busy\":true")).recommendation(1000))
+        val legacy = delivery.replace("\"version\":2", "\"version\":1")
+            .replace("\"switchFrom\":\"north\",\"switchTo\":\"east\"",
+                "\"switchFrom\":\"east\",\"switchTo\":\"north\"")
+        assertEquals("", row(legacy).last)
+        assertNull(row(legacy).recommendation(1000))
+        for (bad in listOf(delivery + delivery, delivery.replace("north", "north/path"),
+            delivery.replace("6400", "-1"), delivery.replace("4000", "\"4000\""),
+            delivery.replace("\"revision\":12", "\"revision\":12,\"revision\":11"),
+            delivery.replace("active\"", "unknown\""), delivery.replace("980", "1001"))) {
+            assertTrue(runCatching { row(bad) }.isFailure)
+        }
+        val order = DeliveryOrder()
+        val next = delivery.replace("\"revision\":12", "\"revision\":13")
+        assertTrue(order.accept(DeliveryParser.parse(next.replace("\"active\"", "\"revoked\""))))
+        assertFalse(order.accept(DeliveryParser.parse(delivery)))
+        assertFalse(order.accept(DeliveryParser.parse(next)))
+        assertFalse(order.accept(DeliveryParser.parse(next.replace("1000,", "999,"))))
+        assertTrue(order.accept(DeliveryParser.parse(next.replace("\"revision\":13", "\"revision\":14")
+            .replace("failover", "recovered"))))
+    }
+
+    @Test fun currentOccurrenceIgnoresPrefetchLateResponsesAndRepeatedHeaders() {
+        val ledger = DeliveryLedger()
+        ledger.select("1", "song")
+        val song = ledger.begin(Transfer.AUDIO, "song", "1")
+        val cover = ledger.begin(Transfer.COVER, "song")
+        assertNull(ledger.begin(Transfer.COVER, "other"))
+        assertNull(ledger.begin(Transfer.AUDIO, "song", "2"))
+        ledger.record(song, "north", 10)
+        ledger.record(cover, "east", 20)
+        assertEquals("north", ledger.actual(Transfer.AUDIO, 30))
+        assertEquals("east", ledger.actual(Transfer.COVER, 30))
+        assertNull(ledger.actual(Transfer.AUDIO, 90_011))
+        ledger.select("2", "song")
+        val next = ledger.begin(Transfer.AUDIO, "song", "2")
+        ledger.record(next, "east", 100)
+        ledger.record(song, "north", 105)
+        ledger.record(cover, "north", 105)
+        assertEquals("east", ledger.actual(Transfer.AUDIO, 110))
+        assertNull(ledger.actual(Transfer.COVER, 110))
+        ledger.reset()
+        ledger.record(next, "east", 115)
+        assertNull(ledger.actual(Transfer.AUDIO, 120))
+        for (kind in Transfer.entries) {
+            assertNull(kind.route(emptyList()))
+            assertNull(kind.route(listOf("north", "north")))
+            assertNull(kind.route(listOf("east,north")))
+            assertNull(kind.route(listOf("north/path")))
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun actualPlayerBufferHitAndCoverHeaderCannotProvePlayback() {
+        val bytes = ByteArray(NasReadBuffer.BLOCK) { 7 }
+        val network = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(200).header("Content-Length", bytes.size.toString()).header("ETag", "\"one\"")
+                .header("Content-Type", "audio/mpeg").header("X-Litz-Cover-Route", "east")
+                .header("X-Litz-Route", "north").body(bytes.toResponseBody()).build()
+        }.build()
+        val cache = NasReadBuffer()
+        try {
+            deliveryEvidence.select("1", "song", restart = true)
+            repeat(2) { attempt ->
+                val ticket = requireNotNull(deliveryEvidence.begin(Transfer.AUDIO, "song", "1"))
+                val spec = DataSpec.Builder().setUri("https://north.invalid/rest/stream.view")
+                    .setHttpMethod(DataSpec.HTTP_METHOD_POST).setHttpBody(byteArrayOf(1))
+                    .setHttpRequestHeaders(mapOf("X-Litz-Gate" to "fixture")).setKey("nas-window/test")
+                    .setCustomData(DeliveryStream(ticket, false)).build()
+                val source = NasBufferSource(DeliveryAudioSource(
+                    OkHttpDataSource.Factory(network).createDataSource()), cache) {}
+                try {
+                    source.open(spec)
+                    assertNull(deliveryEvidence.actual(Transfer.AUDIO))
+                    val result = ByteArray(bytes.size)
+                    var done = 0
+                    while (done < result.size) {
+                        val count = source.read(result, done, result.size - done)
+                        check(count > 0)
+                        done += count
+                    }
+                    assertEquals(if (attempt == 0) "north" else null, deliveryEvidence.actual(Transfer.AUDIO))
+                    assertNull(deliveryEvidence.actual(Transfer.COVER))
+                } finally { source.close() }
+            }
+        } finally {
+            deliveryEvidence.select(null, null, restart = true)
+            cache.release()
+        }
+    }
+
+    @Test fun deliveryUsesSignedEdgeAndSeparatesMissingUnreadableAndRevoked(): Unit = runBlocking {
+        val req = Seoul.deliveryCall(ServiceProfile.routes).request()
+        assertEquals("https://test.invalid/pulse-edge/gateway/delivery", req.url.toString())
+        assertEquals("GET", req.method)
+        assertNotNull(req.header("X-Pulse-Sig"))
+        assertNull(req.header("Authorization"))
+        var code = 200
+        var current = true
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(code).body((if (code == 204) "" else delivery).toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        val source = GatewayLink({ current }, delivery = true) { client.newCall(req) }
+        assertTrue(source.read() is GatewayDelivery)
+        for ((status, expected) in listOf(204 to DeliveryIssue.EMPTY, 409 to DeliveryIssue.OLDER,
+            404 to GatewayIssue.UNSUPPORTED, 503 to DeliveryIssue.UNREADABLE, 403 to GatewayIssue.UNVERIFIED,
+            302 to GatewayIssue.INVALID)) {
+            code = status
+            assertEquals(expected, source.read())
+        }
+        code = 200
+        current = false
+        assertEquals(GatewayIssue.UNVERIFIED, source.read())
+    }
+
+    @Test fun businessTabSurvivesOldGatewayAndManualRecovery() {
+        val reads = AtomicInteger()
+        val status = GatewaySource { GatewayParser.parse(raw) }
+        val source = GatewaySource {
+            when (reads.incrementAndGet()) {
+                1 -> GatewayIssue.UNSUPPORTED
+                2 -> DeliveryParser.parse(delivery)
+                else -> GatewayIssue.UNVERIFIED
+            }
+        }
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize().systemBarsPadding()) { GatewayPanel(status, {}, delivery = source) }
+            }
+        }
+        await("家庭 NAS")
+        assertEquals(0, reads.get())
+        ui.onNodeWithText("业务线路").performClick()
+        await("旧网关尚未提供业务线路。可返回网关与容器。")
+        ui.onNodeWithContentDescription("刷新业务线路").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("delivery-report").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("delivery-report").performScrollToNode(hasText("下笔推荐 · 暂无"))
+        ui.onNodeWithTag("delivery-report").performScrollToNode(hasText("故障切换", substring = true))
+        ui.onNodeWithContentDescription("刷新业务线路").performClick()
+        await("手机尚未通过验证")
+        ui.onNodeWithTag("delivery-report").assertDoesNotExist()
+        ui.onNodeWithText("网关与容器").performClick()
+        await("家庭 NAS")
+    }
+
+    @Test fun actualLibraryGetResignsOnlyFailedBlockAndVerifiesBeforeReporting(): Unit = runBlocking {
+        val bytes = ByteArray(524288 + 37) { (it % 113).toByte() }
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val target = File.createTempFile("delivery-", ".part", dir)
+        val requests = java.util.Collections.synchronizedList(mutableListOf<okhttp3.Request>())
+        val status = AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            requests.add(req)
+            val first = req.url.encodedPath.endsWith("/0")
+            val mode = status.get()
+            val code = when {
+                mode != 0 -> mode
+                first -> 200
+                requests.size == 2 -> 503
+                requests.size == 3 -> throw IOException("temporary")
+                else -> 200
+            }
+            if (mode == 299) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            val reply = Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(if (code in 201..299) 200 else code).header("X-Litz-Book-Route", if (first) "north" else "east")
+                .header("X-Litz-Route", "north")
+            if (code == 307) reply.header("Location", "https://east.invalid/other")
+            if (code == 503) reply.header("Retry-After", "0")
+            val body = when {
+                first -> bytes.copyOf(524288)
+                mode == 201 -> ByteArray(37)
+                mode == 202 -> ByteArray(36)
+                else -> bytes.copyOfRange(524288, bytes.size)
+            }
+            reply.body(body.toResponseBody()).build()
+        }.build()
+        val net = LibraryNet(client = client)
+        try {
+            target.writeBytes(bytes)
+            val ref = BlobId.identify(target)
+            target.writeBytes(byteArrayOf())
+            net.download(ref, target, "书房", observe = true)
+            assertArrayEquals(bytes, target.readBytes())
+            assertEquals(listOf("0", "1", "1", "1"), requests.map { it.url.pathSegments.last() })
+            assertEquals(4, requests.map { it.header("X-Pulse-Nonce") }.distinct().size)
+            assertEquals(4, requests.map { it.header("X-Pulse-Sig") }.distinct().size)
+            assertTrue(requests.all { r ->
+                r.method == "GET" && r.url.host == "test.invalid" && r.url.query == null &&
+                    r.url.encodedPath == "/pulse-edge/library/get/" + ref.id + "/" + r.url.pathSegments.last() &&
+                    r.header("Authorization") == null && r.header("X-Pulse-Sig") != null
+            })
+            assertEquals("east", deliveryEvidence.actual(Transfer.BOOK))
+            for (failure in listOf(400, 401, 403, 404, 408, 429, 307, 503, 202, 201)) {
+                requests.clear()
+                target.writeBytes(bytes.copyOf(524288))
+                status.set(failure)
+                val error = runCatching { net.download(ref, target, "恢复", observe = true) }.exceptionOrNull()
+                if (failure >= 300) assertEquals(failure, (error as LibraryHttp).status)
+                else assertTrue(error is LibraryIssue)
+                assertEquals(if (failure == 503) 3 else 1, requests.size)
+                assertTrue(requests.all { it.url.host == "test.invalid" && it.url.encodedPath.endsWith("/1") })
+                assertNull(deliveryEvidence.actual(Transfer.BOOK))
+                if (failure == 201) assertFalse(target.exists()) else assertEquals(524288L, target.length())
+            }
+            requests.clear()
+            target.writeBytes(bytes.copyOf(524288))
+            status.set(299)
+            val job = launch(Dispatchers.IO) { net.download(ref, target, "取消", observe = true) }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            job.cancelAndJoin()
+            release.countDown()
+            assertEquals(1, requests.size)
+            assertEquals(524288L, target.length())
+            assertNull(deliveryEvidence.actual(Transfer.BOOK))
+            status.set(200)
+            net.download(ref, target, "重试", observe = true)
+            assertArrayEquals(bytes, target.readBytes())
+            assertEquals("east", deliveryEvidence.actual(Transfer.BOOK))
+        } finally {
+            release.countDown()
+            target.delete()
+            deliveryEvidence.clear(Transfer.BOOK)
+        }
+    }
 
     private fun await(label: String) {
         ui.waitUntil(10_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }

@@ -80,7 +80,9 @@ impl Insights {
                     .add_enabled(self.task.is_none(), egui::Button::new("立即刷新"))
                     .clicked()
             {
-                self.queue(if nas {
+                self.queue(if nas && self.delivery.showing {
+                    Request::Delivery
+                } else if nas {
                     Request::Nas
                 } else if self.view == View::Trend {
                     Request::History(self.host.clone())
@@ -107,7 +109,33 @@ impl Insights {
                 }
             });
         }
+        if nas && allowed {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(!self.delivery.showing, "网关与容器")
+                    .clicked()
+                    && self.delivery.showing
+                {
+                    self.queue(Request::Nas);
+                }
+                if self.delivery.live {
+                    if ui
+                        .selectable_label(self.delivery.showing, "业务线路")
+                        .clicked()
+                        && !self.delivery.showing
+                    {
+                        self.queue(Request::Delivery);
+                    }
+                } else {
+                    quiet(ui, "查看业务线路前，请返回设备刷新授权");
+                }
+            });
+        }
         self.loading(ui);
+        if nas && allowed && self.delivery.showing {
+            self.delivery.show(ui, cx.store.enabled("music"));
+            return;
+        }
         if nas {
             if enabled {
                 if let Some(check) = self.cache.summary.as_ref().and_then(|s| s.latest.as_ref()) {

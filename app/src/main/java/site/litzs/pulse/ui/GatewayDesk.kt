@@ -25,7 +25,7 @@ import site.litzs.pulse.data.*
 
 @Composable
 internal fun GatewayEntry(open: (Destination) -> Unit) {
-    Shortcut(Mark.SERVER, "飞牛网关", "线路状态与 Docker 容器  ·  只读", Tide, SoftSea) {
+    Shortcut(Mark.SERVER, "飞牛网关", "业务线路与 Docker 容器  ·  只读", Tide, SoftSea) {
         open(Destination.GATEWAY)
     }
 }
@@ -37,7 +37,9 @@ internal fun GatewayDesk(settings: SettingsState, connect: () -> Unit) {
     val link = remember(context, settings.pairing, settings.servicesReady, settings.localOnly, revision) {
         GatewayLink.from(context, settings)
     }
-    GatewayPanel(link, connect, if (settings.pairing == null) GatewayIssue.UNVERIFIED else GatewayIssue.CONFIGURATION)
+    val delivery = remember(link) { link?.let { GatewayLink.from(context, settings, delivery = true) } }
+    GatewayPanel(link, connect, if (settings.pairing == null) GatewayIssue.UNVERIFIED else GatewayIssue.CONFIGURATION,
+        delivery)
 }
 
 @Composable
@@ -45,15 +47,19 @@ internal fun GatewayPanel(
     source: GatewaySource?,
     connect: () -> Unit,
     missing: GatewayIssue = GatewayIssue.UNVERIFIED,
+    delivery: GatewaySource? = null,
 ) {
     val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (Part.DEVICES !in LocalParts.current || !phase.isAtLeast(Lifecycle.State.STARTED)) return
     // Dropping the source also drops all names, filters, dialogs and in-flight work.
-    key(source, missing) { GatewayPage(source, connect, missing) }
+    key(source, missing, delivery) {
+        if (source == null || delivery == null) GatewayPage(source, connect, missing)
+        else GatewayTabs(source, delivery, connect, missing)
+    }
 }
 
 @Composable
-private fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: GatewayIssue) {
+internal fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: GatewayIssue) {
     var response by remember { mutableStateOf<GatewayResult?>(if (source == null) missing else null) }
     var request by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(source != null) }
@@ -89,7 +95,7 @@ private fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: Ga
 }
 
 @Composable
-private fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
+internal fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
     val (title, hint) = when (issue) {
         GatewayIssue.UNVERIFIED -> "手机尚未通过验证" to "请在连接设置中核对手机绑定和系统时间。"
         GatewayIssue.CONFIGURATION -> "服务配置待恢复" to "手机绑定已保留。连网后可在连接设置中重新读取原服务配置。"

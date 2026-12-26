@@ -317,7 +317,8 @@ internal object PhoneAudio {
             if(!t.onNas || t.key!="nas-"+digest(t.document))return@withContext null
             val candidates=ids(t)
             if(candidates.isEmpty())return@withContext null
-            remoteArt(c,owner(t),candidates,small,network && !offline(c,t).isFile) {
+            val proof = if (network && !small && Part.DEVICES.enabled(c)) deliveryEvidence.begin(Transfer.COVER, t.key) else null
+            remoteArt(c,owner(t),candidates,small,network && !offline(c,t).isFile,proof) {
                 val preferred=LitzPlayer.route.value.takeIf {LitzPlayer.state.value.track?.key==t.key}
                 NasAccess.resolve(c,t,preferred).also {it.verifyRecording(t)}
             }
@@ -333,7 +334,8 @@ internal object PhoneAudio {
     }
 
     private suspend fun remoteArt(c:Context,identity:String,candidates:List<String>,small:Boolean,
-                                  network:Boolean,client:suspend ()->NasMusic):File? {
+                                  network:Boolean,proof: DeliveryLedger.Ticket? = null,
+                                  client:suspend ()->NasMusic):File? {
         val version=cleared.value
         val revisions=NasAccess.changes.value
         val list=listChanges.value
@@ -372,7 +374,8 @@ internal object PhoneAudio {
                     MusicRoutes.ensureNetwork(c)
                     val service=api ?: client().also {api=it}
                     if(!canFetch())return null
-                    val bytes=try { service.image(id,edge) } catch(_:MissingNasArt) {
+                    var route: String? = null
+                    val bytes=try { service.image(id,edge) { route = it } } catch(_:MissingNasArt) {
                         if(canFetch())misses.put(file.name,android.os.SystemClock.elapsedRealtime()+30_000L)
                         return null
                     }
@@ -381,6 +384,7 @@ internal object PhoneAudio {
                         if(!canFetch())return@save null
                         file.parentFile?.mkdirs()
                         BookFiles.atomic(file,bytes)
+                        deliveryEvidence.record(proof, route)
                         validFiles.put(file.name,file.length() to file.lastModified())
                         trimArtCache(c)
                         file
@@ -574,9 +578,11 @@ internal object PhoneAudio {
                 }
                 t.onNas->{
                     MusicRoutes.ensureNetwork(c)
+                    val ticket = if (Part.DEVICES.enabled(c)) deliveryEvidence.begin(Transfer.SAVE) else null
                     val api=NasAccess.resolve(c,t)
                     api.verifyRecording(t)
-                    PlaybackTransport.use(client).newCall(api.stream(t)).execute().use {res->
+                    val request = api.stream(t)
+                    PlaybackTransport.use(client).newCall(request).execute().use {res->
                         val body=requireNotNull(res.body)
                         require(res.isSuccessful && body.contentType()?.let {it.type=="audio" || it.toString()=="application/octet-stream"}==true) {
                             "未收到可离线保存的音频"
@@ -584,6 +590,7 @@ internal object PhoneAudio {
                         val head=res.peekBody(128).bytes()
                         require(head.size>=16 && head.decodeToString().trimStart().firstOrNull() !in listOf('<','{','[')){"音频内容无效"}
                         body.byteStream().use {copyFile(c,t,it,body.contentLength(),progress)}
+                        deliveryEvidence.record(ticket, Transfer.SAVE.route(request, res))
                     }
                 }
                 else->error("仅可保存已授权的个人文件和飞牛音频")

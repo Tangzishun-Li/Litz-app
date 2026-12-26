@@ -2,6 +2,7 @@
 !requirements.txt
 !gateway.py
 !gateway_status.py
+!gateway_delivery.py
 !desktop.py
 !desktop_grants.py
 !desktop_music.py

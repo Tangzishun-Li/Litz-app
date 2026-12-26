@@ -271,6 +271,16 @@ impl Credentials {
         Ok(client.get(format!("{origin}{GATEWAY}")).bearer_auth(token))
     }
 
+    pub(super) fn delivery_request(&self) -> Result<RequestBuilder> {
+        self.checked()?;
+        let Self::Read { origin, token } = self else {
+            return Err(BAD_TOKEN);
+        };
+        Ok(net::client()?
+            .get(format!("{origin}/pulse-edge/gateway/delivery"))
+            .bearer_auth(token))
+    }
+
     pub(super) async fn insight<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.checked()?;
         let Self::Read { origin, token } = self else {

@@ -71,7 +71,7 @@ internal class LibrarySync(
                 val edition = net.status().editions.firstOrNull { it.head == which.head } ?: throw LibraryHttp(404)
                 val pass = password.toCharArray()
                 try {
-                    index(edition,pass).optJSONObject("nowPlaying")
+                    index(edition,pass, ::checkMusic).optJSONObject("nowPlaying")
                         ?: throw LibraryIssue("这份存档没有播放队列，可选择其他时间")
                 } finally { pass.fill('\u0000') }
             }
@@ -88,7 +88,7 @@ internal class LibrarySync(
                 if (state.head != expectedHead) throw LibraryHttp(409)
                 val pass = password.toCharArray()
                 try {
-                    val root = state.editions.firstOrNull()?.let { index(it,pass) } ?: run {
+                    val root = state.editions.firstOrNull()?.let { index(it,pass, ::checkMusic) } ?: run {
                         if (deck == null) throw LibraryIssue("服务器上还没有存档")
                         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
                         try {
@@ -225,12 +225,14 @@ internal class LibrarySync(
     }
 
     private suspend fun <T> unpack(ref: BlobId, password: CharArray, master: ByteArray?,
-                                label: String, read: suspend (File) -> T): T {
+                                label: String, allowed: () -> Unit = ::checkReader, read: suspend (File) -> T): T {
         val file = File(pending,ref.id+".blob")
         val plain = File.createTempFile("library-",".clear",c.cacheDir)
         try {
-            net.download(ref,file,label)
+            net.download(ref,file,label, Part.DEVICES.enabled(c), allowed)
             file.inputStream().use { ArchiveCipher.open(it,plain,password,master) }
+            currentCoroutineContext().ensureActive()
+            allowed()
             return read(plain)
         } finally {
             plain.delete()
@@ -238,8 +240,8 @@ internal class LibrarySync(
         }
     }
 
-    private suspend fun index(edition: Edition, password: CharArray) =
-        unpack(BlobId(edition.head,edition.size),password,null,"读取目录") { LibraryBooks.readIndex(it) }
+    private suspend fun index(edition: Edition, password: CharArray, allowed: () -> Unit = ::checkReader) =
+        unpack(BlobId(edition.head,edition.size),password,null,"读取目录",allowed) { LibraryBooks.readIndex(it) }
 
     private fun master(root: JSONObject) =
         Base64.decode(root.getString("key"),Base64.NO_WRAP).also { require(it.size == 32) }

@@ -112,13 +112,15 @@ class GatewayRoundTripTest {
                 check(r.url.host=="test.invalid" && r.url.encodedPath.startsWith("/pulse-edge/library/"))
                 val mapped = r.newBuilder().header("Connection","close")
                     .url("http://127.0.0.1:19838"+r.url.encodedPath).build()
-                val res = chain.proceed(mapped)
+                val res = client.newCall(mapped).execute()
                 if (!lost && r.url.encodedPath.contains("/put/")) {
                     res.close()
                     lost = true
                     throw java.io.IOException("lost acknowledgement")
                 }
-                res
+                // This interceptor is the fixture transport. Preserve the logical signed request.
+                check(res.request.url == mapped.url && res.priorResponse == null)
+                res.newBuilder().request(r).build()
             }.build()
             val net = LibraryNet(edge,fixture)
             val sync = LibrarySync(c,net)

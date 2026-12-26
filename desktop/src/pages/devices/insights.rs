@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 mod wire;
 use wire::*;
 mod center;
+mod delivery;
 mod details;
 mod plots;
 #[cfg(test)]
@@ -237,6 +238,7 @@ pub(super) struct Insights {
     selected: Option<i64>,
     by_service: bool,
     nas: Option<Nas>,
+    delivery: delivery::Panel,
     costs: Option<(String, Costs)>,
     sort_cpu: bool,
 }
@@ -265,6 +267,7 @@ impl Insights {
         }
     }
     pub fn clear(&mut self, store: &mut Store) {
+        crate::pages::music::delivery::invalidate();
         *self = Self::default();
         store.remove(KEY);
     }
@@ -290,6 +293,14 @@ impl Insights {
             }
         }
         let grants = r.grants.clone().unwrap_or_default();
+        let live = keys.is_some() && r.device.is_some() && r.allows("nas");
+        if self.delivery.live && !live {
+            crate::pages::music::delivery::invalidate();
+        }
+        self.delivery.live = live;
+        if !self.delivery.live || self.cache.grants != grants {
+            self.delivery.close();
+        }
         if self.cache.grants != grants {
             self.task = None;
             self.pending = None;
@@ -322,6 +333,7 @@ impl Insights {
         self.error = None;
     }
     fn home(&mut self) {
+        self.delivery.close();
         self.cancel();
         self.view = View::List;
         self.stack.clear();
@@ -334,6 +346,7 @@ impl Insights {
             return false;
         }
         self.cancel();
+        self.delivery.close();
         self.view = self.stack.pop().unwrap_or_default();
         self.selected = None;
         self.editing = None;
@@ -347,6 +360,11 @@ impl Insights {
     }
     fn queue(&mut self, r: Request) {
         self.cancel();
+        if matches!(r, Request::Delivery) {
+            self.delivery.begin();
+        } else if matches!(r, Request::Nas) {
+            self.delivery.close();
+        }
         self.pending = Some(r);
     }
     fn summary_request(&self) -> Request {
@@ -369,6 +387,7 @@ impl Insights {
             }
             self.stack.push(self.view.clone());
         }
+        self.delivery.close();
         self.view = view;
         self.selected = None;
         self.editing = None;
@@ -469,6 +488,11 @@ impl Insights {
                     self.save(cx.store);
                 }
                 Ok(Response::Nas(data)) => self.nas = Some(data),
+                Ok(Response::Delivery(data)) => {
+                    if self.view == View::Nas && self.delivery.live && self.delivery.showing {
+                        self.error = self.delivery.receive(data).err();
+                    }
+                }
                 Ok(Response::Costs(id, costs)) => self.costs = Some((id, costs)),
             }
         }
@@ -494,6 +518,12 @@ impl Insights {
         if let Some(req) = self.pending.take() {
             let allowed = match &req {
                 Request::Nas => self.allows("nas"),
+                Request::Delivery => {
+                    self.view == View::Nas
+                        && self.delivery.live
+                        && self.allows("nas")
+                        && self.cache.owner == identity(keys)
+                }
                 Request::Costs(_) => self.allows("processes") && self.allows("monitor"),
                 _ => self.allows("ops") && self.cache.prefs.enabled,
             };

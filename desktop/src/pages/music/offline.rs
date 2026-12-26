@@ -15,7 +15,8 @@ const INVALID: &str = "音频不完整或格式不支持，未保存副本";
 #[derive(Default)]
 pub(super) struct Offline {
     root: Option<PathBuf>,
-    job: Option<Job<NamedTempFile>>,
+    job: Option<Job<(NamedTempFile, Option<String>)>>,
+    receipt: Option<Arc<delivery::Proof>>,
     id: String,
     progress: Arc<AtomicUsize>,
     pending: std::collections::VecDeque<String>,
@@ -125,6 +126,7 @@ impl Offline {
     }
 
     pub fn cancel(&mut self) {
+        self.receipt = None;
         self.pending.clear();
         self.failures.clear();
         self.done = 0;
@@ -161,12 +163,14 @@ impl Offline {
         self.total_bytes = Arc::default();
         let total = self.total_bytes.clone();
         self.id = t.id.clone();
+        self.receipt = None;
         self.job = Some(Job::run(move |stop| {
             let root = path.parent().ok_or(DISK)?;
             fs::create_dir_all(root).map_err(|_| DISK)?;
             if files::link(&fs::symlink_metadata(root).map_err(|_| DISK)?) {
                 return Err(DISK);
             }
+            let mut route = None;
             let mut temp = NamedTempFile::new_in(root).map_err(|_| DISK)?;
             let mut append = |part: &[u8], size: Option<u64>| {
                 if let Some(n) = size {
@@ -200,7 +204,7 @@ impl Offline {
                 }
                 Source::Nas { .. } => user
                     .ok_or("飞牛连接不可用")?
-                    .stream(&track, &stop, append)?,
+                    .stream(&track, &stop, append, |id| route = id)?,
             }
             stop.check()?;
             temp.as_file().sync_all().map_err(|_| DISK)?;
@@ -208,7 +212,7 @@ impl Offline {
             let mut audio = rodio::Decoder::new(BufReader::new(file)).map_err(|_| INVALID)?;
             audio.next().ok_or(INVALID)?;
             stop.check()?;
-            Ok(temp)
+            Ok((temp, route))
         }));
         Ok(())
     }
@@ -217,7 +221,7 @@ impl Offline {
         let result = Job::poll(&mut self.job)?;
         self.refresh();
         let id = std::mem::take(&mut self.id);
-        Some(result.and_then(|temp| {
+        Some(result.and_then(|(temp, route)| {
             let t = db
                 .tracks
                 .get(&id)
@@ -228,6 +232,7 @@ impl Offline {
                 return Err(DISK);
             }
             temp.persist_noclobber(path).map_err(|_| DISK)?;
+            self.receipt = Some(delivery::Proof::saved(route));
             Ok(())
         }))
     }

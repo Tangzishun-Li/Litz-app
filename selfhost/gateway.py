@@ -26,6 +26,7 @@ import desktop
 import desktop_grants
 import desktop_music
 import gateway_status
+import gateway_delivery
 import update_cache
 import library_store
 import ops
@@ -126,6 +127,7 @@ class Gateway:
         self.root=Path(root)
         self.reading=None
         self.db=Library(self.root/"collection.sqlite3")
+        self.delivery = gateway_delivery.Delivery()
         self.phone={k:DeviceAccess(self.root,self.root,k) for k in ("hub","seoul")}
         self.feeds=Feeds(self.root)
         self.desktop_count = desktop.UnreadCount(lambda: self.feeds.settings()[0])
@@ -346,6 +348,9 @@ class Gateway:
             code,data=library_store.route(self.root,path.replace("/copy/","/",1),method,
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
+        if audience == "seoul" and path == "/gateway/delivery":
+            body = self.delivery.authorized(env, handler, self.root, self.phone[audience], secure_entry(env))
+            return result(start, 204 if body is None else 200, body)
         check(self.phone[audience].verify(handler),401)
         if audience == "seoul" and path == "/gateway/status":
             check(method == "GET", 405)
