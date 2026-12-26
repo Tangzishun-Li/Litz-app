@@ -958,6 +958,49 @@ class CloudPlaylistTest {
         assertEquals(listOf(listOf(item(20, "曲目 21").getString("key"))), tasks.toList())
     }
 
+    @Test fun missingFilesOnlyQueueAfterAnExplicitPreviewAndConfirmation() {
+        val calls = CopyOnWriteArrayList<String>()
+        val revision = "f".repeat(32)
+        val proof = "a".repeat(32)
+        val api = AccountLibrary(
+            request = { error("no automatic catalog fetch") },
+            control = { _, _ -> error("not a manual selection") },
+            followRequest = { data ->
+                val op = data.getString("op")
+                calls.add(op)
+                if (op == "repair") {
+                    assertEquals(proof, data.getString("proof"))
+                    assertEquals(revision, data.getString("revision"))
+                    assertEquals(4, data.length())
+                }
+                val result = JSONObject().put("state", "active").put("revision", revision)
+                    .put("queuePaused", false).put("baseline", 3).put("checked", 1780000000L)
+                    .put("success", 1780000000L).put("added", if (op == "repair") 2 else 0)
+                    .put("skipped", 0).put("pending", 0)
+                    .put("catalog", JSONObject().put("state", "idle").put("usable", true)
+                        .put("capable", true).put("online", true).put("updated", 1780000000L)
+                        .put("truncated", false).put("received", 0).put("skipped", 0))
+                if (op == "inspect") result.put("audit", JSONObject().put("total", 3).put("found", 1)
+                    .put("queued", 0).put("missing", 1).put("failed", 1).put("removed", 0)
+                    .put("deferred", 0).put("verify", 0).put("manual", 0)
+                    .put("examples", JSONArray()).put("proof", proof))
+                result
+            },
+        )
+        ui.setContent { ChajianTheme { PlaylistFollow(api, AccountCard("示例歌单", "1".repeat(24))) } }
+        fun tap(label: String) {
+            ui.waitUntil(10000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(label).performScrollTo().performClick()
+        }
+        ui.onNodeWithTag("playlist-follow").performClick()
+        tap("按本次扫描核对歌单")
+        tap("补齐到飞牛  ·  2 首")
+        assertFalse(calls.contains("repair"))
+        ui.onNodeWithText("确认补齐").performClick()
+        ui.waitUntil(10000) { calls.contains("repair") }
+        assertEquals(listOf("inspect", "repair"), calls.filter { it != "state" })
+    }
+
     @Test fun missingReceiverRequiresAnExplicitPairingTapAndNeverStartsSync() {
         val requests = CopyOnWriteArrayList<String>()
         val codes = CopyOnWriteArrayList<String>()

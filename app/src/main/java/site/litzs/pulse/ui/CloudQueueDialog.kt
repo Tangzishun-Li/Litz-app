@@ -100,7 +100,7 @@ internal fun CloudQueueDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     copies == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    songs.isEmpty() -> Text("没有需要新增的任务。已有副本可直接播放，失败的任务可在管理中重试。")
+                    songs.isEmpty() -> Text("没有需要新增的任务。这里只检查已知副本和入库记录。若飞牛缺歌，请在个人歌单的「飞牛自动入库」核对文件，或在入库任务里重试失败项。")
                     songs.size > 100 -> Text("还有 " + songs.size + " 首待入库。请分批选择，每次最多提交 100 首。")
                     else -> {
                         Text("将 " + songs.size + " 首加入入库队列。请确认你有权保存这些音频。")

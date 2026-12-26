@@ -81,15 +81,26 @@ internal class AccountLibrary(
 
     val supportsFollow get() = followRequest != null
 
-    suspend fun follow(card: AccountCard, op: String = "state", revision: String? = null): FollowState {
+    suspend fun follow(
+        card: AccountCard, op: String = "state", revision: String? = null, proof: String? = null,
+    ): FollowState {
         require(card.key != null && key.matches(card.key) && card.publicId == null)
-        require(op in setOf("state", "start", "check", "pause", "resume", "stop"))
+        require(op in setOf("state", "start", "check", "pause", "resume", "stop", "scan", "inspect", "repair"))
+        require((op == "repair") == (proof != null))
         val input = JSONObject().put("op", op).put("key", card.key)
         if (op != "state") {
             require(revision != null && revision.matches(Regex("[a-f0-9]{32}")))
             input.put("revision", revision)
         }
+        if (proof != null) {
+            require(proof.matches(Regex("[a-f0-9]{32}")))
+            input.put("proof", proof)
+        }
+        val ticket = cache.ticket()
+        if (card.scope != null) cache.checkCard(ticket, card)
         val body = checkNotNull(followRequest).invoke(input)
+        cache.verify(ticket)
+        if (card.scope != null) cache.checkCard(ticket, card)
         currentCoroutineContext().ensureActive()
         return FollowState.parse(body)
     }

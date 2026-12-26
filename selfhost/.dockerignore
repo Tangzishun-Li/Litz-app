@@ -13,6 +13,7 @@
 !nas_delivery.py
 !music_quality.py
 !playlist_follow.py
+!playlist_backup.py
 !music_account.py
 !netease_session.py
 !music_stream.py
