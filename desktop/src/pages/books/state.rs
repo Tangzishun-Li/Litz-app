@@ -192,6 +192,8 @@ pub(super) struct Shelf {
     pub preferences: Preferences,
     pub last: String,
     pub rules: Vec<super::catalog::Source>,
+    pub library: super::subscriptions::Library,
+    pub search_scope: super::discovery::Scope,
     pub groups: Vec<super::catalog::GroupRule>,
     pub orphans: BTreeMap<String, Position>,
 }
