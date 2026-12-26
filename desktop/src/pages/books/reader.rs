@@ -558,15 +558,19 @@ impl Session {
                 self.cache_range = 10;
             }
             if book.kind != "CBZ" {
-                if ui.available_size_before_wrap().x < 145. {
-                    ui.end_row();
+                if book.kind == "PDF" {
+                    ui.weak("PDF");
+                } else {
+                    if ui.available_size_before_wrap().x < 145. {
+                        ui.end_row();
+                    }
+                    self.speech.toolbar(
+                        ui,
+                        &self.doc.chapters[self.page].lines,
+                        self.visible_line,
+                        preview,
+                    );
                 }
-                self.speech.toolbar(
-                    ui,
-                    &self.doc.chapters[self.page].lines,
-                    self.visible_line,
-                    preview,
-                );
             }
             if prefs.auto_turn > 0 && ui.button("暂停翻页").clicked() {
                 prefs.auto_turn = 0;

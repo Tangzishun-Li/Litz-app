@@ -11,6 +11,7 @@ pub(crate) mod runtime;
 mod state;
 
 mod journal;
+mod pdf;
 
 use crate::shared::{now_ms, Context};
 use catalog::{GroupRule, Hit, Serial, Source};
@@ -350,7 +351,9 @@ impl Books {
                     return Err("原书内容不匹配，请重新导入".into());
                 }
                 let mut document = content::parse(&bytes, &ext)?;
-                if document.chapters.iter().any(|p| !p.pictures.is_empty()) {
+                if document.pdf.is_none()
+                    && document.chapters.iter().any(|p| !p.pictures.is_empty())
+                {
                     document.archive = Some(std::sync::Arc::new(bytes));
                 }
                 Ok(Event::Read(key, document))
@@ -808,7 +811,12 @@ fn prepare(
         ..Default::default()
     };
     dir.save(&book.hash, bytes, cancel)?;
-    if let Ok(cover) = content::picture(bytes, &book.cover) {
+    let cover = if let Some(pages) = doc.pdf {
+        pages.cover()
+    } else {
+        content::picture(bytes, &book.cover)
+    };
+    if let Ok(cover) = cover {
         dir.child("covers").save(&book.hash, &cover, cancel)?;
     }
     Ok(book)

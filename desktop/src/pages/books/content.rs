@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use zip::ZipArchive;
 
 pub(super) const EXTENSIONS: &[&str] = &[
-    "epub", "txt", "md", "markdown", "html", "htm", "cbz", "zip", "fb2",
+    "epub", "pdf", "txt", "md", "markdown", "html", "htm", "cbz", "zip", "fb2",
 ];
 const MIB: usize = 1024 * 1024;
 pub(super) const FILE_LIMIT: usize = 128 * MIB;
@@ -36,6 +36,7 @@ pub(super) struct Chapter {
 #[derive(Default)]
 pub(super) struct Document {
     pub archive: Option<std::sync::Arc<Vec<u8>>>,
+    pub pdf: Option<super::pdf::Pages>,
     pub title: String,
     pub author: String,
     pub chapters: Vec<Chapter>,
@@ -406,6 +407,7 @@ fn epub(bytes: &[u8]) -> Result<Document> {
 pub(super) fn parse(raw: &[u8], ext: &str) -> Result<Document> {
     let result = match ext {
         "epub" => epub(raw)?,
+        "pdf" => super::pdf::open(raw)?,
         "cbz" | "zip" => comic(raw)?,
         "txt" | "md" | "markdown" => {
             if raw.len() > TEXT_LIMIT {
