@@ -320,7 +320,7 @@ class GatewayStatusTest {
         await("旧网关尚未提供业务线路。可返回网关与容器。")
         ui.onNodeWithContentDescription("刷新业务线路").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("delivery-report").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("delivery-report").performScrollToNode(hasText("下笔推荐 · 暂无"))
+        ui.onNodeWithTag("delivery-report").performScrollToNode(hasText("下次传输推荐 · 暂无"))
         ui.onNodeWithTag("delivery-report").performScrollToNode(hasText("故障切换", substring = true))
         ui.onNodeWithContentDescription("刷新业务线路").performClick()
         await("手机尚未通过验证")

@@ -331,7 +331,7 @@ impl Service {
         } else {
             "暂无"
         };
-        ui.label(format!("下笔推荐 · {choice}"));
+        ui.label(format!("下次传输推荐 · {choice}"));
         let last = self
             .last_delivered
             .as_deref()

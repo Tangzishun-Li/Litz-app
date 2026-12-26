@@ -243,7 +243,7 @@ private fun RouteList(status: GatewayStatus, old: Boolean, expanded: Boolean, to
     val routes = remember(status) { status.routes.sortedByDescending { it == status.current } }
     PanelBox(pad = 15) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Strong("连接线路", 17, modifier = Modifier.weight(1f))
+            Strong("设备快照线路", 17, modifier = Modifier.weight(1f))
             Tag(mode)
         }
         for ((index, route) in routes.withIndex()) {

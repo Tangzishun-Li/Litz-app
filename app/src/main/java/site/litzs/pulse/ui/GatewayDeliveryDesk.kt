@@ -140,7 +140,7 @@ private fun Summary(row: DeliveryService, now: Long) {
         else -> "清单 ${row.revision} · " + remaining(row.expires, now)
     }
     Small(status + " · 观测于 " + minuteTime(row.observed), lines = 5)
-    Strong("下笔推荐 · " + (row.recommendation(now) ?: "暂无"), 15, lines = 3)
+    Strong("下次传输推荐 · " + (row.recommendation(now) ?: "暂无"), 15, lines = 3)
     val candidates = row.candidates(now)
     Small(if (candidates.isEmpty()) "无可确认的候选线路" else "候选 · " + candidates.joinToString("、"),
         lines = Int.MAX_VALUE)

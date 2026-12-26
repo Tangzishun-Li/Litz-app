@@ -869,7 +869,7 @@ impl Insights {
                     );
                     sub(ui, &r.name);
                     if n.selected == r.id {
-                        ui.label("当前线路");
+                        ui.label("设备快照线路");
                     }
                     if r.local {
                         ui.label("局域网");
