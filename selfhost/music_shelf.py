@@ -35,6 +35,11 @@ def install(conn):
             version TEXT NOT NULL, pos INTEGER NOT NULL, name TEXT NOT NULL,
             artist TEXT NOT NULL, album TEXT NOT NULL, format TEXT NOT NULL, bytes INTEGER NOT NULL,
             PRIMARY KEY(version, pos)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS nas_song_markers(
+            version TEXT NOT NULL, pos INTEGER NOT NULL, marker TEXT NOT NULL,
+            PRIMARY KEY(version, pos),
+            FOREIGN KEY(version, pos) REFERENCES nas_songs(version, pos) ON DELETE CASCADE
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS song_lists(
             id TEXT PRIMARY KEY, title TEXT UNIQUE COLLATE NOCASE NOT NULL, changed INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS song_list_items(
@@ -48,6 +53,7 @@ def install(conn):
 def forget_inventory(c):
     c.execute("DELETE FROM nas_songs")
     c.execute("DELETE FROM nas_progress")
+    c.execute("DELETE FROM options WHERE k='nas_scan_started'")
     c.execute("INSERT INTO nas_progress(id) VALUES (1)")
 
 
@@ -72,7 +78,7 @@ def claim(c, client_id, scan_capable, now):
     r = progress(c, now)
     if scan_capable and r["state"] == "pending":
         c.execute("UPDATE nas_progress SET state='scanning',deadline=?", (now + 1800,))
-        return {"scan": r["ticket"], "limit": MAX_FILES}
+        return {"scan": r["ticket"], "limit": MAX_FILES, "markers": True}
     return None
 
 
@@ -104,13 +110,25 @@ def upload(c, data, now):
             abort(c, "empty")
             return {"ok": True}
         c.execute("DELETE FROM nas_songs WHERE version<>?", (r["ticket"],))
+        # A file delivered during a scan may not be visible until the next one.
+        c.execute("INSERT OR REPLACE INTO options VALUES('nas_scan_started',?)", (str(r["deadline"] - 1800),))
         c.execute("UPDATE nas_progress SET state='idle',active=ticket,updated=?,ticket='',received=0,"
                   "deadline=0,detail='',skipped=?,truncated=?", (now, skipped, int(data.get("truncated", False))))
         return {"ok": True}
     batch = data.get("items")
     check(isinstance(batch, list) and 1 <= len(batch) <= 96 and offset + len(batch) <= MAX_FILES)
-    checked = [(r["ticket"], offset + i, *_row(v)) for i, v in enumerate(batch)]
+    checked, markers = [], []
+    for i, value in enumerate(batch):
+        # Old receivers send five fields. The optional suffix identifies Litz files
+        # even if their audio tags differ. Never accept filenames or paths.
+        if isinstance(value, list) and len(value) == 6:
+            marker = value[-1]
+            check(isinstance(marker, str) and re.fullmatch("[0-9a-f]{12}", marker))
+            markers.append((r["ticket"], offset + i, marker))
+            value = value[:5]
+        checked.append((r["ticket"], offset + i, *_row(value)))
     c.executemany("INSERT INTO nas_songs VALUES(?,?,?,?,?,?,?)", checked)
+    c.executemany("INSERT INTO nas_song_markers VALUES(?,?,?)", markers)
     c.execute("UPDATE nas_progress SET received=received+?", (len(checked),))
     return {"next": offset + len(checked)}
 

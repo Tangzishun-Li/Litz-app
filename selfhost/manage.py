@@ -104,7 +104,7 @@ def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser()
     cli.add_argument("action", choices=["pair", "revoke", "backup-token", "backup-revoke",
-                                        "desktop-play-on", "desktop-play-off",
+                                        "desktop-play-on", "desktop-play-off", "desktop-nas-on", "desktop-nas-off",
                                         "desktop-token", "desktop-revoke", "desktop-netease-on", "desktop-netease-off", "library-token", "library-revoke",
                                         "audit", "import-rss", "import-codex"])
     cli.add_argument("--replace", action="store_true")
@@ -127,6 +127,19 @@ def main():
     elif args.action == "backup-token":
         print("此令牌只能读写加密备份，之前的备份令牌已失效。请安全保存。")
         print(backup_token(root))
+    elif args.action == "desktop-nas-on":
+        import desktop_music
+        from collection_service import Library
+        from music_shelf import Problem
+        try:
+            desktop_music.allow_nas(root, Library(root / "collection.sqlite3"), args.device)
+        except (Problem, ValueError, OSError):
+            raise SystemExit("请先绑定网易云和飞牛接收端，并用 --device 指定已有歌单权限的 v2 电脑。")
+        print("已为指定电脑开启当前网易云歌单的飞牛入库权限。更换电脑、账号或接收端须重新授权。")
+    elif args.action == "desktop-nas-off":
+        import desktop_music
+        desktop_music.disable_nas(root)
+        print("已撤销桌面飞牛入库权限。已有任务和自动入库设置保持不变。")
     elif args.action == "desktop-play-on":
         import desktop_music
         from collection_service import Library
