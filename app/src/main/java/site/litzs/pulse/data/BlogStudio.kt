@@ -93,7 +93,12 @@ internal class BlogStudio private constructor(val site:String,private val client
             val origin=routes.hub.toHttpUrl().newBuilder().encodedPath("/").build().toString().trimEnd('/')
             return ServiceProfile.previous("blog").trimEnd('/').takeIf { it==origin }
         }
-        suspend fun connectPhone(c:Context, client:OkHttpClient=OkHttpClient()):List<Article> = withContext(Dispatchers.IO) {
+        suspend fun connectPhone(c:Context, client:OkHttpClient=OkHttpClient()):List<Article> =
+            connectPhoneDocuments(c, client).second
+
+        // Keep the response tied to its originating session if another window signs in before UI dispatch.
+        suspend fun connectPhoneDocuments(c:Context, client:OkHttpClient=OkHttpClient()):
+            Pair<BlogStudio, List<Article>> = withContext(Dispatchers.IO) {
             val repo=SettingsRepository(c)
             check(Part.BLOG.enabled(c) && repo.registered() && repo.current().pairing?.url==PhoneIdentity.HUB)
             val studio=create(phoneSite() ?: throw StudioError("原服务器没有提供博客地址"),client)
@@ -103,7 +108,7 @@ internal class BlogStudio private constructor(val site:String,private val client
             if(!Part.BLOG.enabled(c) || !repo.registered() || studio.site != phoneSite())
                 throw StudioError("手机连接已更改")
             activate(studio)
-            result
+            studio to result
         }
         @Synchronized private fun activate(next: BlogStudio?) {
             active?.takeIf { it !== next }?.let {
@@ -116,7 +121,7 @@ internal class BlogStudio private constructor(val site:String,private val client
         fun forget() = activate(null)
     }
     @Volatile private var cookie:String?=null
-    private fun expire() = synchronized(Companion) {
+    private fun expire(): Unit = synchronized(Companion) {
         cookie = null
         signed = false
         if (active === this) forget()

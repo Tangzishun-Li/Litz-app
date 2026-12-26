@@ -18,6 +18,7 @@ import org.junit.Assert.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.interests.TopicSource
 import site.litzs.pulse.ui.TopicDesk
+import site.litzs.pulse.ui.TopicDeskState
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 /** Local fixtures only. Do not sign in, fetch a public feed or publish an article. */
@@ -132,8 +133,9 @@ class RepoTopicTest {
         }.build()
         try {
             prefs.edit().putString("blog", origin).commit()
-            assertTrue(BlogStudio.connectPhone(ctx, engine).isEmpty())
-            val studio = checkNotNull(BlogStudio.active)
+            val (studio, documents) = BlogStudio.connectPhoneDocuments(ctx, engine)
+            assertTrue(documents.isEmpty())
+            assertSame(studio, BlogStudio.active)
             assertTrue(studio.topics(ctx).isEmpty())
             val one = studio.saveTopic(ctx, TopicDraft("Demo/Example", TopicSource.RADAR, fields, origin))
             studio.saveTopic(ctx, one.draft)
@@ -192,6 +194,58 @@ class RepoTopicTest {
             release.countDown()
             if (!Part.BLOG.enabled(ctx)) Part.BLOG.change(ctx, true)
             store.list(site).firstOrNull { it.local == initial.local }?.let { store.replace(it, null) }
+        }
+    }
+
+    @Test fun staleConfirmationKeepsLocalNoteAndRequiresFreshComparison(): Unit = runBlocking {
+        val store = TopicDrafts(ctx)
+        val requests = CopyOnWriteArrayList<Request>()
+        val engine = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            val payload = when (r.method) {
+                "GET" -> JSONObject().put("schema", 1).put("items",
+                    JSONArray().put(topic(if (requests.any { it.method == "PUT" }) 2 else 1)))
+                else -> JSONObject()
+            }
+            requests += r
+            reply(r, payload, if (r.method == "PUT") 409 else 200)
+        }.build()
+        val studio = BlogStudio.create(site, engine)
+        studio.login("fixture", "")
+        requests.clear()
+        val state = TopicDeskState(ctx, this, studio)
+        suspend fun settle() = withTimeout(10_000) { while (state.busy) delay(10) }
+        state.load(null)
+        settle()
+        assertTrue(requests.isEmpty())
+        state.refresh()
+        settle()
+        val prior = checkNotNull(state.remote).single().draft
+        val revised = prior.copy(fields = fields.copy(note = "尚未同步的试用记录"))
+        try {
+            state.edit(prior)
+            val edit = checkNotNull(state.editor)
+            edit.value = revised
+            state.sync(edit, revised)
+            settle()
+            assertTrue(state.refreshRequired)
+            assertTrue(state.warning.contains("已保留"))
+            assertEquals(revised, store.list(site).single { it.local == prior.local })
+            state.refresh()
+            settle()
+            assertFalse(state.refreshRequired)
+            assertEquals(revised, checkNotNull(state.editor).value)
+            assertEquals(2, checkNotNull(state.remote).single().draft.version)
+            // Reusing the stale confirmation must fail without attempting an overwrite.
+            state.sync(edit, revised)
+            settle()
+            assertEquals(listOf("GET", "PUT", "GET"), requests.map { it.method })
+            assertEquals(revised, store.list(site).single { it.local == prior.local })
+            val archived = TopicFields.parse(fields.copy(stage = TopicStage.ARCHIVED).json())
+            assertFalse(archived.selected)
+            assertTrue(TopicFields.parse(fields.copy(tried = false).json()).tried)
+        } finally {
+            store.list(site).firstOrNull { it.local == prior.local }?.let { store.replace(it, null) }
         }
     }
 

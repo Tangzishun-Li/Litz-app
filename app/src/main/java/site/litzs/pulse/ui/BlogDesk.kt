@@ -73,8 +73,7 @@ internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
             Spacer(Modifier.height(16.dp))
             if (session==null && phoneSite!=null) {
                 Button(onClick={ attempt {
-                    val rows = BlogStudio.connectPhone(ctx)
-                    BlogStudio.active?.let { documents = it to rows }
+                    documents = BlogStudio.connectPhoneDocuments(ctx)
                 } },enabled=!busy,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(Foam,Navy)) {
                     Text("用已绑定手机连接博客")
                 }

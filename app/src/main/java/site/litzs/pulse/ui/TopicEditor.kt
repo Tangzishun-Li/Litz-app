@@ -177,7 +177,8 @@ internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
 @Composable
 private fun TopicToggle(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .toggleable(checked, enabled, Role.Switch, change), verticalAlignment = Alignment.CenterVertically) {
+        .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically) {
         Strong(label, modifier = Modifier.weight(1f), lines = 2)
         Switch(checked, onCheckedChange = null, enabled = enabled)
     }
