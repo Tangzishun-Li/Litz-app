@@ -106,6 +106,26 @@ hosted = set().union(*(selected(group) for group in groups))
 if found != hosted | manual or hosted & manual:
     raise SystemExit(f"Unregistered or conflicting tests: {sorted((found ^ (hosted | manual)) | (hosted & manual))}")
 
+# Development-only selectors are deliberately defined AFTER full-suite coverage
+# checks. They cannot register new methods or satisfy a missing Verify Litz group.
+if sys.argv[1:2] == ["preview"]:
+    sys.argv.pop(1)
+    groups = {
+        "identity": groups["identity"],
+        "screenFixtures": groups["screenFixtures"],
+        "previewGallery": "GalleryTest#renderGallery",
+        "previewReader": "ReadingPerformanceTest#previewOnTheRealPageThenResetCancelAndSaveOnlyThisBook",
+    }
+    gallery = {"identity", "screenFixtures", "previewGallery"}
+    suites = {
+        "preview-workspace": gallery,
+        "preview-music": gallery,
+        "preview-reader": {"identity", "previewReader"},
+        "preview-all": gallery | {"previewReader"},
+    }
+    if not all(selected(group) <= hosted for group in groups):
+        raise SystemExit("A preview can select only registered hosted methods")
+
 
 def verify_switches(reports):
     chain = (reports/"installed.txt").read_text(encoding="ascii").splitlines()

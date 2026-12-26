@@ -46,7 +46,26 @@ python -B tools/devcheck/local_android.py fast
 
 - compile 编译 Debug 和仪器测试 Kotlin，再运行 JVM 单测。
 - reader、workspace、startup、upgrade、music17 复用仓库的合成测试包流程，只启动一台临时托管模拟器，运行所选的一组。它仍有准备完整测试包的成本。
-- desktop、macos、gateway 和 playback 等建议按各自原有流程验证。专项工作流只接受上述六项选择，不修改 Verify Litz、主线或发布检查。
+- desktop、macos、gateway 和 playback 等建议按各自原有流程验证。原有六项检查和下面的界面预览都只供开发使用。
+
+### Android 界面快速返图
+
+在受信分支上手动运行 [Litz development check](../../.github/workflows/devcheck.yml)，选择一个 `preview-` 选项。也可将下面的 `BRANCH` 换成已推送的分支名，用 GitHub CLI 启动。每次运行都会占用一台托管构建机，不会调用本机的 Android SDK、模拟器或已连接手机。
+
+```sh
+gh workflow run devcheck.yml --ref BRANCH -f suite=preview-music
+```
+
+| 选择 | 预期画面 |
+| --- | --- |
+| `preview-workspace` | 首页、设备、设置、RSS、书架，共 5 张 |
+| `preview-reader` | 阅读工具栏、页面设置、整页预览，共 3 张 |
+| `preview-music` | 音乐首页、首次使用、整理面板、播放条、窄屏、曲库、搜索、播放器，共 8 张 |
+| `preview-all` | 共用一次 Debug 构建和一台临时模拟器，返回以上 16 张 |
+
+在 Actions 的本次运行中核对提交，下载 `android-preview-场景-运行号-尝试次数` 附件。附件保留 3 天。解压后的 `manifest.json` 列出完整提交、运行号、尝试次数、画面名、大小和 SHA-256。比较前先确认 `sha` 与要看的提交一致。计时从任务首步到首张 PNG 传入构建机、全部图片校验完成，均不含排队和附件上传。
+
+预览只构建 Debug 和仪器测试包，使用离线 Android 15 模拟器（API 35，864 × 1840，320 dpi）和合成数据。沿用既有场景断言及实际方法核对，缺图、损坏、重复或跳过用例均会失败。失败时先查看对应步骤的日志，模拟器阶段另保留 1 天的失败阶段记录。不要把预览图用于正式图册或认定真机体验、Android 17、升级、音频传输和其他回归已通过。正式候选仍须运行完整的适用检查。
 
 ## 交接核验
 

@@ -81,6 +81,10 @@ class GalleryTest {
 
     @Test fun renderGallery(){
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("gallery")=="1")
+        // Only the development job supplies this argument. The workspace suite
+        // still walks the entire gallery and checks all interactions below.
+        val preview = InstrumentationRegistry.getArguments().getString("preview")
+        check(preview == null || preview in setOf("preview-workspace", "preview-music", "preview-all"))
         check(Build.HARDWARE in setOf("ranchu","goldfish"))
         check(PhoneIdentity.HUB=="https://test.invalid/pulse")
         val output=File(c.getExternalFilesDir(null),"gallery").apply{mkdirs()}
@@ -294,7 +298,7 @@ class GalleryTest {
         }
         fun capture(name:String){
             // The source-management bottom sheet owns its own window and focus.
-            if (name=="home") ui.waitUntil(12_000L) {
+            if (name=="home" || (name=="music-welcome" && preview=="preview-music")) ui.waitUntil(12_000L) {
                 ui.activity.hasWindowFocus() && ui.activity.window.decorView.isShown
             }
             ui.waitForIdle()
@@ -343,8 +347,11 @@ class GalleryTest {
             error("Blank capture or unreadable status bar on $name")
         }
         for((name,screen) in images){
+            if (preview == "preview-music") break
+            if (preview != null && name !in setOf("home", "devices", "books", "feeds", "settings")) continue
             ui.runOnIdle{target=screen}
             capture(name)
+            if (preview != null) continue
             if (screen == Destination.TRAFFIC) ownedScreens(output, ::capture)
             if (screen == Destination.DEVICES) {
                 val plan = RefreshPlan.DEVICES
@@ -363,6 +370,7 @@ class GalleryTest {
                 }
             }
         }
+        if (preview == "preview-workspace") return
         ui.runOnIdle { start = true }
         capture("sunrise")
         ui.runOnIdle { start=false; target=Destination.MUSIC }
@@ -477,6 +485,7 @@ class GalleryTest {
         ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
         capture("player")
+        if (preview != null) return
         val paused = LitzPlayer.state.value
         // Exercise the bitmap path, not only the turntable shown when no cover exists.
         val sleeve = Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888)
