@@ -53,6 +53,11 @@ impl State {
 }
 
 pub(crate) fn installation() -> Option<PathBuf> {
+    probe_installation().ok().flatten()
+}
+
+// Update settings distinguish a missing installation from denied or ambiguous paths.
+pub(crate) fn probe_installation() -> Result<Option<PathBuf>, ()> {
     let mut buf = [0u16; 260];
     // SAFETY: the API writes a nul-terminated MAX_PATH string. Request the OS
     // machine directory, never a user-supplied path or a PATH search.
@@ -66,19 +71,24 @@ pub(crate) fn installation() -> Option<PathBuf> {
         )
     } != 0
     {
-        return None;
+        return Err(());
     }
     let root = PathBuf::from(OsString::from_wide(
-        &buf[..buf.iter().position(|x| *x == 0)?],
+        &buf[..buf.iter().position(|x| *x == 0).ok_or(())?],
     ));
     let dir = root.join("LitzDesk");
     let exe = dir.join("LitzDesk.exe");
     for p in [&root, &dir, &exe] {
-        if p.symlink_metadata().ok()?.file_attributes() & 0x400 != 0 {
-            return None;
+        match p.symlink_metadata() {
+            Ok(meta) if meta.file_attributes() & 0x400 == 0 => {}
+            Err(e) if p != &root && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            _ => return Err(()),
         }
     }
-    (exe.is_file() && exe.is_absolute()).then_some(exe)
+    if !exe.is_absolute() || !exe.is_file() {
+        return Err(());
+    }
+    Ok(Some(exe))
 }
 
 fn has_unified_marker(exe: &Path) -> bool {
@@ -223,7 +233,7 @@ fn has_listener(data: &[u32], mut owner: impl FnMut(u32) -> Option<bool>) -> Opt
     }
     found
 }
-fn listening(exe: &Path) -> Option<bool> {
+pub(crate) fn listening(exe: &Path) -> Option<bool> {
     let mut bytes = 0;
     // SAFETY: size-probe first, then use an aligned bounded DWORD buffer.
     // Never persist or display socket addresses or process IDs.

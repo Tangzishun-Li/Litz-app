@@ -65,7 +65,7 @@ class PackageStreamTest {
                 wrong.delete()
             }
         }
-        val release = Release(target,"https://releases.example/package",digest,total,123)
+        val release = Release(target, Releases.PAGE + "/download/v$target/Litz-$target.apk", digest, total, 123)
         val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val problem = AtomicReference<Throwable?>()
         val worker = thread(isDaemon=true) {
@@ -123,6 +123,9 @@ class PackageStreamTest {
             }) { file ->
                 val provider = c.packageName+".install"
                 assertTrue(runCatching { FileProvider.getUriForFile(c, provider, file) }.isFailure)
+                assertThrows(IllegalArgumentException::class.java) {
+                    Releases.verify(c, file, target, previewSelected = preview, expectedCode = 0L)
+                }
                 Releases.verify(c,file,target,previewSelected = preview)
             }
             worker.join(2000)

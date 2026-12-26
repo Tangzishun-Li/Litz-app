@@ -13,6 +13,7 @@ internal data class PreviewStatus(
     val loading: Boolean = false,
     val queried: Boolean = false,
     val unavailable: Boolean = false,
+    val issue: String = "",
 )
 
 internal data class UpdateStatus(
@@ -42,13 +43,14 @@ internal object AppUpdate {
         val previous = catalog.value
         if (previous.loading || mutable.value.fetching || mutable.value.checking) return
         val network = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
-        catalog.value = previous.copy(loading = true, unavailable = false)
+        catalog.value = previous.copy(loading = true, unavailable = false, issue = "")
         scope.launch {
             val next = try {
                 if (network != null && network.activeNetwork == null) throw java.io.IOException("offline")
                 PreviewStatus(Releases.previews(), queried = true)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { previous.copy(loading = false, queried = true, unavailable = true) }
+            catch (e: ReleaseBlocked) { PreviewStatus(queried = true, unavailable = true, issue = e.reason) }
+            catch (_: Exception) { previous.copy(loading = false, queried = true, unavailable = true, issue = "") }
             synchronized(this@AppUpdate) {
                 val selected = mutable.value.release
                 if (selected?.channel != null && !next.unavailable && selected !in next.choices)
@@ -62,8 +64,7 @@ internal object AppUpdate {
     @Synchronized fun choosePreview(context: Context, release: Release) {
         if (catalog.value.loading || catalog.value.unavailable || release.channel == null || release !in catalog.value.choices ||
             mutable.value.fetching || mutable.value.checking) return
-        val installed = LitzVersion.read(BuildConfig.VERSION_NAME) ?: return
-        if (LitzVersion.read(release.name)?.eligibleFrom(installed) != true) return
+        if (!release.eligibleFrom(BuildConfig.VERSION_NAME)) return
         val amount = ReleaseDownload(context.applicationContext.cacheDir, release).present()
         mutable.value = UpdateStatus(release, amount)
         download(context)
@@ -93,6 +94,7 @@ internal object AppUpdate {
                     })
                 }
             } catch (e: CancellationException) { throw e }
+            catch (e: ReleaseBlocked) { UpdateStatus(note = e.reason) }
             catch (_: Exception) { UpdateStatus(note = "暂时无法获取正式版本，请检查网络后重试。") }
         }
     }
@@ -127,7 +129,8 @@ internal object AppUpdate {
                         if (bytes > it.bytes) it.copy(bytes=bytes,connected=true,note="下载线路  " + it.route)
                         else it.copy(bytes=bytes)
                     } },
-                    verifyPackage = { Releases.verify(app, it, release.name, previewSelected = release.channel != null) },
+                    verifyPackage = { Releases.verify(app, it, release.name,
+                        previewSelected = release.channel != null, expectedCode = release.versionCode) },
                 )
                 val saved = try {
                     UpdatePoints.save(app)

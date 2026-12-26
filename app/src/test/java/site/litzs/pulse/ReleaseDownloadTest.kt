@@ -19,9 +19,9 @@ import site.litzs.pulse.data.*
 class ReleaseDownloadTest {
     @get:Rule val tmp = TemporaryFolder()
     private val content = ByteArray(203401) { (it * 37 + it / 256).toByte() }
-    private fun release(data: ByteArray = content): Release {
+    private fun release(data: ByteArray = content, version: String = "9.1.2"): Release {
         val hash = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
-        return Release("9.1.2", "https://example.invalid/Litz-9.1.2.apk", hash, data.size.toLong())
+        return Release(version, Releases.PAGE + "/download/v$version/Litz-$version.apk", hash, data.size.toLong())
     }
     private fun engine(block: (Request) -> Response) = OkHttpClient.Builder()
         .addInterceptor { block(it.request()) }.build()
@@ -41,6 +41,31 @@ class ReleaseDownloadTest {
         assertTrue(error is IOException && error !is ReleaseMismatch)
         assertEquals(bytes.toLong(), transfer.present())
         assertFalse(File(tmp.root,"install/Litz-9.1.2.apk").exists())
+    }
+
+    @Test fun mirrorCannotReplacePublicEvidenceOrInjectOtherUrls() {
+        val official = release().copy(versionCode = 54, asset = 123)
+        val mirror = release().copy(asset = 456)
+        assertEquals(official, Releases.matchMirror(mirror, official))
+        assertThrows(ReleaseBlocked::class.java) { Releases.matchMirror(mirror, null) }
+        assertThrows(ReleaseBlocked::class.java) { Releases.matchMirror(mirror.copy(digest = "a".repeat(64)), official) }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReleaseDownload(tmp.root, mirror.copy(download = "https://invalid.example/other.apk"), engine { error("no network") })
+        }
+        val dl = ReleaseDownload(tmp.root, official, engine { reply(it, content) })
+        val file = dl.fetch({}, ::valid)
+        assertTrue(dl.ready(file))
+        file.writeBytes(content.reversedArray())
+        assertFalse(dl.ready(file))
+    }
+
+    @Test fun onlyGitHubAssetHostsCanReceivePublicRedirects() {
+        assertTrue(ReleaseRedirects.allowed("https://release-assets.githubusercontent.com/asset?part=one"))
+        assertTrue(ReleaseRedirects.allowed("https://objects.githubusercontent.com/asset"))
+        for (bad in listOf("http://objects.githubusercontent.com/asset", "https://github.com/other",
+            "https://objects.githubusercontent.com.invalid.example/", "https://user@objects.githubusercontent.com/",
+            "https://objects.githubusercontent.com:7777/", "https://objects.githubusercontent.com/#fragment",
+            "file:///asset", "javascript:example", "/redirect")) assertFalse(bad, ReleaseRedirects.allowed(bad))
     }
 
     @Test fun resumesAfterPauseAndProcessRestart() {
@@ -68,11 +93,11 @@ class ReleaseDownloadTest {
     }
 
     @Test fun changingPreviewDoesNotLoseAnotherChannelsIncompleteBytes() {
-        val song = release().copy(name = "5.2.4-music")
+        val song = release(version = "5.2.4-music")
         val clip = ReleaseDownload(tmp.root, song, engine { reply(it, content.copyOf(2083), unknown = true) })
         assertThrows(IOException::class.java) { clip.fetch({}, { fail() }) }
         val other = content.reversedArray()
-        val book = release(other).copy(name = "5.2.4-reader")
+        val book = release(other, "5.2.4-reader")
         val read = ReleaseDownload(tmp.root, book, engine {
             assertNull(it.header("Range"))
             reply(it, other)
@@ -152,7 +177,7 @@ class ReleaseDownloadTest {
                 assertEquals("temporary",request.header("X-Pulse-Sig"))
                 reply(request,byteArrayOf(),302).newBuilder().header("Location","https://elsewhere.example/").build()
             } else {
-                assertEquals("example.invalid",request.url.host)
+                assertEquals("github.com",request.url.host)
                 assertNull(request.header("X-Pulse-Sig"))
                 reply(request,content.copyOfRange(1705,content.size),206,"bytes 1705-203400/203401")
             }
@@ -209,7 +234,7 @@ class ReleaseDownloadTest {
             else reply(it,content.copyOfRange(13197,content.size),206,"bytes 13197-203400/203401")
         })
         valid(dl.fetch({},::valid))
-        assertEquals(listOf("example.invalid","api.github.com"),calls)
+        assertEquals(listOf("github.com","api.github.com"),calls)
     }
 
     @Test fun signingFailureAndBadDigestFallBackToCleanSource() {

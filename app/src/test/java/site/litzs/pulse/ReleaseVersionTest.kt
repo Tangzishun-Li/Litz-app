@@ -5,6 +5,13 @@ import org.junit.Test
 import site.litzs.pulse.data.*
 
 class ReleaseVersionTest {
+    @Test fun nativeApkNeedsAtLeastOneSupportedAbi() {
+        val supported = setOf("arm64-v8a")
+        assertTrue(Releases.supportsAbi(sequenceOf("classes.dex"), supported))
+        assertFalse(Releases.supportsAbi(sequenceOf("lib/x86_64/fixture.so"), supported))
+        assertTrue(Releases.supportsAbi(sequenceOf("lib/x86_64/a.so", "lib/arm64-v8a/b.so"), supported))
+    }
+
     @Test fun acceptsPatchAndMultiDigitUpdates() {
         for ((next, current) in listOf("5.1.1" to "5.1", "5.10" to "5.9.99",
             "6.0" to "5.12.9", "5.2.10" to "5.2.2")) {
@@ -44,6 +51,9 @@ class ReleaseVersionTest {
         assertTrue(canInstallVersion("5.3.13", 52, target, 53, true))
         assertFalse(canInstallVersion(target, 53, "5.3.14-reader", 53, true))
         assertTrue(canInstallVersion(target, 53, "5.3.14", 54, false))
+        assertTrue(canInstallVersion("5.3.13", 52, "5.3.14", 54, false))
+        assertFalse(canInstallVersion("5.3.14", 54, target, 55, true))
+        assertFalse(canInstallVersion(target, 53, "5.3.14", 53, false))
         assertNull(LitzVersion.read("5.3.14-previewX1"))
     }
 

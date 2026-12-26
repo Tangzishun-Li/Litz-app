@@ -40,6 +40,7 @@ internal class ReleaseDownload(
 
     init {
         require(LitzVersion.read(release.name) != null)
+        require(release.download == Releases.PAGE + "/download/v" + release.name + "/Litz-" + release.name + ".apk")
         require(release.digest.matches(Regex("[0-9a-f]{64}")))
         require(release.bytes in 1L..(300L shl 20))
     }
@@ -73,6 +74,8 @@ internal class ReleaseDownload(
         else -> 0L
     }
 
+    fun ready(file: File): Boolean = file == apk && file.isFile && valid(file)
+
     private fun valid(file: File): Boolean {
         if (file.length() != release.bytes) return false
         val hash = MessageDigest.getInstance("SHA-256")
@@ -103,8 +106,10 @@ internal class ReleaseDownload(
                 .header("Accept","application/octet-stream")
         }
         // Never forward the installation proof across an HTTP redirect.
-        val engine = if (route == UpdateSource.SERVER) http.newBuilder().followRedirects(false)
-            .followSslRedirects(false).retryOnConnectionFailure(false).build() else http
+        val engine = http.newBuilder().followRedirects(false).followSslRedirects(false).apply {
+            if (route == UpdateSource.SERVER) retryOnConnectionFailure(false)
+            else addInterceptor(ReleaseRedirects)
+        }.build()
         val call = engine.newCall(builder
             .header("Accept-Encoding", "identity")
             .apply { if (offset > 0L) header("Range", "bytes=$offset-") }

@@ -153,6 +153,8 @@ internal fun UpdatePanel() {
     val catalog by AppUpdate.previews.collectAsState()
     val r = status.release
     var installError by remember(status.file) { mutableStateOf("") }
+    var handingOff by remember { mutableStateOf(false) }
+    val installer = rememberCoroutineScope()
     PanelBox {
         Strong(r?.channel?.let { it.title + "预览版" } ?: "正式版",18)
         if(BuildConfig.VERSION_CODE==18) Small(
@@ -170,6 +172,9 @@ internal fun UpdatePanel() {
             fun mib(n:Long) = String.format(java.util.Locale.ROOT, "%.1f", n/1048576.0)
             Spacer(Modifier.height(6.dp))
             Strong("Litz " + r.name + "　·　" + mib(r.bytes) + " MiB", lines = 2)
+            r.versionCode?.let { code ->
+                Small("Android 通用包 · 安装序号 $code · 清单与发布附件已核对。分项授权需要新版服务，旧服务可继续使用原功能。", lines = 6)
+            }
             if(status.fetching || (status.file == null && status.bytes > 0L)) {
                 if (status.fetching && status.bytes == 0L && !status.connected)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -186,11 +191,19 @@ internal fun UpdatePanel() {
                 file != null -> {
                     Small("系统若需要授权，请允许 Litz 安装应用，返回后再点安装。",lines=4)
                     if(installError.isNotBlank()) Small(installError,Copper,lines=4)
-                    Button(onClick={
-                        if(file.isFile) runCatching { Releases.install(c,file) }.onFailure {
-                            installError="系统无法打开安装器，请检查安装权限。"
-                        } else AppUpdate.download(c)
-                    }){Text("安装更新")}
+                    Button(enabled = !handingOff && !catalog.loading && (r.channel == null || !catalog.unavailable),
+                        onClick = {
+                            if (!file.isFile) AppUpdate.download(c) else installer.launch {
+                                handingOff = true
+                                installError = ""
+                                try {
+                                    Releases.install(c, file, r)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: ReleaseMismatch) { installError = "安装包已变化，请重新检查更新。" }
+                                catch (_: Exception) { installError = "无法校验安装包或打开系统安装器，请重新检查。" }
+                                finally { handingOff = false }
+                            }
+                        }) { Text(if (handingOff) "正在复核" else "安装更新") }
                 }
                 status.fetching -> {
                     if(status.bytes < r.bytes) {
@@ -219,7 +232,7 @@ internal fun UpdatePanel() {
             }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            FilledTonalButton(enabled=!status.checking && !status.fetching && !catalog.loading,
+            FilledTonalButton(enabled=!handingOff && !status.checking && !status.fetching && !catalog.loading,
                 onClick={ AppUpdate.check(c) }){ Text("检查更新") }
             TextButton(onClick={visit(c,Releases.PAGE)}){Text("版本记录")}
         }
