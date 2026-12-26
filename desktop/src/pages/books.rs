@@ -177,6 +177,9 @@ impl Books {
         self.pictures.reset();
         self.save(cx);
     }
+    pub fn focused(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.focus)
+    }
     pub fn leave_page(&mut self) {
         if let Some(r) = self.reader.as_mut() {
             r.speech.stop();

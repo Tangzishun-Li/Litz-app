@@ -67,6 +67,10 @@ impl Shell {
     }
 
     pub(super) fn sidebar(&mut self, ctx: &Context) {
+        if self.current == Page::Books && self.sessions.books.as_ref().is_some_and(|b| b.focused())
+        {
+            return;
+        }
         let compact = self.prefs.compact || ctx.screen_rect().width() < 980.;
         let width = if compact { 72. } else { 204. };
         let bg = ctx.style().visuals.window_fill;
