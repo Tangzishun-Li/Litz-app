@@ -1,4 +1,5 @@
-"""Optional read-only view of one paired desktop and one music account generation."""
+"""Bound playlist access. Playback and NAS delivery are separate, local opt-ins."""
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -16,6 +17,7 @@ from music_stream import AudioStream
 
 GRANT = "desktop-netease.sha256"
 PLAY = "desktop-playback.sha256"
+NAS = "desktop-nas.sha256"
 LIMIT = 512
 _slot = threading.BoundedSemaphore(1)
 
@@ -29,10 +31,14 @@ def _bound_scope(owner):
     # A scope alone can be bootstrapped by an ordinary list request on older gateways.
     # Granting or reading desktop access never creates account state.
     with owner.connect() as conn:
-        rows = dict(conn.execute(
-            "SELECT k, value FROM options WHERE k IN ('netease_changing','netease_bound','netease_scope')"))
+        return _bound_generation(conn)
+
+
+def _bound_generation(conn):
+    rows = dict(conn.execute(
+        "SELECT k, value FROM options WHERE k IN ('netease_changing','netease_bound','netease_scope')"))
     check("netease_changing" not in rows, 503, "netease_review")
-    check(rows.get("netease_bound") == "1" and bool(rows.get("netease_scope")), 403)
+    check(rows.get("netease_bound") == "1" and re.fullmatch("[a-f0-9]{32}", rows.get("netease_scope") or ""), 403)
     return rows["netease_scope"]
 
 
@@ -44,21 +50,85 @@ def allow(root, library):
         # v2 devices do not need a legacy token to be re-enabled as a class;
         # when a legacy binding exists, keep pinning its old admin grant too.
         if active:
-            content = _binding(active, scope)
-            with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
-                temp = Path(f.name)
-                f.write(content)
-                f.flush()
-                os.fsync(f.fileno())
-            try:
-                os.replace(temp, root / GRANT)
-            finally:
-                temp.unlink(missing_ok=True)
+            _save_pin(root, GRANT, _binding(active, scope))
         desktop_grants.enable_netease_locked(root, scope)
 
 
 def _play_pin(token_digest, scope):
     return hashlib.sha256(("desktop-play-v1:" + token_digest + ":" + scope).encode("ascii")).hexdigest().encode()
+
+
+def _save_pin(root, name, pin):
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+        temp = Path(f.name)
+        f.write(pin)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.replace(temp, root / name)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _nas_pin(token_digest, scope, receiver):
+    value = f"desktop-nas-v1:{token_digest}:{scope}:{receiver}"
+    return hashlib.sha256(value.encode("ascii")).hexdigest().encode()
+
+
+def allow_nas(root, library, device):
+    """Bind one already paired v2 reader to the current account and receiver."""
+    with library.personal.session_lock, desktop_grants._locked(root), library.connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        scope = _bound_generation(c)
+        receiver = c.execute("SELECT id FROM clients WHERE kind='nas' AND token IS NOT NULL").fetchone()
+        state = desktop_grants._read_state(root)
+        row = state["devices"].get(device)
+        check(receiver and row and "netease" in row["grants"] and state["netease"]
+              and state.get("neteaseScope") == scope, 403)
+        _save_pin(root, NAS, _nas_pin(row["token"], scope, receiver[0]))
+
+
+def disable_nas(root):
+    with desktop_grants._locked(root):
+        (root / NAS).unlink(missing_ok=True)
+
+
+def _backup(root, owner, auth, principal, data):
+    check(not principal.legacy and principal.allows("netease"), 403)
+    scope = data.get("scope")
+    check(isinstance(scope, str) and re.fullmatch("[a-f0-9]{32}", scope))
+    check(data.get("action") in ("state", "scan", "inspect", "repair", "start", "pause", "resume"))
+    with owner.personal.session_lock:
+        check(_bound_scope(owner) == scope, 409)
+        _allowed(root, auth, scope, principal)
+
+    @contextmanager
+    def authorize():
+        # The receiver can change while the remote playlist is being read.
+        # Recheck the live v2 row, grant, account and receiver in both transactions.
+        with desktop_grants._locked(root):
+            state = desktop_grants._read_state(root)
+            row = state["devices"].get(principal.device)
+            digest = desktop_grants._digest(auth[7:])
+            check(row and hmac.compare_digest(digest, row["token"]), 401)
+            check("netease" in row["grants"] and state["netease"]
+                  and state.get("neteaseScope") == scope, 403)
+            try:
+                with desktop._file(root, NAS) as fd:
+                    pin = os.read(fd, 65)
+            except OSError:
+                raise Problem(403) from None
+
+            def verify(c, current, receiver):
+                check(_bound_generation(c) == current == scope and receiver, 409)
+                check(hmac.compare_digest(pin, _nas_pin(digest, current, receiver)), 403)
+
+            yield verify
+
+    command = dict(data)
+    del command["scope"]
+    command["op"] = command.pop("action")
+    return owner.follows.phone(command, authorize=authorize)
 
 
 def allow_playback(root, library, device):
@@ -69,15 +139,7 @@ def allow_playback(root, library, device):
         row = state["devices"].get(device)
         check(row and "netease" in row["grants"] and state["netease"]
               and state.get("neteaseScope") == scope, 403)
-        with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
-            temp = Path(f.name)
-            f.write(_play_pin(row["token"], scope))
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            os.replace(temp, root / PLAY)
-        finally:
-            temp.unlink(missing_ok=True)
+        _save_pin(root, PLAY, _play_pin(row["token"], scope))
 
 
 def disable_playback(root):
@@ -99,6 +161,7 @@ def _may_play(root, auth, scope, principal):
 def disable(root):
     with desktop._file(root, "desktop.lock", lock=True):
         (root / PLAY).unlink(missing_ok=True)
+        (root / NAS).unlink(missing_ok=True)
         (root / GRANT).unlink(missing_ok=True)
         desktop_grants.disable_netease_locked(root)
 
@@ -213,6 +276,12 @@ def handle(root, owner, auth, raw, *, playback=False):
         except (ValueError, RecursionError):
             return 400, None
         check(isinstance(data, dict))
+        if data.get("op") == "backup":
+            check(_slot.acquire(False), 429)
+            try:
+                return 200, _backup(root, owner, auth, principal, data)
+            finally:
+                _slot.release()
         media = data.get("op") in ("play", "words")
         if data != {"op": "lists"}:
             fields = {"scope": 32, "key": 24}

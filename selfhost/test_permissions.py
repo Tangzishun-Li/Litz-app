@@ -630,6 +630,97 @@ class DesktopGrantTests(unittest.TestCase):
         self.assertNotIn(replaced["ticketId"], summary["pendingIds"])
         self.assertEqual(32, len(summary["pendingIds"]))
 
+    def test_desktop_nas_requires_specific_opt_in_and_rechecks_after_fetch(self):
+        from fnos import inventory
+        from test_playlist_follow import card, song
+        from unittest.mock import Mock
+
+        library = self.app.db
+        scope = "a" * 32
+        self.set_netease(library, scope)
+        desktop_music.allow(self.root, library)
+        token, device = self.enroll(["netease"])
+        other, _ = self.enroll(["netease"])
+        songs = [song(101), song(102)]
+        key = card()["key"]
+        library.engine.query = Mock(side_effect=lambda op, _: [card()] if op == "user_playlists" else songs)
+        library.preview_item = Mock()
+
+        def pair_receiver():
+            data = library.pair({"kind": "nas", "name": "Fixture"})
+            joined = library.worker("/agent/join", "", field(kind="nas", code=data["code"]))
+            return data["id"], "Bearer " + joined["token"]
+
+        def request(action, who=token, expected=200, **extra):
+            body = field(op="backup", action=action, key=key, scope=scope, **extra)
+            status, raw = self.send(NETEASE, "POST", body, HTTP_AUTHORIZATION="Bearer " + who)
+            self.assertEqual(expected, status, action)
+            if status == 200:
+                self.assertNotIn(b"cookie", raw)
+                self.assertNotIn(b"streams", raw)
+                return json.loads(raw)
+
+        receiver, auth = pair_receiver()
+        library.worker("/agent/claim", auth, field(catalog=True))
+        request("state", expected=403)
+        desktop_music.allow_playback(self.root, library, device)
+        request("state", expected=403)
+        desktop_music.disable_playback(self.root)
+        desktop_music.allow_nas(self.root, library, device)
+        request("state", other, expected=403)
+        request("state", expected=400, url="unexpected")
+        request("stop", expected=400)
+        self.assertEqual(403, self.send(
+            NETEASE, "POST", field(op="play", scope=scope, key=key, track=songs[0]["key"]),
+            HTTP_AUTHORIZATION="Bearer " + token)[0])
+        library.engine.query.assert_not_called()
+        library.preview_item.assert_not_called()
+        initial = request("state")
+        self.assertFalse(initial["catalog"]["usable"])
+        rev = initial["revision"]
+        self.assertEqual("pending", request("scan", revision=rev)["catalog"]["state"])
+        claim = library.worker("/agent/claim", auth, field(catalog=True))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / ("Trio - Sample [" + songs[0]["key"][:12] + "].mp3")).write_bytes(b"ID3" + bytes(2050))
+        # A suffix on an unrelated file is not a receiver filename.
+        (folder / ("Other [" + songs[1]["key"][:12] + "].mp3")).write_bytes(b"ID3" + bytes(2050))
+
+        def submit(op, body, _):
+            return library.worker("/agent/" + op, auth, json.dumps(body))
+
+        self.assertIsNotNone(inventory.publish(claim, "synthetic", submit, [folder]))
+        audit = request("inspect", revision=rev)["audit"]
+        self.assertEqual((1, 1), (audit["found"], audit["missing"]))
+        request("repair", revision=rev, proof="0" * 32, expected=409)
+
+        def revoke(op, _):
+            if op == "user_playlists":
+                return [card()]
+            desktop_music.disable_nas(self.root)
+            return songs
+
+        library.engine.query.side_effect = revoke
+        request("repair", revision=rev, proof=audit["proof"], expected=403)
+        with library.connect() as c:
+            self.assertEqual(0, c.execute("SELECT count(*) FROM jobs").fetchone()[0])
+            self.assertEqual(0, c.execute("SELECT count(*) FROM playlist_follows").fetchone()[0])
+        library.engine.query.side_effect = lambda op, _: [card()] if op == "user_playlists" else songs
+        desktop_music.allow_nas(self.root, library, device)
+        updated = request("repair", revision=rev, proof=audit["proof"])
+        self.assertEqual(("active", 1), (updated["state"], updated["added"]))
+        request("repair", revision=rev, proof=audit["proof"], expected=409)
+        with library.connect() as c:
+            self.assertEqual({songs[1]["key"]: "waiting"}, dict(c.execute("SELECT track,state FROM jobs")))
+        self.assertEqual("paused", request("pause", revision=updated["revision"])["state"])
+        library.manage("remove", {"id": receiver})
+        pair_receiver()
+        request("state", expected=403)
+        desktop_music.allow_nas(self.root, library, device)
+        self.set_netease(library, "d" * 32)
+        request("state", expected=409)
+        desktop_music.disable(self.root)
+        self.assertFalse((self.root / desktop_music.NAS).exists())
+
     def test_desktop_stream_requires_separate_grant_live_playlist_and_scope(self):
         from email.message import Message
         from unittest.mock import Mock

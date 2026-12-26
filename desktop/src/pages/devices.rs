@@ -38,7 +38,8 @@ pub(crate) struct DesktopRead {
 }
 
 /// The saved desktop monitoring bearer. Agent collectors and unreadable or
-/// invalid records never authorize the read-only NetEase endpoint.
+/// invalid records never authorize the NetEase endpoint. The gateway checks
+/// separate opt-ins for playback and NAS backup on every privileged request.
 pub(crate) fn desktop_read(store: &Store) -> Option<DesktopRead> {
     if !store.enabled("devices") || !store.enabled("music") {
         return None;

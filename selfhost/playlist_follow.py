@@ -143,7 +143,7 @@ class Follows:
         self.next_wake = 0
 
     @contextmanager
-    def _state(self, key):
+    def _state(self, key, authorize=None):
         # The account writer also locks the session before opening SQLite.
         # Never invert the order, including on NAS claim.
         account = self.owner.personal
@@ -154,10 +154,14 @@ class Follows:
             # A failed credential trial can roll back to the very same account.
             # Discard responses fetched while any trial was in flight.
             epoch = getattr(account, "follow_epoch", "")
-            with self.owner.connect() as c:
+            # A desktop write additionally pins one device under its grant
+            # lock through commit. Release both locks before provider I/O.
+            with (authorize() if authorize else nullcontext()) as verify, self.owner.connect() as c:
                 c.execute("BEGIN IMMEDIATE")
                 nas = c.execute("SELECT id FROM clients WHERE kind='nas' AND token IS NOT NULL").fetchone()
                 receiver = nas[0] if nas else ""
+                if verify is not None:
+                    verify(c, scope, receiver)
                 paused = self.owner.paused(c)
 
                 def view():
@@ -168,7 +172,7 @@ class Follows:
 
                 yield c, scope, receiver, view
 
-    def phone(self, data):
+    def phone(self, data, *, authorize=None):
         key, op = data.get("key"), data.get("op")
         check(isinstance(key, str) and KEY.fullmatch(key))
         check(op in ("state", "start", "check", "pause", "resume", "stop", "scan", "inspect", "repair"))
@@ -179,7 +183,7 @@ class Follows:
             fields.add("proof")
             check(isinstance(data.get("proof"), str) and re.fullmatch("[a-f0-9]{32}", data["proof"]))
         check(set(data) == fields)
-        with self._state(key) as (c, _, _, view):
+        with self._state(key, authorize) as (c, _, _, view):
             status = view()
             if op == "state":
                 return status
@@ -204,11 +208,11 @@ class Follows:
             check(op == "inspect" or not status["queuePaused"], 409, "follow_paused")
         check(self.fetching.acquire(False), 409, "follow_busy")
         try:
-            return self._read(key, data["revision"], op, data.get("proof"))
+            return self._read(key, data["revision"], op, data.get("proof"), authorize=authorize)
         finally:
             self.fetching.release()
 
-    def _read(self, key, revision, op="poll", proof=None):
+    def _read(self, key, revision, op="poll", proof=None, *, authorize=None):
         # Provider I/O must not block the NAS claim transaction, a pause, or
         # account revocation. Re-read both identities before committing anything.
         issue = ""
@@ -219,7 +223,7 @@ class Follows:
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, HTTPException):
             issue = "unavailable"
         now = int(time.time())
-        with self._state(key) as (c, scope, receiver, view):
+        with self._state(key, authorize) as (c, scope, receiver, view):
             status = view()
             check(status.get("revision") == revision, 409, "follow_changed")
             if op == "inspect":
