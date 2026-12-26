@@ -195,13 +195,13 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
             val sample = f?.nodes?.get(d.node)
             val base =
                 when {
-                    sample?.online == false || sample?.status?.trim()?.lowercase() == "offline" ->
+                    sample?.freshness(0L) == Freshness.Offline ->
                         Freshness.Offline
                     !clockKnown -> Freshness.Missing
                     else -> f?.sampleFreshness(sample, clock.elapsedSeconds) ?: Freshness.Missing
                 }
             d.node to
-                if (f?.localMissing == true && d.node == "seoul" && base != Freshness.Offline)
+                if (f?.sourceMissing(d.node) == true && base != Freshness.Offline)
                     Freshness.Missing
                 else base
         }
@@ -318,12 +318,12 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
                         }
                         Strong(
                             when {
-                                d in live -> value(m?.takeIf { it.cpuKnown }?.cpu)
+                                d in live -> m?.takeIf { it.cpuKnown }?.cpu?.let(::monitorPercent) ?: "—"
                                 m == null -> "待连接"
                                 sampleState == Freshness.Offline -> "已离线"
-                                f?.localMissing == true && d.node == "seoul" -> "服务暂不可用"
+                                f?.sourceMissing(d.node) == true -> "服务暂不可用"
                                 sampleState == Freshness.Missing -> "缺少采样"
-                                else -> "上次 " + value(m?.let { n -> n.cpu.takeIf { n.cpuKnown } })
+                                else -> "上次 " + (m?.takeIf { it.cpuKnown }?.cpu?.let(::monitorPercent) ?: "—")
                             },
                             if (d in live) 19 else 14,
                             colored[i],

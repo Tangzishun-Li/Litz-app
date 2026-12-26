@@ -179,6 +179,12 @@ internal fun opsCapacityLabel(host: OpsHost): String {
 internal fun opsNasLabel(host: OpsHost?): String =
     if (host == null) "容量 未记录" else opsCapacityLabel(host)
 
+internal fun opsAvailable(host: OpsHost): String {
+    if (!host.reachable || host.services.isEmpty()) return "未知"
+    return host.services.filterValues { it == "up" }.keys.sorted()
+        .joinToString("、", transform = ::opsServiceLabel).ifEmpty { "无已确认业务" }
+}
+
 internal fun opsServicesLabel(host: OpsHost): String {
     if (host.services.isEmpty()) return "服务 未记录"
     val up = host.services.values.count { it == "up" }

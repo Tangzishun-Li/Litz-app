@@ -160,7 +160,8 @@ internal object Seoul {
                             429 -> "官方查询过于频繁，请稍后重试"
                             503 -> if (path == "/codex") "请检查服务器的 Codex 登录和网络" else "服务器正在启动"
                             else -> "服务器查询失败（HTTP ${it.code}）"
-                        }
+                        },
+                    fleetDenied = path == "/node" && (it.code == 401 || it.code == 403),
                 )
             }
             onResponse?.invoke(it)

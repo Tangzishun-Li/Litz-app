@@ -41,6 +41,7 @@
 | `unread` | `GET /pulse-edge/desktop` 的 `rssUnread` | 只读 | 仅在配置且读取成功时返回 |
 | `netease` | `POST /pulse-edge/desktop/netease` | 只读 | 仍需当前网易云账号已绑定/核对；网易云换绑/解绑或缺失绑定代次会使旧 v2 网易云授权和待用邀请失效 |
 | `details` | `GET /pulse-edge/desktop` 的扩展设备字段 | 只读 | 需同时授权 monitor。容量、磁盘、上下行、核数、运行时间和近期 CPU 历史 |
+| `flow` | `GET /pulse-edge/desktop` 的 `nodes[].traffic` | 只读 | 需同时授权 monitor。仅含主机累计与今日字节、今日起算时间。独立于 details 和 nodes 类别 |
 | `processes` | `GET /pulse-edge/desktop/insights/processes/{id}` | 按需只读 | 需同时授权 monitor。沿用采集器许可，只返回程序组及占用 |
 | `ops` | `GET /pulse-edge/desktop/insights/` 下的 summary、history/{id}、events/{cursor} | 只读 | 需配置巡检接收服务。无上传、执行备份、解密文件或还原权限 |
 | `nas` | `GET /pulse-edge/desktop/insights/nas` | 只读 | 网关过滤后的线路及容器快照，不允许操作容器 |
@@ -55,7 +56,7 @@
 
 ### 桌面授权扩展与回退
 
-手机端的 status 和 issue 响应通过 `extraSupported` 声明扩展类别。设备清单中的 `extraGrants` 是该设备已授权的扩展，原有 `supported` 和设备行的 `grants` 保持基础词表，旧手机能列出和撤销设备，但看不到新增类别。新手机合并两组数据。签发请求、签发回执、配对兑换和桌面快照的 `grants` 始终是完整列表。未提供扩展的服务只能签发原类别。旧令牌维持原范围。
+手机端的 status 和 issue 响应通过 `extraSupported` 声明扩展类别。设备清单中的 `extraGrants` 是该设备已授权的扩展，原有 `supported` 和设备行的 `grants` 保持基础词表，旧手机能列出和撤销设备，但看不到新增类别。[主机流量](contracts/monitor-samples.md) 使用单独的 `sampleSupported` 和设备行 `sampleGrants`，只识别 `flow`。新版手机合并三组数据。旧手机仍能按设备撤权。签发请求、签发回执、配对兑换和桌面快照的 `grants` 始终是完整列表。未提供扩展的服务只能签发原类别。旧令牌维持原范围。
 
 先升级网关，再按需更新手机和桌面。新接口沿用 HTTPS 和逐设备令牌，拒绝查询参数、请求体与写方法，返回前复查授权。若需要退回仅识别基础类别的旧网关，请先用新版手机作废含扩展的待用邀请并撤销含扩展的设备，其他设备保留。直接回退会让旧网关无法解析含新类别的授权文件。只回退客户端时可保留服务器和其他设备，对需要降级的桌面另签基础类别即可。
 

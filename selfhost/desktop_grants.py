@@ -25,7 +25,10 @@ import desktop
 FILE = "desktop-devices.v1.json"
 BASE = ("monitor", "usage", "unread", "netease")
 EXTENDED = ("details", "processes", "ops", "nas")
-SUPPORTED = BASE + EXTENDED
+# Previous phones reject unknown entries in extraSupported / extraGrants.
+# Keep the new opt-in separate so they can still list and revoke devices.
+SAMPLE = ("flow",)
+SUPPORTED = BASE + EXTENDED + SAMPLE
 # Known read-only project without a desktop endpoint on this gateway. It is
 # reported as unsupported instead of being silently dropped or granted.
 UNSUPPORTED = ("nodes",)
@@ -84,7 +87,7 @@ def _grant_list(value):
         raise InvalidGrant("unknown")
     if len(set(value)) != len(value):
         raise InvalidGrant("duplicate")
-    if ("details" in value or "processes" in value) and "monitor" not in value:
+    if {"details", "processes", "flow"}.intersection(value) and "monitor" not in value:
         raise InvalidGrant("requires_monitor")
     unsupported = sorted(item for item in value if item in UNSUPPORTED)
     if unsupported:
@@ -230,7 +233,8 @@ def _legacy_grants(root):
 def _device_rows(root, state, legacy_active=None):
     rows = [
         {"device": device, "grants": [g for g in row["grants"] if g in BASE],
-         "extraGrants": [g for g in row["grants"] if g in EXTENDED], "legacy": False}
+         "extraGrants": [g for g in row["grants"] if g in EXTENDED],
+         "sampleGrants": [g for g in row["grants"] if g in SAMPLE], "legacy": False}
         for device, row in sorted(state["devices"].items())
     ]
     if legacy_active is None:
@@ -353,6 +357,7 @@ def handle_link(root, raw):
                     "legacy": active_legacy,
                     "devices": devices,
                     "supported": list(BASE), "extraSupported": list(EXTENDED),
+                    "sampleSupported": list(SAMPLE),
                     "unsupported": list(UNSUPPORTED),
                 }
                 if dirty:
@@ -385,6 +390,7 @@ def handle_link(root, raw):
                     "v": 2, "code": code, "expiresAt": until,
                     "ticketId": ticket_id, "grants": list(grants),
                     "supported": list(BASE), "extraSupported": list(EXTENDED),
+                    "sampleSupported": list(SAMPLE),
                     "unsupported": list(UNSUPPORTED),
                 }
             if action == "cancel":

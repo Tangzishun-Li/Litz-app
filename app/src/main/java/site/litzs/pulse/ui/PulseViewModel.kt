@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicReference
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.RemoteWidget
 import site.litzs.pulse.widget.SourceSchedule
@@ -34,7 +34,7 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = SettingsRepository(app)
     private val state = MutableStateFlow(PulseUi(index = PulseService.cachedFeeds(app)))
     val ui = state.asStateFlow()
-    private val fleetLock = Mutex()
+    private val loadingFleet = AtomicReference<QuotaScope?>(null)
     private val feedsLock = Mutex()
 
     private fun message(e: Exception) = connectionMessage(e)
@@ -104,39 +104,46 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
         state.update { it.copy(fresh = false) }
     }
 
-    suspend fun loadNodes(profile: Pairing) =
-        fleetLock.withLock {
-            try {
-                if (!Part.DEVICES.enabled(getApplication())) return@withLock
-                val revision = Part.revision.value
-                val scope = repo.quotaScope()
-                val raw = PulseService.nodes(profile)
-                if (!Part.DEVICES.enabled(getApplication()) ||
-                    Part.revision.value != revision
-                ) return@withLock
-                val fleet = Fleet.parse(raw)
-                val saved = repo.saveFleet(profile, raw, scope, revision)
-                when (saved.receiptEffect(fleet.now)) {
-                    FleetReceiptEffect.RefreshFresh ->
-                        state.update {
-                            it.copy(
-                                fleetError = null,
-                                fresh = true,
-                                fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
-                            )
-                        }
-                    FleetReceiptEffect.ClearFresh ->
-                        state.update { it.copy(fleetError = null, fresh = false) }
-                    FleetReceiptEffect.Keep -> Unit
-                }
-                if (saved != FleetSaveResult.Rejected)
-                    RemoteWidget().updateAll(getApplication<Application>())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                state.update { it.copy(fleetError = message(e), fresh = false) }
+    suspend fun loadNodes(profile: Pairing, manual: Boolean = false) {
+        val revision = Part.revision.value
+        if (!Part.DEVICES.enabled(appContext)) return
+        // Capture the slot before suspension. A late scope lookup cannot evict
+        // a request that started under a newer grant while we were waiting.
+        val previous = loadingFleet.get()
+        val scope = repo.quotaScope()
+        if (scope.moduleRevision != revision || scope.pairing != profile || Part.revision.value != revision) return
+        if (previous == scope || !loadingFleet.compareAndSet(previous, scope)) return
+        fun active() = loadingFleet.get() === scope && Part.DEVICES.enabled(appContext) &&
+            Part.revision.value == revision
+        try {
+            val raw = repo.readFleet(profile, scope, manual = manual, startedRevision = revision)
+            if (!active()) return
+            val fleet = Fleet.parse(raw)
+            val saved = repo.saveFleet(profile, raw, scope, revision, manual = manual)
+            if (!active()) return
+            when (saved.receiptEffect(fleet.now)) {
+                FleetReceiptEffect.RefreshFresh ->
+                    state.update {
+                        it.copy(
+                            fleetError = null,
+                            fresh = true,
+                            fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
+                        )
+                    }
+                FleetReceiptEffect.ClearFresh ->
+                    state.update { it.copy(fleetError = null, fresh = false) }
+                FleetReceiptEffect.Keep -> Unit
             }
+            if (saved != FleetSaveResult.Rejected)
+                RemoteWidget().updateAll(getApplication<Application>())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (active()) state.update { it.copy(fleetError = message(e), fresh = false) }
+        } finally {
+            loadingFleet.compareAndSet(scope, null)
         }
+    }
 
     suspend fun loadFeeds(profile: Pairing, follow: Boolean = false) {
         if (!feedsLock.tryLock()) return

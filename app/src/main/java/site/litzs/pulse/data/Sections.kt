@@ -49,7 +49,13 @@ enum class Part(val title: String, val explanation: String) {
         val repo = SettingsRepository(app)
         val wm = WorkManager.getInstance(app)
         val parts = app.getSharedPreferences("sections_v3", 0)
-        synchronized(RssRequests) {
+        if (this == DEVICES) {
+            // Do not nest the RSS monitor and the device commit gate.
+            FleetWrites.serialized {
+                parts.edit().putBoolean(name, enabled).apply()
+                revision.update { it + 1 }
+            }
+        } else synchronized(RssRequests) {
             // Preserve a legacy opt-out even if the first action after upgrade is enabling maintenance.
             val edit = parts.edit()
             if (this == RSS && !parts.contains(READ_YOU.name)) edit.putBoolean(READ_YOU.name, RSS.enabled(app))
@@ -59,7 +65,7 @@ enum class Part(val title: String, val explanation: String) {
             if (!enabled && (this == READ_YOU || this == INTERESTS))
                 site.litzs.pulse.rss.BriefNotices.clear(app)
         }
-        revision.update { it + 1 }
+        if (this != DEVICES) revision.update { it + 1 }
         if (!enabled) {
             if (this == TRAFFIC) {
                 TrafficStore.cancelAll()
@@ -87,8 +93,13 @@ enum class Part(val title: String, val explanation: String) {
             if (this == DEVICES) {
                 dismissChannel(app, "load")
                 WidgetRefresh.clear(app, "DEVICES")
+                FleetRedrawWorker.cancel(app)
             }
-            if (this == AI) wm.cancelUniqueWork("quota_document_refresh")
+            if (this == AI) {
+                WidgetRefresh.clear(app, "AI")
+                wm.cancelUniqueWork("quota_document_refresh")
+                QuotaRefreshWorker.scheduleRedraw(app, null)
+            }
             if (this == DEVICES || this == TOOLS) {
                 repo.current().pairing?.let { PcSampleWorker.stop(app, it) }
                 PcSampleWorker.cancelAll(app)

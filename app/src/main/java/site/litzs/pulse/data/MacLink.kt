@@ -75,6 +75,7 @@ internal enum class MacGrant(val wire: String, val title: String) {
     UNREAD("unread", "RSS 未读"),
     NETEASE("netease", "网易云读取"),
     DETAILS("details", "设备资源与趋势（需设备负载）"),
+    FLOW("flow", "主机今日与累计流量（需设备负载）"),
     PROCESSES("processes", "按需读取进程占用（需设备负载）"),
     OPS("ops", "巡检与备份记录"),
     NAS("nas", "NAS 线路与容器");
@@ -103,7 +104,7 @@ internal class MacStatus(
     val devices: List<MacDevice> = emptyList(),
     val pending: Int = 0,
     val legacy: Boolean = false,
-    val supported: Set<MacGrant> = MacGrant.entries.toSet(),
+    val supported: Set<MacGrant> = MacGrant.entries.toSet() - MacGrant.FLOW,
     val unsupported: Set<String> = setOf("nodes"),
     val revoked: Boolean? = null,
     val revokedFor: String? = null,
@@ -134,7 +135,9 @@ internal class MacLink(
         require(replaceId == null || replaceId.matches(TICKET_ID))
         require(ticketId == null || ticketId.matches(TICKET_ID))
         val requested = grants.toSortedSet(compareBy { it.ordinal })
-        require(action != MacAction.ISSUE || requested.all { it in MacGrant.entries })
+        require(action != MacAction.ISSUE || MacGrant.MONITOR in requested || requested.none {
+            it == MacGrant.FLOW || it == MacGrant.DETAILS || it == MacGrant.PROCESSES
+        })
         require(action != MacAction.REVOKE ||
             (device != null && (device == "legacy" || device.matches(Regex("[0-9a-f]{16}")))))
         val body = JSONObject().put("v", 2).put("action", action.wire)
@@ -300,6 +303,9 @@ internal class MacLink(
             }
             if (!seen.add(name)) throw MacLinkFailure("服务器返回了重复的设备编号。")
             val grants = combinedGrants(row, "grants", "extraGrants")
+            if (MacGrant.FLOW in grants && (legacy || MacGrant.MONITOR !in grants)) {
+                throw MacLinkFailure("服务器返回的主机流量授权不完整。")
+            }
             result += MacDevice(name, grants, legacy)
         }
         return result
@@ -307,10 +313,14 @@ internal class MacLink(
 
     private fun combinedGrants(obj: JSONObject, base: String, extra: String): Set<MacGrant> {
         val grants = parseGrantArray(obj.optJSONArray(base))
-        if (!obj.has(extra)) return grants
-        val extensions = parseGrantArray(obj.optJSONArray(extra))
+        val extensions = if (obj.has(extra)) parseGrantArray(obj.optJSONArray(extra)) else emptySet()
         if (extensions.any { it in grants }) throw MacLinkFailure("服务器返回了重复的授权类别。")
-        return grants + extensions
+        val key = if (base == "supported") "sampleSupported" else "sampleGrants"
+        val samples = if (obj.has(key)) parseGrantArray(obj.optJSONArray(key)) else emptySet()
+        if (MacGrant.FLOW in grants || MacGrant.FLOW in extensions || samples.any { it != MacGrant.FLOW }) {
+            throw MacLinkFailure("服务器返回的主机流量授权类别无效。")
+        }
+        return grants + extensions + samples
     }
 
     private fun parseGrantArray(array: JSONArray?): Set<MacGrant> {

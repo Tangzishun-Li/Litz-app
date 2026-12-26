@@ -220,7 +220,7 @@ pub(super) fn label(key: &str) -> &str {
         "music" => "音乐",
         "books" => "书库",
         "reader" => "阅读",
-        "feeds" => "订阅源",
+        "feeds" => "订阅",
         "database" => "数据库",
         "sync" => "同步",
         "notify" => "通知",
@@ -304,6 +304,23 @@ impl Event {
     }
 }
 impl Machine {
+    pub fn available(&self) -> String {
+        if !self.reachable || self.services.is_empty() {
+            return "未知".into();
+        }
+        let mut ids: Vec<_> = self
+            .services
+            .iter()
+            .filter(|s| s.state == "up")
+            .map(|s| s.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        if ids.is_empty() {
+            return "无已确认业务".into();
+        }
+        ids.into_iter().map(label).collect::<Vec<_>>().join("、")
+    }
+
     pub fn reasons(&self, summary: &Summary) -> Vec<String> {
         let mut reasons = Vec::new();
         if !self.reachable {
@@ -359,7 +376,10 @@ impl Summary {
                     || r.hosts.iter().any(|h| {
                         !HOSTS.contains(&h.id.as_str())
                             || !ids.insert(h.id.clone())
-                            || h.services.len() > 64
+                            || h.load.is_some_and(|v| v < 0. || h.id == "ca" && v > 100.)
+                            || h.mem.is_some_and(|v| v < 0.)
+                            || h.avail.is_some_and(|v| v < 0.)
+                            || h.services.len() > 32
                             || h.services
                                 .iter()
                                 .any(|s| !valid_text(&s.id, 40) || !valid_text(&s.state, 20))
@@ -432,6 +452,20 @@ pub(super) enum Response {
     Nas(Nas),
     Costs(String, Costs),
 }
+impl Nas {
+    pub fn expired(&self, elapsed: i64) -> bool {
+        self.stale
+            || !self
+                .routes
+                .iter()
+                .any(|r| r.id == self.selected && r.online)
+            || self
+                .snapshot
+                .as_ref()
+                .is_none_or(|s| !(0..=90).contains(&(self.now + elapsed - s.captured_at)))
+    }
+}
+
 impl Request {
     pub async fn run(self, keys: Credentials) -> Result<Response> {
         match self {
@@ -480,7 +514,7 @@ impl Request {
                         !valid_time(p.checked)
                             || p.checked > h.now + 300
                             || !valid_text(&p.state, 24)
-                            || p.load.is_some_and(|v| v < 0.)
+                            || p.load.is_some_and(|v| v < 0. || id == "ca" && v > 100.)
                             || [p.memory_pct, p.disk_pct]
                                 .into_iter()
                                 .flatten()
@@ -490,20 +524,28 @@ impl Request {
                     return Err(net::INVALID);
                 }
                 h.points.retain(|p| p.checked >= h.now - 2592000);
+                // For duplicate timestamps keep the last observation, as on Android.
+                h.points.reverse();
                 h.points.sort_by_key(|p| p.checked);
+                h.points.dedup_by_key(|p| p.checked);
                 Ok(Response::History(h))
             }
             Self::Nas => {
                 let n: Nas = keys.insight("nas").await?;
                 if !valid_time(n.now)
                     || !valid_text(&n.name, 48)
+                    || n.routes.is_empty()
                     || n.routes.len() > 12
                     || n.routes.iter().any(|r| {
                         !valid_text(&r.name, 48) || !(0.0..=100.).contains(&r.loss_percent)
                     })
                     || n.snapshot.as_ref().is_some_and(|s| {
-                        s.containers.len() > 256
-                            || s.containers.iter().any(|c| !valid_text(&c.name, 128))
+                        !valid_time(s.captured_at)
+                            || s.containers.len() > 256
+                            || s.containers.len() > s.total as usize
+                            || s.containers
+                                .iter()
+                                .any(|c| !valid_text(&c.name, 128) || c.cpu.is_some_and(|v| v < 0.))
                     })
                 {
                     return Err(net::INVALID);

@@ -103,6 +103,152 @@ class DesktopGrantTests(unittest.TestCase):
         status, raw = self.send(HTTP_AUTHORIZATION="Bearer " + token)
         return status, json.loads(raw) if raw else None
 
+    def test_shared_monitor_fixture_signed_phone_two_desktops_and_late_revoke(self):
+        path = Path(__file__).resolve().parent / "qa/monitor-sample.fixture"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        expected = fixture["desktop"]
+        sample = fixture["phone"]["nodes"]["seoul"]
+        self.app.reading = sample
+        (self.root / "codex.json").write_text(json.dumps({"subscriptions": [fixture["quota"]]}))
+        with patch("time.time", return_value=expected["generatedAt"]):
+            windows, device = self.enroll(expected["grants"])
+            mac, other = self.enroll(expected["grants"])
+            old, _ = self.enroll(["monitor", "details"])
+            auth = desktop.issue(self.root)
+            status, state = self.link(v=2, action="status")
+            self.assertEqual(200, status)
+            self.assertEqual(["flow"], state["sampleSupported"])
+            self.assertIn("nodes", state["unsupported"])
+            self.assertEqual(["flow"], next(r for r in state["devices"]
+                                             if r["device"] == device)["sampleGrants"])
+            for token, key in ((windows, device), (mac, other)):
+                self.assertEqual((200, dict(expected, device=key)), self.get(token))
+            self.assertNotIn("traffic", self.get(old)[1]["nodes"][0])
+            self.assertEqual(fixture["legacy"]["nodes"], self.get(auth)[1]["nodes"])
+            headers = signed(self.phone, "/node", audience="seoul").headers
+            status, raw = self.send("/pulse-edge/node", **{
+                "HTTP_" + k.upper().replace("-", "_"): v for k, v in headers.items()
+                if k.startswith("X-")})
+            self.assertEqual(200, status)
+            self.assertEqual(sample["traffic"], json.loads(raw)["traffic"])
+            self.assertEqual(401, self.send("/pulse-edge/node", HTTP_AUTHORIZATION="Bearer " + mac)[0])
+
+            def revoke_before_delivery(data, nodes, principal):
+                project(data, nodes, principal)
+                self.assertTrue(self.link(v=2, action="revoke", device=device)[1]["revoked"])
+
+            project = desktop.include_monitor
+            with patch.object(desktop, "include_monitor", side_effect=revoke_before_delivery):
+                self.assertEqual((401, None), self.get(windows))
+            self.assertEqual((401, None), self.get(windows))
+            self.assertEqual((200, dict(expected, device=other)), self.get(mac))
+            self.assertEqual(200, self.get(old)[0])
+            self.assertEqual(200, self.get(auth)[0])
+
+    def test_shared_nas_requires_its_own_device_grant_until_delivery(self):
+        path = Path(__file__).resolve().parent / "qa/monitor-sample.fixture"
+        nas = json.loads(path.read_text(encoding="utf-8"))["nas"]
+        safe = gateway.gateway_status._status(json.dumps(dict(nas, private="omit")).encode())
+        self.assertEqual(nas, json.loads(safe))
+        allowed, device = self.enroll(["nas"])
+        other, _ = self.enroll(["nas"])
+        base, _ = self.enroll(["monitor", "details", "flow"])
+
+        def read_nas(token):
+            return self.send(PATH + "/insights/nas", HTTP_AUTHORIZATION="Bearer " + token)
+
+        with patch.object(gateway.gateway_status, "read", return_value=safe) as source:
+            self.assertEqual(403, read_nas(base)[0])
+            source.assert_not_called()
+            self.assertEqual((200, safe), read_nas(allowed))
+
+        def revoke_before_delivery():
+            self.assertTrue(self.link(v=2, action="revoke", device=device)[1]["revoked"])
+            return safe
+
+        with patch.object(gateway.gateway_status, "read", side_effect=revoke_before_delivery):
+            self.assertEqual(401, read_nas(allowed)[0])
+        with patch.object(gateway.gateway_status, "read", return_value=safe) as source:
+            self.assertEqual(401, read_nas(allowed)[0])
+            source.assert_not_called()
+            self.assertEqual((200, safe), read_nas(other))
+
+    def test_monitor_scopes_are_explicit_disjoint_and_bounded(self):
+        for grants in (["flow"], ["flow", "flow", "monitor"], ["monitor", "nodes"]):
+            self.assertEqual(400, self.link(v=2, action="issue", grants=grants)[0])
+        code = self.issue(["monitor"])
+        self.assertEqual(403, self.pair(v=2, code=code, grants=["monitor", "flow"])[0])
+        self.assertEqual(200, self.pair(v=2, code=code, grants=["monitor"])[0])
+        self.enroll(list(desktop_grants.SUPPORTED))
+        now = int(time.time())
+        self.app.reading = dict(seen=now, cpu=0, memory=0, disk=5, services=["private"],
+                                traffic=dict(rxBytes=0, txBytes=True, rxToday=1, since=now-3,
+                                             txToday=0, secret="discard"))
+        token, _ = self.enroll(["flow", "monitor"])
+        report = self.get(token)[1]
+        self.assertNotIn("subscriptions", report)
+        row = report["nodes"][0]
+        self.assertEqual({"rxBytes": 0}, row["traffic"])
+        self.assertNotIn("disk", row)
+        self.assertNotIn("services", row)
+        for key in ("QUERY_STRING", "HTTP_TRANSFER_ENCODING"):
+            self.assertEqual(400, self.send(HTTP_AUTHORIZATION="Bearer " + token, **{key: "x"})[0])
+        self.assertEqual(403, self.send(PATH + "/insights/summary",
+                                       HTTP_AUTHORIZATION="Bearer " + token)[0])
+        for delta, fields, state in ((35, {"cpu": 0}, "valid"), (36, {"cpu": 1}, "stale"),
+                                     (1, {"load": 0.7}, "missing"), (-10, {"cpu": 1}, "missing"),
+                                     (2, {"cpu": 1, "online": False}, "offline")):
+            with patch("time.time", return_value=now):
+                self.app.reading = dict(fields, seen=now-delta)
+                row = self.get(token)[1]["nodes"][0]
+                self.assertEqual(state, row["status"])
+                self.assertEqual(state == "valid", row["online"])
+                if "load" in fields:
+                    self.assertNotIn("cpuPercent", row)
+
+    def test_collector_counters_require_opt_in_and_use_measured_bytes(self):
+        import sampler
+        fake = SimpleNamespace(
+            net_io_counters=lambda: SimpleNamespace(bytes_recv=4096, bytes_sent=0),
+            cpu_percent=lambda interval: 0, cpu_count=lambda: 4, boot_time=lambda: 1000,
+            virtual_memory=lambda: SimpleNamespace(percent=37.5, total=16 * 2**30),
+            disk_usage=lambda path: SimpleNamespace(used=32 * 2**30, total=128 * 2**30))
+        with patch.object(sampler, "psutil", fake), patch.object(sampler, "Path") as path:
+            path.home.return_value.anchor = "/"
+            for setting in ("", "0", "1"):
+                with patch.dict(os.environ, LITZ_MONITOR_COUNTERS=setting):
+                    sample = next(sampler.samples())
+                self.assertEqual(0, sample["rx"])
+                if setting == "1":
+                    self.assertEqual((4096, 0), (sample["rx_bytes"], sample["tx_bytes"]))
+                else:
+                    self.assertNotIn("rx_bytes", sample)
+                    self.assertNotIn("tx_bytes", sample)
+
+    def test_observed_traffic_never_integrates_rates_or_spans_counter_resets(self):
+        from test_gateway import SAMPLE
+        start = 1735660800
+        def collect(offset, rx, tx, previous=None, uptime=350):
+            return self.app.db.telemetry(dict(SAMPLE, rx_bytes=rx, tx_bytes=tx, uptime=uptime,
+                                              traffic={"rxToday": 999}), previous, start + offset)
+        first = collect(1, 100, 100)
+        self.assertNotIn("rxToday", json.loads(first)["traffic"])
+        second = collect(11, 200, 100, first)
+        third = collect(21, 205, 101, second)
+        self.assertEqual(dict(rxBytes=205, txBytes=101, since=start+1, rxToday=105, txToday=1),
+                         json.loads(third)["traffic"])
+        for after in (collect(31, 100, 102, third), collect(31, 300, 102, third, 1),
+                      collect(86400, 305, 103, third), collect(11, 205, 101, third)):
+            self.assertNotIn("rxToday", json.loads(after)["traffic"])
+        for bad in (None, True, -1, 3.5, 2**63):
+            self.assertNotIn("traffic", json.loads(collect(1, bad, 100)))
+        for bad in (None, [], {"since": "bad"}, dict(json.loads(third)["traffic"], rxToday=-1)):
+            previous = json.dumps(dict(json.loads(third), traffic=bad))
+            self.assertNotIn("rxToday", json.loads(collect(31, 250, 101, previous))["traffic"])
+        self.assertNotIn("traffic", json.loads(self.app.db.telemetry(SAMPLE, third, start + 40)))
+        self.assertEqual({"rxBytes": 205, "txBytes": 101},
+                         desktop.traffic_fields(json.loads(third)["traffic"], start+21, start+86400))
+
     def test_extended_desktop_reads_are_separate_scoped_and_revocable(self):
         self.app.reading = dict(cpu=17, memory=45, disk=33, cores=8, memory_gb=12,
                                 seen=int(time.time()), private="not-for-projection")

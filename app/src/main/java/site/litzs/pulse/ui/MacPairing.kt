@@ -316,11 +316,16 @@ internal fun MacPairingDialog(
                     }
                     Text("只读授权类别（显式选择，以服务端结果为准）", color = Print,
                         fontWeight = FontWeight.SemiBold)
+                    LaunchedEffect(current?.supported) {
+                        current?.let { selectedGrants = selectedGrants.intersect(it.supported) }
+                    }
                     for (grant in MacGrant.entries) {
+                        if (grant == MacGrant.FLOW && current?.supported?.contains(grant) != true) continue
                         val checked = grant in selectedGrants
                         val selectable = !busy && current?.supported?.contains(grant) == true && when (grant) {
-                            MacGrant.DETAILS, MacGrant.PROCESSES -> MacGrant.MONITOR in selectedGrants
-                            MacGrant.MONITOR -> MacGrant.DETAILS !in selectedGrants && MacGrant.PROCESSES !in selectedGrants
+                            MacGrant.DETAILS, MacGrant.PROCESSES, MacGrant.FLOW -> MacGrant.MONITOR in selectedGrants
+                            MacGrant.MONITOR -> MacGrant.DETAILS !in selectedGrants &&
+                                MacGrant.PROCESSES !in selectedGrants && MacGrant.FLOW !in selectedGrants
                             else -> true
                         }
                         Row(
@@ -399,19 +404,21 @@ internal fun MacPairingDialog(
                                 }
                             }, Modifier.fillMaxWidth(), enabled = !busy) { Text("复制地址和配对码") }
                         }
+                        val canIssue = !busy && selectedGrants.isNotEmpty() &&
+                            current.supported.containsAll(selectedGrants)
                         if (!link.canIssue) {
                             Text("Mac 当前只支持 /pulse-edge 地址。请先确认服务器路径，已有授权仍可撤销。", color = Copper)
                         } else if (current.pending == 0 && code == null) {
                             Button({
                                 action = MacAction.ISSUE
-                            }, Modifier.fillMaxWidth(), enabled = !busy && selectedGrants.isNotEmpty()) {
+                            }, Modifier.fillMaxWidth(), enabled = canIssue) {
                                 Text("生成配对码")
                             }
                             Small("15 分钟内有效，仅可使用一次；每台 Mac 独立授权。", lines = 3)
                         } else if (code == null || current.ticketId != null) {
                             Button({
                                 action = MacAction.ISSUE
-                            }, Modifier.fillMaxWidth(), enabled = !busy && selectedGrants.isNotEmpty()) {
+                            }, Modifier.fillMaxWidth(), enabled = canIssue) {
                                 Text("重新生成配对码")
                             }
                             if (code != null) {

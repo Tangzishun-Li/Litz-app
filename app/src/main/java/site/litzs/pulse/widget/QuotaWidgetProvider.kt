@@ -82,7 +82,10 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                 lock.withLock {
                     val manager = AppWidgetManager.getInstance(context)
                     val ids = manager.getAppWidgetIds(component(context))
-                    if (ids.isEmpty()) return@withLock
+                    if (ids.isEmpty()) {
+                        QuotaRefreshWorker.scheduleRedraw(context, null)
+                        return@withLock
+                    }
                     val state = SettingsRepository(context).current()
                     val active = Part.AI.enabled(context) && state.pairing != null
                     val canUpdate = active && linked(context, state)
@@ -173,10 +176,8 @@ class QuotaWidgetProvider : AppWidgetProvider() {
 internal data class QuotaRedrawSchedule(val at: Long?, val immediate: Boolean)
 
 /**
- * Local redraw boundaries: the normal quota reset, or the first stale second
- * after Codex leaves its two-hour validity window. An expired Codex reading
- * triggers one immediate local redraw (never a fetch loop); the redraw worker
- * passes afterReset=true so it only appends the normal reset and cannot spin.
+ * Each provider expires independently. Keep the earliest reset or first
+ * stale second. A redraw can append a future boundary but never itself.
  */
 internal fun quotaRedrawSchedule(
     rows: List<Subscription>,
@@ -185,19 +186,20 @@ internal fun quotaRedrawSchedule(
 ): QuotaRedrawSchedule {
     if (now <= 0L) return QuotaRedrawSchedule(null, false)
     var next = rows.nextQuotaReset(now)
-    var expiredCodex = false
+    var expired = false
     for (row in rows) {
-        if (row.id != AiProvider.CODEX.id) continue
         val measured = row.measuredAt ?: continue
         if (measured <= 0L || measured > now) continue
-        val staleAt = measured + CODEX_QUOTA_MAX_AGE_SECONDS + 1L
+        val maxAge = row.quotaMaxAgeSeconds()
+        if (measured > Long.MAX_VALUE - maxAge - 1L) continue
+        val staleAt = measured + maxAge + 1L
         if (staleAt > now) {
             if (next == null || staleAt < next) next = staleAt
         } else {
-            expiredCodex = true
+            expired = true
         }
     }
-    return if (expiredCodex && !afterReset) QuotaRedrawSchedule(now, true)
+    return if (expired && !afterReset) QuotaRedrawSchedule(now, true)
     else QuotaRedrawSchedule(next, false)
 }
 

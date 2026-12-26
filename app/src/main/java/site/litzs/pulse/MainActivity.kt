@@ -557,7 +557,7 @@ private fun RemoteControlApp(
                                         Destination.MANAGE ->
                                             ManageDevices(settings, {open(Destination.CONNECTION)}, status) {
                                                 scope.launch {
-                                                    profile?.let { pulse.loadNodes(it) }
+                                                    profile?.let { pulse.loadNodes(it, manual = true) }
                                                 }
                                             }
                                         Destination.AI ->
@@ -577,7 +577,7 @@ private fun RemoteControlApp(
                                             )
                                         Destination.DEVICES ->
                                             Monitors(settings, status, open, refresh = {
-                                                if (profile != null && settings.servicesReady) pulse.loadNodes(profile)
+                                                if (profile != null && settings.servicesReady) pulse.loadNodes(profile, manual = true)
                                                 else open(Destination.CONNECTION)
                                             }) { id ->
                                                 node = id

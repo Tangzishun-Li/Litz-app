@@ -174,8 +174,8 @@ class Gateway:
         if not principal.legacy:
             if not monitor:
                 data.pop("nodes", None)
-            elif principal.allows("details"):
-                desktop.include_resources(data["nodes"], nodes)
+            else:
+                desktop.include_monitor(data, nodes, principal)
             if not usage_allowed:
                 data.pop("subscriptions", None)
             if not unread_allowed:
