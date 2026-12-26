@@ -47,6 +47,23 @@ def version_row(version, code):
     return row
 
 
+# A preview's normal history row pins its predecessor, not the preview APK.
+SIGNED_PREVIEWS = {
+    "5.3.14-preview.1": "fa3023125187c9d9644c9110538c7831dcdbbdb26d664fcd3836c8125d5308a2",
+}
+
+
+def integrated_prior(version, code):
+    target = version_row(version, code)
+    name = version + "-preview.1"
+    digest = SIGNED_PREVIEWS.get(name, "")
+    source = INTEGRATED.get(name)
+    if (version not in STABLE or not source or source[0] >= target[0] or
+            source[1:] != target[1:] or not re.fullmatch("[0-9a-f]{64}", digest) or digest == source[2]):
+        raise ValueError("Missing signed integrated preview for this release")
+    return name, digest
+
+
 def apk_identity(first_line):
     match = re.match(r"package: name='site\.litzs\.pulse' versionCode='(\d+)' versionName='([^']+)'", first_line)
     if not match:
@@ -105,5 +122,7 @@ if __name__ == "__main__":
         print(*preview_target(Path(path).read_text(encoding="utf-8").splitlines()[0]))
     elif command == "prior":
         print(*version_row(*args)[1:])
+    elif command == "integrated-prior":
+        print(*integrated_prior(*args))
     else:
-        raise SystemExit("Expected apk, preview-target or prior")
+        raise SystemExit("Expected apk, preview-target, prior or integrated-prior")

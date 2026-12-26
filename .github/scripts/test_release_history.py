@@ -79,6 +79,19 @@ class PublishedVersions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 releases.version_row(name, 38)
 
+    def test_signed_integrated_upgrade_uses_the_preview_apk_itself(self):
+        name = "5.3.14-preview.1"
+        self.assertEqual(
+            (name, "fa3023125187c9d9644c9110538c7831dcdbbdb26d664fcd3836c8125d5308a2"),
+            releases.integrated_prior("5.3.14", "54"),
+        )
+        for version, code in (("5.3.13", 52), (name, 53), ("5.3.14", 53)):
+            with self.assertRaises(ValueError):
+                releases.integrated_prior(version, code)
+        for wrong in ("", "short", releases.INTEGRATED[name][2]):
+            with patch.dict(releases.SIGNED_PREVIEWS, {name: wrong}), self.assertRaises(ValueError):
+                releases.integrated_prior("5.3.14", 54)
+
     def test_integrated_preview_has_its_own_code_and_signed_predecessor(self):
         version = "5.3.14-preview.1"
         self.assertEqual("5.3.13", releases.version_row(version, 53)[1])
