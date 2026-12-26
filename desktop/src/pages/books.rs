@@ -3,6 +3,7 @@
 mod catalog;
 mod content;
 mod discovery;
+mod editions;
 pub(crate) mod markup;
 mod reader;
 mod serial;
@@ -42,6 +43,7 @@ enum Event {
     Sources(Vec<Source>, usize),
     Inspect(Source, Book),
     TrialSaved,
+    EditionSaved,
 }
 
 #[derive(Default)]
@@ -73,6 +75,7 @@ pub struct Books {
     discovery: discovery::Desk,
     subs: subscriptions::Desk,
     trial: Option<Book>,
+    switching: Option<editions::Desk>,
     source_group: String,
     remove_source: Option<String>,
     show_import: bool,
@@ -193,11 +196,13 @@ impl Books {
         self.save(cx);
     }
     pub fn leave_page(&mut self) {
+        self.switching = None;
         if let Some(r) = self.reader.as_mut() {
             r.speech.stop();
         }
     }
     fn close_book(&mut self) {
+        self.switching = None;
         if let Some(session) = self.reader.take() {
             self.trial = None;
             if let Some(book) = self.shelf.book(&session.id) {
@@ -208,6 +213,9 @@ impl Books {
         }
     }
     pub fn back(&mut self) -> bool {
+        if self.switching.take().is_some() {
+            return true;
+        }
         if self.tab == Tab::Shelf && self.rack.edit.is_some() && self.task == "准备封面" {
             self.stop();
         }
@@ -322,6 +330,7 @@ impl Books {
             }
             Event::Inspect(s, b) => self.inspect_book(s, b),
             Event::TrialSaved => self.message = "已加入书架并保存试读章节".into(),
+            Event::EditionSaved => {}
         }
     }
     fn open(&mut self, ctx: &egui::Context, cx: &mut Context<'_>, id: &str) {
@@ -418,12 +427,10 @@ impl Books {
             return;
         };
         let trial = self.trial.is_some();
-        let Some(web) = self
-            .trial
-            .as_ref()
-            .or_else(|| self.shelf.book(&r.id))
-            .and_then(|v| v.web.as_ref())
-        else {
+        let Some(book) = self.trial.as_ref().or_else(|| self.shelf.book(&r.id)) else {
+            return;
+        };
+        let Some(web) = book.web.as_ref() else {
             return;
         };
         let (idx, id) = (r.page, r.id.clone());
@@ -449,14 +456,17 @@ impl Books {
             .enumerate()
             .skip(idx)
             .take(cache.max(1))
-            .map(|(i, row)| (i, row.1.clone()))
+            .filter_map(|(i, _)| {
+                let (source, url) = book.chapter_target(i)?;
+                let src = self
+                    .shelf
+                    .rules
+                    .iter()
+                    .find(|s| s.base == source && s.enabled)
+                    .cloned();
+                Some((i, url.to_owned(), src))
+            })
             .collect::<Vec<_>>();
-        let src = self
-            .shelf
-            .rules
-            .iter()
-            .find(|s| s.base == web.base && s.enabled)
-            .cloned();
         let Some(base) = self.cache.as_ref().map(|c| c.child("chapters")) else {
             return;
         };
@@ -470,7 +480,7 @@ impl Books {
             },
             move |cancel| {
                 let mut out = vec![];
-                for (i, url) in list {
+                for (i, url, src) in list {
                     cancel.check()?;
                     let file = digest(format!("{}\n{url}", id).as_bytes());
                     let text = match base
@@ -530,6 +540,9 @@ impl Books {
                 }
                 ui.weak(&self.message);
             });
+        }
+        if self.editions_ui(ui, cx.store.is_preview()) {
+            return;
         }
         if self.trial.is_some() {
             ui.horizontal_wrapped(|ui| {

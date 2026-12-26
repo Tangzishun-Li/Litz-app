@@ -11,6 +11,12 @@ pub(super) struct Scope {
     chosen: BTreeSet<String>,
 }
 impl Scope {
+    pub(super) fn all() -> Self {
+        Self {
+            mode: 1,
+            ..Default::default()
+        }
+    }
     fn includes(&self, s: &Source, shelf: &Shelf) -> bool {
         match self.mode {
             0 | 1 => true,
@@ -61,15 +67,15 @@ pub(super) struct Desk {
 }
 
 impl Desk {
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         self.running.is_some() || !self.queue.is_empty()
     }
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.running = None;
         self.queue.clear();
         self.stopped = true;
     }
-    fn submit(&mut self, q: &str, rows: Vec<Source>, retry: bool) {
+    pub(super) fn submit(&mut self, q: &str, rows: Vec<Source>, retry: bool) {
         self.stop();
         self.active = q.into();
         self.choosing = false;
@@ -83,10 +89,10 @@ impl Desk {
             self.result_page = 0;
         }
     }
-    fn enabled(s: &Source, shelf: &Shelf) -> bool {
+    pub(super) fn enabled(s: &Source, shelf: &Shelf) -> bool {
         shelf.rules.iter().any(|r| r.enabled && r == s)
     }
-    fn advance(&mut self, ctx: &egui::Context, shelf: &Shelf, results: &mut Vec<Hit>) {
+    pub(super) fn advance(&mut self, ctx: &egui::Context, shelf: &Shelf, results: &mut Vec<Hit>) {
         if let Some((source, job)) = &self.running {
             let res = if !Self::enabled(source, shelf) || !self.scope.includes(source, shelf) {
                 Some(Err("已停用或变化".into()))
@@ -656,8 +662,9 @@ impl Books {
         let Some(web) = book.web.as_ref() else {
             return;
         };
-        let id = book.id.clone();
-        let installed = self.shelf.book(&id).is_some();
+        let known = self.shelf.edition(web);
+        let installed = known.is_some();
+        let id = known.map_or_else(|| self.shelf.version_id(web), |b| b.id.clone());
         let mut exit = false;
         let mut add = false;
         let mut resume = false;
@@ -761,6 +768,7 @@ impl Books {
         }
         if !installed && (trial.is_some() || add || resume) && src.is_some() {
             let mut added = book.clone();
+            added.id = id.clone();
             added.group = d.group.trim().to_string();
             if let Some(idx) = trial {
                 self.start_trial(added, idx);
@@ -785,8 +793,14 @@ impl Books {
         self.reader = Some(Session::open(&book, serial.doc()));
         self.trial = Some(book);
     }
-    fn include_online(&mut self, book: Book) -> bool {
-        if self.shelf.books.len() >= 4096 || self.shelf.book(&book.id).is_some() {
+    pub(super) fn include_online(&mut self, book: Book) -> bool {
+        if self.shelf.books.len() >= 4096
+            || self.shelf.book(&book.id).is_some()
+            || book
+                .web
+                .as_ref()
+                .is_some_and(|web| self.shelf.edition(web).is_some())
+        {
             self.message = "书架已满或已有此版本，请返回书架核对".into();
             return false;
         }
