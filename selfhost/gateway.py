@@ -24,6 +24,7 @@ from device_access import DeviceAccess
 from device_profile import profile
 import desktop
 import desktop_grants
+import desktop_books
 import desktop_music
 import gateway_status
 import update_cache
@@ -290,6 +291,10 @@ class Gateway:
         uri=env["PATH_INFO"]
         if uri.startswith("/pulse-edge/desktop/insights/"):
             return self.desktop_insights(env, start, uri[len("/pulse-edge/desktop/insights/"):])
+        if uri.startswith(desktop_books.PREFIX):
+            check(secure_entry(env), 401)
+            data = desktop_books.receive(self.root, env)
+            return result(start, 200, data, "application/octet-stream" if isinstance(data, bytes) else "application/json")
         if uri == "/pulse-edge/desktop/netease":
             auth = env.get("HTTP_AUTHORIZATION", "")
             check(secure_entry(env) and desktop_grants.authenticate(self.root, auth) is not None, 401)
@@ -346,6 +351,9 @@ class Gateway:
             code,data=library_store.route(self.root,path.replace("/copy/","/",1),method,
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
+        if audience == "seoul" and path == desktop_books.PHONE:
+            check(secure_entry(env), 401)
+            return result(start, 200, desktop_books.phone(self.root, self.phone[audience], handler))
         check(self.phone[audience].verify(handler),401)
         if audience == "seoul" and path == "/gateway/status":
             check(method == "GET", 405)

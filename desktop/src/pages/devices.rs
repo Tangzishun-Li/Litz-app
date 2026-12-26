@@ -443,6 +443,7 @@ struct Form {
     allow_replacement: bool,
     error: Option<&'static str>,
     grants: Vec<String>,
+    books_only: bool,
 }
 impl Default for Form {
     fn default() -> Self {
@@ -454,6 +455,7 @@ impl Default for Form {
             allow_replacement: false,
             error: None,
             grants: Vec::new(),
+            books_only: false,
         }
     }
 }
@@ -470,9 +472,17 @@ impl Form {
     fn ui(&mut self, ui: &mut Ui) -> Option<Pairing> {
         let mut submit = false;
         if let Some(pair) = &self.confirm {
+            let books_only = pair.books_only();
             sub(ui, "核对授权");
             ui.label(RichText::new(&pair.origin).strong().color(accent(ui)));
             match self.mode {
+                Mode::Pair if books_only => {
+                    ui.label("只申请书籍。不会获取监控、音乐、书目或阅读进度。每本原书都要在手机另行批准。");
+                    ui.checkbox(
+                        &mut self.allow_replacement,
+                        "确认配对成功后替换本机保存的连接",
+                    );
+                }
                 Mode::Pair => {
                     error(
                         ui,
@@ -497,6 +507,7 @@ impl Form {
             ui.horizontal_wrapped(|ui| {
                 let label = match self.mode {
                     Mode::Token => "验证并保存",
+                    Mode::Pair if books_only => "确认只申请书籍",
                     Mode::Pair => "替换授权并兑换",
                     Mode::Join => "确认登记",
                 };
@@ -526,7 +537,7 @@ impl Form {
                 ui,
                 match self.mode {
                     Mode::Pair => {
-                        "手机设置 → 连接 Mac。可在第二栏粘贴两行配对信息，配对码 15 分钟内有效。"
+                        "手机「设置 → 连接设置 → 连接 Mac 或 Windows」。旧版叫「连接 Mac」。配对码 15 分钟内有效，可在第二栏粘贴两行配对信息。"
                     }
                     Mode::Token => "只填写已保存的桌面只读令牌。重新签发会让旧 Mac 的授权失效。",
                     Mode::Join => {
@@ -540,7 +551,10 @@ impl Form {
                 ui.horizontal_wrapped(|ui| {
                     for (key, label) in GRANTS {
                         let mut checked = self.grants.iter().any(|g| g.as_str() == key);
-                        if ui.checkbox(&mut checked, label).changed() {
+                        if ui
+                            .add_enabled(!self.books_only, egui::Checkbox::new(&mut checked, label))
+                            .changed()
+                        {
                             if checked {
                                 self.grants.push(key.to_owned());
                                 self.grants.sort();
@@ -551,6 +565,13 @@ impl Form {
                         }
                     }
                 });
+                ui.add_enabled(
+                    self.grants.is_empty(),
+                    egui::Checkbox::new(&mut self.books_only, "只申请书籍"),
+                );
+                if self.books_only {
+                    muted(ui, "需手机生成同类配对码。旧网关不支持时保留原连接。配对后到书房申请一本原书。");
+                }
             }
             if self.mode == Mode::Token {
                 field(ui, &mut self.input, "43 位桌面只读令牌", 128, true);
@@ -567,9 +588,9 @@ impl Form {
             if let Some(msg) = self.error {
                 error(ui, msg);
             }
-            let can_check = self.mode != Mode::Pair || !self.grants.is_empty();
-            if self.mode == Mode::Pair && self.grants.is_empty() {
-                muted(ui, "请先显式选择至少一项只读范围；不会默认全选。");
+            let can_check = self.mode != Mode::Pair || self.books_only == self.grants.is_empty();
+            if !can_check {
+                muted(ui, "请选择只读范围，或单独选择「只申请书籍」。");
             }
             if ui
                 .add_enabled_ui(can_check, |ui| primary(ui, "核对地址"))
@@ -964,7 +985,7 @@ impl Devices {
         } else {
             muted(
                 ui,
-                "用手机的「连接 Mac」配对码查看设备负载、Codex 额度和 RSS 未读总数。",
+                "用手机的电脑配对码，查看已授权的设备负载、Codex 额度和 RSS 未读数。",
             );
         }
         ui.separator();
@@ -1096,11 +1117,27 @@ impl Devices {
                     && !self.blocked
                     && self.work.is_none()
                 {
-                    if let Some(index) = options(ui, [
-                        (Mark::Server,"查看其他设备","用手机「连接 Mac」的配对码，只读查看负载、Codex 额度和 RSS 未读数。","连接服务器"),
-                        (Mark::Phone,"在手机上查看本机","在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。","登记这台电脑"),
-                    ]) {
-                        self.form = Some(Form { mode: if index == 0 { Mode::Pair } else { Mode::Join }, ..Form::default() });
+                    if let Some(index) = options(
+                        ui,
+                        [
+                            (
+                                Mark::Server,
+                                "查看其他设备",
+                                "用手机的电脑配对码，只读查看负载、Codex 额度和 RSS 未读数。",
+                                "连接服务器",
+                            ),
+                            (
+                                Mark::Phone,
+                                "在手机上查看本机",
+                                "在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。",
+                                "登记这台电脑",
+                            ),
+                        ],
+                    ) {
+                        self.form = Some(Form {
+                            mode: if index == 0 { Mode::Pair } else { Mode::Join },
+                            ..Form::default()
+                        });
                     }
                     return;
                 }
@@ -1147,6 +1184,7 @@ fn replacing_legacy_read_access_is_optional_and_specific_to_one_exchange() {
         form.grants.is_empty(),
         "new read-only issuance must default to no grants"
     );
+    assert!(!form.books_only);
     let pair =
         |mode| Pairing::new("https://device.example.invalid", &"A".repeat(20), mode).unwrap();
     form.confirm = Some(pair(Mode::Pair));

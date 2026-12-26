@@ -136,11 +136,24 @@ impl Pairing {
         })
     }
 
+    pub(super) fn books_only(&self) -> bool {
+        self.mode == Mode::Pair && self.scoped && self.grants.is_empty()
+    }
+
+    fn verify_book_mode(&self, echoed: Option<bool>, extra_fields: bool) -> Result<()> {
+        if echoed != self.books_only().then_some(true) || (self.books_only() && extra_fields) {
+            return Err("服务器没有确认只申请书籍，已保留本机原连接");
+        }
+        Ok(())
+    }
+
     fn request(&self, client: &Client) -> Result<RequestBuilder> {
         let (path, payload) = match self.mode {
             Mode::Pair => (
                 format!("{GATEWAY}/pair"),
-                if self.scoped {
+                if self.books_only() {
+                    serde_json::json!({"v": 2, "code": self.code, "grants": [], "booksOnly": true})
+                } else if self.scoped {
                     serde_json::json!({"v": 2, "code": self.code, "grants": self.grants})
                 } else {
                     serde_json::json!({"code": self.code})
@@ -173,11 +186,19 @@ impl Pairing {
             device: Option<String>,
             #[serde(default)]
             grants: Option<Vec<String>>,
+            #[serde(default, rename = "booksOnly")]
+            books_only: Option<bool>,
+            // Book-only pairing accepts exactly the v2 receipt and its
+            // confirmation. Other modes keep their legacy extension handling.
+            #[serde(flatten)]
+            extensions: serde_json::Map<String, serde_json::Value>,
         }
         let receipt: Receipt = net::read(self.request(&net::client()?)?, 1024)
             .await
             .map_err(|e| {
-                if e == REVOKED {
+                if self.books_only() {
+                    "未确认配对，请核对配对码与网关的单本申请支持。原连接未更改"
+                } else if e == REVOKED {
                     if self.scoped {
                         "配对码无效或已使用，也可能服务器不支持按设备选择只读范围；请更新服务器"
                     } else {
@@ -187,6 +208,7 @@ impl Pairing {
                     LOST
                 }
             })?;
+        self.verify_book_mode(receipt.books_only, !receipt.extensions.is_empty())?;
         if self.scoped {
             if receipt.v != Some(2) || receipt.device.is_none() {
                 return Err(SCOPED_UNSUPPORTED);
@@ -473,6 +495,38 @@ pub(super) mod tests {
         net::TcpListener,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn book_only_requires_an_explicit_receipt_and_never_sends_a_read_grant() {
+        let address = "https://device.example.invalid";
+        let code = "A".repeat(20);
+        let books = Pairing::new_scoped(address, &code, Mode::Pair, &[]).unwrap();
+        assert!(books.books_only());
+        let request = books
+            .request(&net::client().unwrap())
+            .unwrap()
+            .build()
+            .unwrap();
+        let data: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(
+            data,
+            json!({"v":2, "code":code, "grants":[], "booksOnly":true})
+        );
+        assert!(books.verify_book_mode(None, false).is_err());
+        assert!(books.verify_book_mode(Some(false), false).is_err());
+        assert!(books.verify_book_mode(Some(true), true).is_err());
+        assert!(books.verify_book_mode(Some(true), false).is_ok());
+        let legacy = Pairing::new(address, &code, Mode::Pair).unwrap();
+        let regular = Pairing::new_scoped(address, &code, Mode::Pair, &["monitor".into()]).unwrap();
+        for other in [legacy, regular] {
+            assert!(!other.books_only());
+            assert!(other.verify_book_mode(Some(true), false).is_err());
+            assert!(other.verify_book_mode(None, false).is_ok());
+            assert!(other.verify_book_mode(None, true).is_ok());
+        }
+        assert!(Pairing::new_scoped(address, &code, Mode::Pair, &["booksOnly".into()]).is_err());
+    }
 
     #[test]
     fn secure_paste_and_fixed_desktop_origin() {
