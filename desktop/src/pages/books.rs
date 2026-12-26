@@ -4,6 +4,7 @@ mod catalog;
 mod content;
 mod discovery;
 mod editions;
+mod imports;
 pub(crate) mod markup;
 mod reader;
 mod serial;
@@ -32,12 +33,14 @@ enum Tab {
     Sources,
     Lists,
     Updates,
+    Imports,
 }
 
 enum Event {
     Imports(Vec<Book>, usize),
     Jacket(String, String),
     Folder(shelf_ui::Folder),
+    Review(imports::Review),
     Read(String, Document),
     Chapters(String, Vec<(usize, Vec<String>)>),
     Sources(Vec<Source>, usize),
@@ -62,6 +65,7 @@ pub struct Books {
     message: String,
     tab: Tab,
     rack: shelf_ui::Organizer,
+    imports: imports::Desk,
     pending_removal: Option<String>,
     pictures: Pictures,
     rule_input: String,
@@ -188,6 +192,7 @@ impl Books {
         self.close_book();
         self.pictures.reset();
         self.rack = Default::default();
+        self.imports = Default::default();
         self.tracker = Default::default();
         self.subs = Default::default();
         self.discovery = Default::default();
@@ -230,6 +235,9 @@ impl Books {
             }
         } else if self.job.is_some() {
             self.stop();
+        } else if self.tab == Tab::Imports {
+            self.imports = Default::default();
+            self.tab = Tab::Shelf;
         } else if (self.tab == Tab::Updates && self.back_serial())
             || (self.tab == Tab::Lists && self.back_list())
             || (self.tab == Tab::Search && self.back_discovery())
@@ -270,6 +278,7 @@ impl Books {
     fn completed(&mut self, event: Event) {
         match event {
             Event::Folder(listing) => self.rack.folder = Some(listing),
+            Event::Review(review) => self.imports.review(review),
             Event::Jacket(id, hash) => {
                 if let Some(draft) = self.rack.edit.as_mut().filter(|d| d.id == id) {
                     draft.extra.image = hash;
@@ -288,6 +297,7 @@ impl Books {
                 self.show_import = false;
                 self.direct.clear();
                 self.rack = Default::default();
+                self.imports = Default::default();
                 self.tracker = Default::default();
                 self.subs = Default::default();
                 self.discovery = Default::default();
@@ -612,6 +622,12 @@ impl Books {
             if action(ui, "导入书籍").clicked() {
                 self.import_files(&ctx, cx, None);
             }
+            if ui
+                .selectable_label(self.tab == Tab::Imports, "更多导入")
+                .clicked()
+            {
+                self.tab = Tab::Imports;
+            }
         });
         ui.add_space(12.);
         match self.tab {
@@ -620,6 +636,7 @@ impl Books {
             Tab::Sources => self.source_ui(ui, cx.store.is_preview()),
             Tab::Lists => self.list_ui(ui, cx.store.is_preview()),
             Tab::Updates => self.update_ui(ui, cx),
+            Tab::Imports => self.imports_ui(ui, cx),
         }
     }
 }
