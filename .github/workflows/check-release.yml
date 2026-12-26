@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$PUBLIC_TAG" =~ ^v[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?$ ]]
+          [[ "$PUBLIC_TAG" =~ ^v[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss|preview[.]1))?)?$ ]]
           metadata="$RUNNER_TEMP/published-release.json"
           for attempt in 1 2 3 4; do
             if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$PUBLIC_TAG" > "$metadata" &&

@@ -146,29 +146,27 @@ impl Meter {
 
     pub fn ui(&mut self, ui: &mut Ui, volume: &std::path::Path, preview: bool) {
         if !self.running() {
-            super::guide(
-                ui,
-                super::Mark::Screen,
-                "这台电脑",
-                "查看 CPU、内存、磁盘与网速。采样每 2 秒更新，默认只保留在本机。",
-            );
-            if preview {
-                muted(ui, "合成预览已暂停本机采样");
-            } else if super::primary(ui, "开始本地采样") {
+            if super::monitor::local_panel(ui, preview) && !preview {
                 self.sampler = Some(Sampler::start(ui.ctx().clone(), volume.to_owned()));
                 self.failed = false;
             }
-        } else {
+            if self.failed {
+                super::error(ui, "本机负载不可用，请检查权限后重试");
+            }
+            return;
+        }
+        super::tile(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 sub(ui, "这台电脑");
                 if ui.button("停止采样和上报").clicked() {
                     *self = Self::default();
                 }
             });
-        }
-        if self.failed {
-            super::error(ui, "本机负载不可用，请检查权限后重试");
-        }
+            self.readouts(ui);
+        });
+    }
+
+    fn readouts(&self, ui: &mut Ui) {
         let Some(s) = self.latest() else {
             if self.running() {
                 muted(ui, "正在等待新的读数…");

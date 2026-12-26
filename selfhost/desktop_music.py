@@ -12,8 +12,10 @@ import threading
 import desktop
 import desktop_grants
 from music_shelf import Problem, check
+from music_stream import AudioStream
 
 GRANT = "desktop-netease.sha256"
+PLAY = "desktop-playback.sha256"
 LIMIT = 512
 _slot = threading.BoundedSemaphore(1)
 
@@ -55,8 +57,48 @@ def allow(root, library):
         desktop_grants.enable_netease_locked(root, scope)
 
 
+def _play_pin(token_digest, scope):
+    return hashlib.sha256(("desktop-play-v1:" + token_digest + ":" + scope).encode("ascii")).hexdigest().encode()
+
+
+def allow_playback(root, library, device):
+    """Local opt-in for one already authorized desktop, pinned to its current bearer and account."""
+    with library.personal.session_lock, desktop_grants._locked(root):
+        scope = _bound_scope(library)
+        state = desktop_grants._read_state(root)
+        row = state["devices"].get(device)
+        check(row and "netease" in row["grants"] and state["netease"]
+              and state.get("neteaseScope") == scope, 403)
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+            temp = Path(f.name)
+            f.write(_play_pin(row["token"], scope))
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.replace(temp, root / PLAY)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def disable_playback(root):
+    with desktop_grants._locked(root):
+        (root / PLAY).unlink(missing_ok=True)
+
+
+def _may_play(root, auth, scope, principal):
+    if principal.legacy or not principal.allows("netease"):
+        return False
+    try:
+        with desktop._file(root, PLAY) as fd:
+            pin = os.read(fd, 65)
+        return hmac.compare_digest(pin, _play_pin(desktop_grants._digest(auth[7:]), scope))
+    except OSError:
+        return False
+
+
 def disable(root):
     with desktop._file(root, "desktop.lock", lock=True):
+        (root / PLAY).unlink(missing_ok=True)
         (root / GRANT).unlink(missing_ok=True)
         desktop_grants.disable_netease_locked(root)
 
@@ -114,7 +156,7 @@ def _fields(pairs):
     return data
 
 
-def _read(owner, data, scope):
+def _read(owner, data, scope, playback=False):
     account = owner.personal
     cards = account.cards(owner)
     if data["op"] == "lists":
@@ -126,12 +168,42 @@ def _read(owner, data, scope):
     rows = owner.engine.query("playlist", {"source": "netease", "id": card["id"]})
     songs = [x for x in rows if x["kind"] == "song" and x["source"] == "netease"]
     check(len(songs) <= account.MAX, 413)
-    return dict(scope=scope, name=card["name"], tracks=[
+    if data["op"] in ("play", "words"):
+        song = next((s for s in songs if s.get("key") == data["track"]), None)
+        check(song is not None, 409)
+        return song
+    result = dict(scope=scope, name=card["name"], tracks=[
         dict(name=s["name"], ar=[dict(name=s.get("artist", ""))],
              al=dict(name=s.get("album", "")), dt=s.get("duration", 0) * 1000) for s in songs])
+    if playback:
+        result["streams"] = [s["key"] for s in songs]
+    return result
 
 
-def handle(root, owner, auth, raw):
+def _media(root, owner, auth, scope, principal, op, song):
+    # A lookup never grants future access. Revalidate immediately before and
+    # after the upstream is opened, without retaining the account lock while streaming.
+    def verify():
+        check(_bound_scope(owner) == scope, 409)
+        current = _allowed(root, auth, scope, principal)
+        check(_may_play(root, auth, scope, current), 403)
+
+    verify()
+    if op == "words":
+        with owner.preview_item(song, True) as feed:
+            text = feed.read(60000).decode("utf8", "replace")
+        verify()
+        return {"lyric": text}
+    audio = AudioStream(owner, song["key"], resolved=song)
+    try:
+        verify()
+        return audio
+    except BaseException:
+        audio.close()
+        raise
+
+
+def handle(root, owner, auth, raw, *, playback=False):
     try:
         principal = desktop_grants.authenticate(root, auth)
         check(principal is not None, 401)
@@ -141,27 +213,37 @@ def handle(root, owner, auth, raw):
         except (ValueError, RecursionError):
             return 400, None
         check(isinstance(data, dict))
+        media = data.get("op") in ("play", "words")
         if data != {"op": "lists"}:
-            check(data.get("op") == "open" and set(data) == {"op", "scope", "key"})
-            for name, size in (("scope", 32), ("key", 24)):
+            fields = {"scope": 32, "key": 24}
+            if media:
+                fields["track"] = 24
+            check((media or data.get("op") == "open") and set(data) == {"op", *fields})
+            for name, size in fields.items():
                 check(isinstance(data[name], str) and re.fullmatch("[a-f0-9]{%d}" % size, data[name]))
         check(_slot.acquire(False), 429)
         try:
-            check(owner.engine.limit.acquire(False), 429)
-            try:
-                with owner.personal.session_lock:
-                    scope = _bound_scope(owner)
-                    if data.get("scope", scope) != scope:
-                        return 409, None
-                    principal = _allowed(root, auth, scope, principal)
+            with owner.personal.session_lock:
+                scope = _bound_scope(owner)
+                if data.get("scope", scope) != scope:
+                    return 409, None
+                principal = _allowed(root, auth, scope, principal)
+                online = (playback or media) and _may_play(root, auth, scope, principal)
+                check(not media or online, 403)
+                check(owner.engine.limit.acquire(False), 429)
+                try:
                     owner.engine.start()
-                    result = _read(owner, data, scope)
-                    check(_bound_scope(owner) == scope, 409)
-                    principal = _allowed(root, auth, scope, principal)
-                    check(len(json.dumps(result, ensure_ascii=False).encode()) <= 4 * 1024 * 1024, 413)
-                    return 200, result
-            finally:
-                owner.engine.limit.release()
+                    result = _read(owner, data, scope, online)
+                finally:
+                    owner.engine.limit.release()
+                if media:
+                    return 200, _media(root, owner, auth, scope, principal, data["op"], result)
+                check(_bound_scope(owner) == scope, 409)
+                principal = _allowed(root, auth, scope, principal)
+                if online and not _may_play(root, auth, scope, principal):
+                    result.pop("streams", None)
+                check(len(json.dumps(result, ensure_ascii=False).encode()) <= 4 * 1024 * 1024, 413)
+                return 200, result
         finally:
             _slot.release()
     except Problem as e:

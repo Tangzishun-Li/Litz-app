@@ -65,7 +65,7 @@ def main():
     parser.add_argument("package", type=Path)
     pkg=parser.parse_args().package.resolve()
     name=pkg.name
-    m=re.fullmatch(r"Litz-([0-9.]+(?:-[a-z]+)?)\.apk",name)
+    m=re.fullmatch(r"Litz-([0-9.]+(?:-(?:[a-z]+|preview[.]1))?)\.apk",name)
     if not m or pkg.stat().st_size < 4 << 20:
         parser.error("Pass a signed official Litz APK newer than version 4.0")
     tag="v"+m[1]

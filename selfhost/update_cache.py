@@ -1,7 +1,7 @@
 """Manual import of a public Litz release. Serve only to authenticated phones.
 
 Run 'python update_cache.py /data' to stage the current official Android build.
-Add --previews to stage only the four opt-in preview channels, leaving latest untouched.
+Add --previews to stage only the opt-in preview channels, leaving latest untouched.
 There is no public upload interface or caller-controlled proxy URL.
 """
 import hashlib
@@ -16,10 +16,10 @@ import urllib.request
 PROJECT = "Tangzishun-Li/Litz-app"
 RELEASES = "https://api.github.com/repos/" + PROJECT + "/releases"
 LATEST = RELEASES + "/latest"
-CHANNELS = ("music", "reader", "interests", "rss")
+CHANNELS = ("music", "reader", "interests", "rss", "preview.1")
 PART = r"(?:0|[1-9][0-9]{0,4})"
 STABLE = re.compile(rf"v{PART}[.]{PART}(?:[.]{PART})?")
-PREVIEW = re.compile(rf"v{PART}[.]{PART}[.]{PART}-({'|'.join(CHANNELS)})")
+PREVIEW = re.compile(rf"v{PART}[.]{PART}[.]{PART}-({'|'.join(map(re.escape, CHANNELS))})")
 
 
 def manifest(obj, *, preview=False):

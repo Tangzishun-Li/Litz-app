@@ -32,7 +32,7 @@
 
 ### 桌面只读项目（逐设备只读）
 
-桌面凭据仅用于只读接口；监控、用量、RSS 未读和网易云歌单互相独立：
+桌面凭据仅用于只读接口。每个类别都需要显式选择。
 
 | 能力 | 接口与数据 | 读/写 | 说明 |
 | --- | --- | --- | --- |
@@ -40,13 +40,24 @@
 | `usage` | `GET /pulse-edge/desktop` 的 `subscriptions` | 只读 | Codex 剩余额度等现有只读用量 |
 | `unread` | `GET /pulse-edge/desktop` 的 `rssUnread` | 只读 | 仅在配置且读取成功时返回 |
 | `netease` | `POST /pulse-edge/desktop/netease` | 只读 | 仍需当前网易云账号已绑定/核对；网易云换绑/解绑或缺失绑定代次会使旧 v2 网易云授权和待用邀请失效 |
+| `details` | `GET /pulse-edge/desktop` 的扩展设备字段 | 只读 | 需同时授权 monitor。容量、磁盘、上下行、核数、运行时间和近期 CPU 历史 |
+| `processes` | `GET /pulse-edge/desktop/insights/processes/{id}` | 按需只读 | 需同时授权 monitor。沿用采集器许可，只返回程序组及占用 |
+| `ops` | `GET /pulse-edge/desktop/insights/` 下的 summary、history/{id}、events/{cursor} | 只读 | 需配置巡检接收服务。无上传、执行备份、解密文件或还原权限 |
+| `nas` | `GET /pulse-edge/desktop/insights/nas` | 只读 | 网关过滤后的线路及容器快照，不允许操作容器 |
 | `nodes` | 无桌面接口 | 只读（不支持） | 明确列为 unsupported，不伪装成已授权；请求该能力返回 `400` 与 `unsupported:["nodes"]` |
 
 - **账本（BeeCount）**、**远控（电脑快捷操作/PcActions）**、**原书文件**不在桌面或同步能力清单中，不会因服务器地址或同步/配对自动授权，也无法作为 grants 选择。
 - 地址只是连接线索，不代表授权；未携带有效设备令牌返回 `401`，新设备显式选择空 `grants` 时 `/desktop` 只返回版本、生成时间、设备标识与空能力列表，不含 `nodes`/`subscriptions`/`rssUnread`，`/desktop/netease` 返回 `403`。
+- 网易云在线音频和歌词需要管理员为指定 v2 设备与当前绑定[额外开启播放](server.md#桌面网易云在线播放)。单独授予 `netease` 只允许读取歌单，不授予播放或离线下载。
 - 旧桌面绑定（`desktop.sha256` 单令牌）保留原快照能力 `monitor`、`usage`、`unread`；旧版 `desktop-netease-on` 管理员授权文件继续仅对旧绑定有效。旧绑定不会自动获得新的 `netease` 显式设备能力。
 - 管理员执行 `desktop-netease-off` 会移除旧管理员文件并全局关闭 v2 网易云能力：所有 v2 设备剥离 `netease`（保留其他能力），含 `netease` 的待用 v2 邀请作废；关闭期间新签发含 `netease` 的码返回 403。之后执行 `desktop-netease-on` 只恢复后续显式授权/旧绑定文件，不复活已被剥离的 v2 设备或已作废邀请。
 - 网易云通过网关换绑/解绑或旧库首次生成绑定代次时，服务端在锁内收缩全部 v2 设备的 `netease`（保留 `monitor`/`usage`/`unread` 等其他类别）并移除含 `netease` 的待用邀请；旧设备与旧邀请码均不能读取新账号歌单。旧库缺少 `netease_scope` 时不会默认跨号授权；管理员复开只影响后续显式签发和不属于已撤记录的旧绑定，不复活被剥离的 v2 设备/邀请。
+
+### 桌面授权扩展与回退
+
+手机端的 status 和 issue 响应通过 `extraSupported` 声明扩展类别。设备清单中的 `extraGrants` 是该设备已授权的扩展，原有 `supported` 和设备行的 `grants` 保持基础词表，旧手机能列出和撤销设备，但看不到新增类别。新手机合并两组数据。签发请求、签发回执、配对兑换和桌面快照的 `grants` 始终是完整列表。未提供扩展的服务只能签发原类别。旧令牌维持原范围。
+
+先升级网关，再按需更新手机和桌面。新接口沿用 HTTPS 和逐设备令牌，拒绝查询参数、请求体与写方法，返回前复查授权。若需要退回仅识别基础类别的旧网关，请先用新版手机作废含扩展的待用邀请并撤销含扩展的设备，其他设备保留。直接回退会让旧网关无法解析含新类别的授权文件。只回退客户端时可保留服务器和其他设备，对需要降级的桌面另签基础类别即可。
 
 ## 2. 桌面协议 v2 样例
 

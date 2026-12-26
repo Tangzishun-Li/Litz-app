@@ -103,6 +103,49 @@ class DesktopGrantTests(unittest.TestCase):
         status, raw = self.send(HTTP_AUTHORIZATION="Bearer " + token)
         return status, json.loads(raw) if raw else None
 
+    def test_extended_desktop_reads_are_separate_scoped_and_revocable(self):
+        self.app.reading = dict(cpu=17, memory=45, disk=33, cores=8, memory_gb=12,
+                                seen=int(time.time()), private="not-for-projection")
+        base, _ = self.enroll(["monitor"])
+        self.assertNotIn("disk", self.get(base)[1]["nodes"][0])
+        full, device = self.enroll(["monitor", "details", "ops"])
+        status, listing = self.link(v=2, action="status")
+        self.assertEqual(200, status)
+        self.assertNotIn("details", listing["supported"])
+        self.assertIn("ops", listing["extraSupported"])
+        row = next(d for d in listing["devices"] if d["device"] == device)
+        self.assertEqual(["monitor"], row["grants"])
+        self.assertEqual(["details", "ops"], row["extraGrants"])
+        node = self.get(full)[1]["nodes"][0]
+        self.assertEqual(33, node["disk"])
+        self.assertNotIn("private", node)
+        self.assertEqual(400, self.link(v=2, action="issue", grants=["processes"])[0])
+        def read(token, path="summary", **kw):
+            return self.send(PATH + "/insights/" + path, HTTP_AUTHORIZATION="Bearer " + token, **kw)[0]
+        self.assertEqual(403, read(base))
+        self.assertEqual(403, read(full, "nas"))
+        self.assertEqual(403, read(full, "processes/seoul"))
+        self.assertEqual(401, read(full, scheme="http"))
+        self.assertEqual(405, read(full, method="POST"))
+        with patch.object(gateway.ops.Ops, "enabled", return_value=True), patch.object(
+                self.app.ops, "summary", return_value={"v": 1}), patch.object(
+                self.app.ops, "history", return_value={}), patch.object(
+                self.app.ops, "events", return_value={}):
+            self.assertEqual(200, read(full))
+            self.assertEqual(200, read(full, "history/nas"))
+            self.assertEqual(200, read(full, "events/0"))
+            for path in ("report", "history/unknown", "events/-1", "events/9223372036854775808"):
+                self.assertEqual(404, read(full, path))
+            self.assertEqual(200, self.link(v=2, action="revoke", device=device)[0])
+            self.assertEqual(401, read(full))
+        extra, _ = self.enroll(["monitor", "processes", "nas"])
+        with patch.object(self.app.db, "phone", return_value={"waiting": True}) as phone, patch.object(
+                gateway.gateway_status, "read", return_value=b"{}"):
+            self.assertEqual(200, read(extra, "processes/seoul"))
+            phone.assert_called_once_with("/processes/seoul")
+            self.assertEqual(200, read(extra, "nas"))
+            self.assertEqual(403, read(extra))
+
     def test_matrix_filters_each_read_only_project(self):
         desktop_grants.sync_netease_scope(self.root, "a" * 32)
         windows, win_dev = self.enroll(["monitor", "usage"])
@@ -586,6 +629,58 @@ class DesktopGrantTests(unittest.TestCase):
         self.assertEqual(32, summary["pending"])
         self.assertNotIn(replaced["ticketId"], summary["pendingIds"])
         self.assertEqual(32, len(summary["pendingIds"]))
+
+    def test_desktop_stream_requires_separate_grant_live_playlist_and_scope(self):
+        from email.message import Message
+        from unittest.mock import Mock
+        library = self.app.db
+        scope = "a" * 32
+        self.set_netease(library, scope)
+        desktop_music.allow(self.root, library)
+        token, device = self.enroll(["netease"])
+        other, _ = self.enroll(["netease"])
+        key, track = "b" * 24, "c" * 24
+        card = dict(key=key, id="31", name="List", kind="playlist", source="netease")
+        song = dict(key=track, name="Sample", kind="song", source="netease")
+        library.engine.start = Mock()
+        library.engine.query = Mock(side_effect=lambda op, args: [card if op == "user_playlists" else song])
+        library.preview_item = Mock()
+
+        def request(op, who=token, **fields):
+            return self.send(PATH + "/netease", "POST", field(op=op, key=key, scope=scope, **fields),
+                             HTTP_AUTHORIZATION="Bearer " + who, HTTP_X_LITZ_PLAYBACK="1")
+
+        self.assertNotIn("streams", json.loads(request("open")[1]))
+        self.assertEqual(403, request("play", track=track)[0])
+        desktop_music.allow_playback(self.root, library, device)
+        self.assertEqual([track], json.loads(request("open")[1])["streams"])
+        legacy_reply = self.send(PATH + "/netease", "POST", field(op="open", key=key, scope=scope),
+                                 HTTP_AUTHORIZATION="Bearer " + token)
+        self.assertNotIn("streams", json.loads(legacy_reply[1]))
+        self.assertEqual(403, request("play", other, track=track)[0])
+        self.assertEqual(409, request("play", track="f" * 24)[0])
+        self.assertEqual(400, request("play", track=track, url="unexpected")[0])
+        library.preview_item.assert_not_called()
+        feed = io.BytesIO(bytes(16))
+        feed.headers = Message()
+        feed.headers["Content-Type"] = "audio/wav"
+        feed.headers["Content-Length"] = "16"
+        library.preview_item.return_value = feed
+        self.assertEqual((200, bytes(16)), request("play", track=track))
+        self.assertTrue(feed.closed)
+        library.preview_item.return_value = io.BytesIO(b"[00:01]fixture")
+        self.assertEqual("[00:01]fixture", json.loads(request("words", track=track)[1])["lyric"])
+        def revoke(*_):
+            desktop_music.disable_playback(self.root)
+            return io.BytesIO(b"unavailable")
+        library.preview_item.side_effect = revoke
+        self.assertEqual(403, request("words", track=track)[0])
+        library.preview_item.reset_mock()
+        self.assertEqual(403, request("words", track=track)[0])
+        self.assertEqual(200, request("open")[0])
+        desktop_music.allow_playback(self.root, library, device)
+        self.set_netease(library, "d" * 32)
+        self.assertEqual(409, request("play", track=track)[0])
 
     def test_netease_rebind_and_restart_invalidate_only_old_v2_grants(self):
         library = self.app.db

@@ -1,7 +1,7 @@
 use super::{
     accent, error, field,
     gateway::Window,
-    gauge, grid, json_box, load, matched, muted, now, page, primary,
+    grid, json_box, load, matched, muted, now, page, primary,
     providers::{Provider, Reading},
     save, stamp, sub, summary, tile, title, valid_text, Context, Job, RemoteQuota, Result, Store,
     CODEX_CACHE,
@@ -287,6 +287,35 @@ pub struct Ai {
 }
 
 impl Ai {
+    // Exercise a populated quota card in the packaged --smoke captures only.
+    pub(crate) fn seed_preview(store: &mut Store) -> std::result::Result<(), String> {
+        if !store.is_preview() {
+            return Err("额度示例仅供合成预览使用".into());
+        }
+        let sampled = now() - 300;
+        store.put(
+            CODEX_CACHE,
+            &RemoteQuota {
+                id: "codex-local".into(),
+                name: "Codex".into(),
+                measured_at: sampled,
+                windows: vec![Window {
+                    label: "7d".into(),
+                    remaining: 62.5,
+                    resets_at: Some(sampled + 99_000),
+                }],
+            },
+        )
+    }
+
+    pub(crate) fn renewals(&self) -> Vec<(&'static str, String, Option<NaiveDate>)> {
+        self.items
+            .iter()
+            .filter(|item| !item.hidden)
+            .map(|item| ("订阅", item.name.clone(), item.expiry.parse().ok()))
+            .collect()
+    }
+
     fn commit(&mut self, store: &mut Store, new: Vec<Account>) -> Result<()> {
         save(store, KEY, Some(&new))?;
         self.items = new;
@@ -422,30 +451,39 @@ impl Ai {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         page(ui, ("ai", self.edit.is_some()), |ui| {
             let busy = self.busy();
-            let first = self.items.is_empty() && remote(cx.store).is_none();
-            ui.horizontal_wrapped(|ui| {
-                title(ui, "AI 订阅");
-                if busy {
-                    ui.spinner();
-                    if ui.button("停止查询").clicked() {
-                        self.pending = None;
-                        self.queue.clear();
-                        self.auto = false;
-                    }
-                } else if !first && self.edit.is_none() && self.remove.is_none() && !self.blocked {
-                    if primary(ui, "添加订阅") {
+            let quota = remote(cx.store);
+            let first = self.items.is_empty() && quota.is_none();
+            let can_add = !first && self.edit.is_none() && self.remove.is_none() && !self.blocked;
+            header(
+                ui,
+                |ui| title(ui, "AI 订阅"),
+                |ui| {
+                    if busy {
+                        ui.spinner();
+                        if ui.button("停止查询").clicked() {
+                            self.pending = None;
+                            self.queue.clear();
+                            self.auto = false;
+                        }
+                    } else if can_add && primary(ui, "添加订阅") {
                         self.problem = None;
                         self.edit = Some(Editor::default());
                     }
-                    if self.items.iter().any(|a| a.direct.is_some() && !a.hidden) {
-                        if ui.button("刷新直连").clicked() {
-                            self.refresh_all();
-                            ui.ctx().request_repaint();
-                        }
-                        ui.checkbox(&mut self.auto, "本次每 15 分钟刷新");
+                },
+            );
+            if can_add
+                && !busy
+                && self.edit.is_none()
+                && self.items.iter().any(|a| a.direct.is_some() && !a.hidden)
+            {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("刷新直连").clicked() {
+                        self.refresh_all();
+                        ui.ctx().request_repaint();
                     }
-                }
-            });
+                    ui.checkbox(&mut self.auto, "本次每 15 分钟刷新");
+                });
+            }
             if let Some(message) = self.problem {
                 error(ui, message);
             }
@@ -540,16 +578,35 @@ impl Ai {
                     self.problem = None;
                 }
             }
-            if let Some(r) = remote(cx.store).filter(|r| matched(cx.query, &r.name)) {
+            let codex = quota.as_ref().filter(|r| matched(cx.query, &r.name));
+            if let Some(r) = codex {
                 tile(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        sub(ui, "Codex");
-                        muted(ui, format!("只读网关 · {}", stamp(r.measured_at)));
-                        if ui.button("前往设备刷新").clicked() {
-                            cx.navigate = Some("devices".to_string());
-                        }
-                    });
-                    show_windows(ui, &r.windows);
+                    header(
+                        ui,
+                        |ui| {
+                            ui.label(RichText::new("Codex").size(21.).strong());
+                            let ink = accent(ui);
+                            egui::Frame::new()
+                                .fill(ink.gamma_multiply(0.10))
+                                .inner_margin(egui::Margin::symmetric(9, 4))
+                                .corner_radius(8)
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("只读网关").size(13.).color(ink));
+                                });
+                        },
+                        |ui| {
+                            if ui.button("前往设备刷新").clicked() {
+                                cx.navigate = Some("devices".to_string());
+                            }
+                        },
+                    );
+                    ui.separator();
+                    if r.windows.is_empty() {
+                        muted(ui, "本次采样未返回额度");
+                    } else {
+                        show_windows(ui, &r.windows);
+                    }
+                    muted(ui, format!("最近采样  {}", stamp(r.measured_at)));
                 });
             }
             if self.items.iter().any(|i| i.hidden) {
@@ -628,24 +685,22 @@ impl Ai {
                     });
                 }
             });
-            if !first && visible.is_empty() && !cx.query.is_empty() {
-                muted(ui, "没有匹配的本机订阅");
+            if !first && codex.is_none() && visible.is_empty() && !cx.query.is_empty() {
+                muted(ui, "没有匹配的订阅");
             }
             if let Some(act) = action {
                 self.problem = self.act(act, ui.ctx(), cx.store).err();
             }
-            tile(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    sub(ui, "其他服务");
-                    if cx.store.enabled("devices")
-                        && remote(cx.store).is_none()
-                        && ui.button("Codex · 设备监控").clicked()
-                    {
-                        cx.navigate = Some("devices".into());
-                    }
-                    ui.add_enabled_ui(!cx.store.is_preview(), |ui| {
-                        ui.hyperlink_to("Qwen · 百炼控制台", QWEN)
-                    });
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, "其他服务");
+                if cx.store.enabled("devices")
+                    && quota.is_none()
+                    && ui.button("Codex · 设备监控").clicked()
+                {
+                    cx.navigate = Some("devices".into());
+                }
+                ui.add_enabled_ui(!cx.store.is_preview(), |ui| {
+                    ui.hyperlink_to("Qwen · 百炼控制台", QWEN)
                 });
             });
         });
@@ -661,22 +716,104 @@ fn remote(store: &Store) -> Option<RemoteQuota> {
     (r.id == "codex-local" && (time - 7200..=time + 60).contains(&r.measured_at)).then_some(r)
 }
 
-fn show_windows(ui: &mut Ui, windows: &[Window]) {
-    for w in windows {
-        let label = match w.label.as_str() {
-            "5h" => "5 小时",
-            "7d" => "7 天",
-            other => other,
-        };
-        gauge(ui, &format!("{label} 剩余"), Some(w.remaining));
-        if let Some(reset) = w.resets_at {
-            let state = if reset <= now() {
-                "已到重置时间，请刷新"
-            } else {
-                "重置"
-            };
-            muted(ui, format!("{state}  {}", stamp(reset)));
+fn header(ui: &mut Ui, heading: impl FnOnce(&mut Ui), action: impl FnOnce(&mut Ui)) {
+    let wide = ui.available_width() >= 340.;
+    ui.horizontal_wrapped(|ui| {
+        heading(ui);
+        if wide {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
+        } else {
+            action(ui);
         }
+    });
+}
+
+fn show_windows(ui: &mut Ui, windows: &[Window]) {
+    let now = now();
+    if windows.len() > 1 && ui.available_width() >= 600. {
+        for pair in windows.chunks(2) {
+            ui.columns(2, |cols| {
+                for (col, window) in cols.iter_mut().zip(pair) {
+                    quota_window(col, window, now);
+                }
+            });
+        }
+    } else {
+        for window in windows {
+            quota_window(ui, window, now);
+        }
+    }
+}
+
+fn quota_window(ui: &mut Ui, w: &Window, now: i64) {
+    let label = match w.label.as_str() {
+        "5h" => "5 小时",
+        "7d" => "7 天",
+        other => other,
+    };
+    let ink = accent(ui);
+    let remaining = |ui: &mut Ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("{:.1}%", w.remaining))
+                    .size(32.)
+                    .strong()
+                    .color(ink),
+            );
+            ui.label(format!("{label} 剩余"));
+        });
+        // The theme's default progress track has the same fill as the card.
+        ui.scope(|ui| {
+            ui.visuals_mut().extreme_bg_color = ink.gamma_multiply(0.15);
+            ui.add(
+                egui::ProgressBar::new((w.remaining / 100.) as f32)
+                    .desired_height(9.)
+                    .corner_radius(if w.remaining == 0. { 0 } else { 4 })
+                    .fill(ink),
+            );
+        });
+    };
+    let Some(at) = w.resets_at else {
+        remaining(ui);
+        return;
+    };
+    let reset = |ui: &mut Ui| {
+        if at <= now {
+            error(ui, "已到重置时间，请刷新");
+        } else {
+            ui.label(
+                RichText::new(format!("约 {}后重置", time_left(at - now)))
+                    .size(18.)
+                    .strong(),
+            );
+        }
+        muted(ui, format!("重置时间  {}", stamp(at)));
+    };
+    if ui.available_width() >= 560. {
+        ui.columns(2, |cols| {
+            remaining(&mut cols[0]);
+            cols[1].horizontal(|ui| {
+                ui.add_space(16.);
+                ui.vertical(reset);
+            });
+        });
+    } else {
+        remaining(ui);
+        reset(ui);
+    }
+}
+
+fn time_left(seconds: i64) -> String {
+    let minutes = seconds / 60 + i64::from(seconds % 60 != 0);
+    let (value, unit, rest, suffix) = match minutes {
+        0..60 => return format!("{minutes} 分钟"),
+        60..1440 => (minutes / 60, "小时", minutes % 60, "分钟"),
+        _ => (minutes / 1440, "天", minutes / 60 % 24, "小时"),
+    };
+    if rest == 0 {
+        format!("{value} {unit}")
+    } else {
+        format!("{value} {unit} {rest} {suffix}")
     }
 }
 
@@ -685,6 +822,33 @@ mod tests {
     use super::super::tests::{context, layout, ui_context};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quota_cards_fit_empty_single_and_multiple_windows() {
+        assert_eq!(time_left(1), "1 分钟");
+        assert_eq!(time_left(3600), "1 小时");
+        assert_eq!(time_left(90_000), "1 天 1 小时");
+        let ctx = ui_context();
+        let mut store = Store::memory();
+        let mut cx = context(&mut store);
+        let mut ai = Ai::default();
+        ai.tick(&ctx, &mut cx);
+        layout(&ctx, 330., |ui| ai.ui(ui, &mut cx));
+        Ai::seed_preview(cx.store).unwrap();
+        let mut quota = remote(cx.store).unwrap();
+        for width in [330., 680., 1024.] {
+            layout(&ctx, width, |ui| ai.ui(ui, &mut cx));
+        }
+        quota.windows.push(Window {
+            label: "5h".into(),
+            remaining: 0.,
+            resets_at: Some(now() - 1),
+        });
+        cx.store.put(CODEX_CACHE, &quota).unwrap();
+        for width in [330., 680., 1024.] {
+            layout(&ctx, width, |ui| ai.ui(ui, &mut cx));
+        }
+    }
 
     #[test]
     fn snapshots_cannot_create_connections_or_overwrite_newer_readings() {

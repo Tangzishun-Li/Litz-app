@@ -161,7 +161,7 @@ impl Feeds {
         }
     }
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        ScrollArea::vertical().auto_shrink([false,false]).id_salt("rss-settings").show(ui,|ui|{
+        crate::scroll::vertical().auto_shrink([false,false]).id_salt("rss-settings").show(ui,|ui|{
             surface(ui).show(ui,|ui|{
                 ui.set_width(ui.available_width());
                 ui.strong("阅读账号");
@@ -286,7 +286,7 @@ impl Feeds {
         });
         ui.weak("添加后按本账号更新策略访问所选来源。每个账号最多保留 1200 个本地来源。");
         let old: BTreeSet<_> = self.data.sources.iter().map(|s| s.id.as_str()).collect();
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt("opml")
             .auto_shrink([false, false])
             .show_rows(ui, 30., self.preview.len(), |ui, range| {
@@ -484,7 +484,7 @@ impl Feeds {
             .map(|(i, _)| i)
             .collect();
         ui.add_space(8.);
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt("feed-source-list")
             .auto_shrink([false, false])
             .show_rows(ui, 68., rows.len(), |ui, range| {

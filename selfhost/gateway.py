@@ -174,6 +174,8 @@ class Gateway:
         if not principal.legacy:
             if not monitor:
                 data.pop("nodes", None)
+            elif principal.allows("details"):
+                desktop.include_resources(data["nodes"], nodes)
             if not usage_allowed:
                 data.pop("subscriptions", None)
             if not unread_allowed:
@@ -183,6 +185,36 @@ class Gateway:
         # A token could have been rotated while the optional RSS service was busy.
         check(desktop_grants.authenticate(self.root, auth) == principal, 401)
         return result(start, 200, data)
+
+    def desktop_insights(self, env, start, path):
+        auth = env.get("HTTP_AUTHORIZATION", "")
+        principal = desktop_grants.authenticate(self.root, auth)
+        check(secure_entry(env) and principal is not None, 401)
+        check(env["REQUEST_METHOD"] == "GET", 405)
+        check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING")
+              and env.get("CONTENT_LENGTH", "") in ("", "0"), 400)
+        check(not principal.legacy, 403)
+        if path == "nas":
+            check(principal.allows("nas"), 403)
+            body = gateway_status.read()
+        elif match := re.fullmatch(r"processes/(seoul|n[a-f0-9]{16})", path):
+            check(principal.allows("monitor") and principal.allows("processes"), 403)
+            # Same opt-in collector and per-host cache as on the phone.
+            body = self.db.phone("/processes/" + match[1])
+        else:
+            check(principal.allows("ops"), 403)
+            check(ops.Ops.enabled(), 404)
+            if path == "summary":
+                data = self.ops.summary()
+            elif path.startswith("history/") and path[8:] in ops.HOSTS:
+                data = self.ops.history(path[8:])
+            elif (m := re.fullmatch(r"events/([0-9]{1,19})", path)) and int(m[1]) <= ops.MAX_INT:
+                data = self.ops.events(int(m[1]))
+            else:
+                raise Problem(404)
+            body = ops.encode(data)
+        check(desktop_grants.authenticate(self.root, auth) == principal, 401)
+        return result(start, 200, body)
 
     def desktop_pair(self, env, start):
         # The only unsigned desktop POST. No phone activation, bearer fallback or query parameters.
@@ -256,6 +288,8 @@ class Gateway:
     def route(self,env,start):
         method=env["REQUEST_METHOD"]
         uri=env["PATH_INFO"]
+        if uri.startswith("/pulse-edge/desktop/insights/"):
+            return self.desktop_insights(env, start, uri[len("/pulse-edge/desktop/insights/"):])
         if uri == "/pulse-edge/desktop/netease":
             auth = env.get("HTTP_AUTHORIZATION", "")
             check(secure_entry(env) and desktop_grants.authenticate(self.root, auth) is not None, 401)
@@ -265,7 +299,15 @@ class Gateway:
             check(re.fullmatch("[1-9][0-9]{0,2}", length) and int(length) <= desktop_music.LIMIT)
             body = env["wsgi.input"].read(int(length))
             check(isinstance(body, bytes) and len(body) == int(length))
-            status, data = desktop_music.handle(self.root, self.db, auth, body)
+            status, data = desktop_music.handle(
+                self.root, self.db, auth, body, playback=env.get("HTTP_X_LITZ_PLAYBACK") == "1")
+            if isinstance(data, AudioStream):
+                try:
+                    start("200 OK", NO_CACHE + data.headers)
+                    return data
+                except BaseException:
+                    data.close()
+                    raise
             return result(start, status, data)
         if uri == "/pulse-edge/desktop":
             return self.desktop_view(env, start)

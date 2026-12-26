@@ -307,7 +307,7 @@ internal fun MacPairingDialog(
                 if (link == null) {
                     Text("先在连接设置中配对这部手机，再为 Mac 生成一次性配对码。", color = Print)
                 } else {
-                    Text("每台 Mac 仅按所选类别读取数据；服务端独立保存并回显权限，撤销只影响指定设备。节点管理（nodes）当前无桌面接口，不支持授予，不会请求全量权限。",
+                    Text("每台桌面设备仅按所选类别读取数据；服务端独立保存并回显权限，撤销只影响指定设备。节点管理（nodes）当前无桌面接口，不支持授予，不会请求全量权限。",
                         color = Quiet)
                     if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     if (warning.isNotBlank()) {
@@ -318,15 +318,20 @@ internal fun MacPairingDialog(
                         fontWeight = FontWeight.SemiBold)
                     for (grant in MacGrant.entries) {
                         val checked = grant in selectedGrants
+                        val selectable = !busy && current?.supported?.contains(grant) == true && when (grant) {
+                            MacGrant.DETAILS, MacGrant.PROCESSES -> MacGrant.MONITOR in selectedGrants
+                            MacGrant.MONITOR -> MacGrant.DETAILS !in selectedGrants && MacGrant.PROCESSES !in selectedGrants
+                            else -> true
+                        }
                         Row(
-                            Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                            Modifier.fillMaxWidth().clickable(enabled = selectable) {
                                 selectedGrants = if (checked) selectedGrants - grant else selectedGrants + grant
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(checked, {
                                 selectedGrants = if (checked) selectedGrants - grant else selectedGrants + grant
-                            }, enabled = !busy)
+                            }, enabled = selectable)
                             Text(grant.title + "  ·  " + grant.wire, color = Print)
                         }
                     }
@@ -339,7 +344,7 @@ internal fun MacPairingDialog(
                                     Column(Modifier.weight(1f)) {
                                         Text(if (device.legacy) "旧绑定" else device.device,
                                             fontFamily = FontFamily.Monospace, color = Print)
-                                        Small(device.label, lines = 4)
+                                        Small(device.label, lines = 12)
                                     }
                                     if (confirmRevoke == device.device) {
                                         TextButton({ confirmRevoke = null }, enabled = !busy) { Text("保留连接") }
@@ -374,7 +379,7 @@ internal fun MacPairingDialog(
                                             fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
                                             fontSize = 20.sp, lineHeight = 28.sp, textAlign = TextAlign.Center)
                                         Text(link.edge, color = Quiet, fontSize = 14.sp, textAlign = TextAlign.Center)
-                                        Small("本次邀请授权：" + current.grants.joinToString("、") { it.title }, Tide, lines = 3)
+                                        Small("本次邀请授权：" + current.grants.joinToString("、") { it.title }, Tide, lines = 8)
                                     } else {
                                         Text("配对码只展示一次。若未保存，可重新生成。", color = Print)
                                     }

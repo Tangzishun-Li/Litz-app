@@ -25,7 +25,9 @@ class PreviewSyncTest(unittest.TestCase):
             root = Path(temp)
             stable = manifest("5.2.3")
             update_cache.store(root, stable, io.BytesIO(b"5.2.3"))
-            selected = ["5.2.4-" + name for name in update_cache.CHANNELS]
+            selected = ["5.2.4-" + name for name in ("music", "reader", "interests", "rss")]
+            selected.append("5.3.14-preview.1")
+            self.assertIsNone(update_cache.PREVIEW.fullmatch("v5.3.14-previewX1"))
             rows = [manifest(name) for name in selected]
             blocked = manifest("5.2.5-music")
             blocked["assets"][0]["browser_download_url"] = "https://invalid.example/file"
@@ -42,9 +44,9 @@ class PreviewSyncTest(unittest.TestCase):
                 client.open.side_effect = [io.BytesIO(b"invalid")]
                 with self.assertRaises(ValueError):
                     update_cache.sync_previews(root)
-                self.assertEqual(4, len(update_cache.previews(root)))
+                self.assertEqual(5, len(update_cache.previews(root)))
                 client.open.side_effect = [io.BytesIO(json.dumps(rows[:1]).encode())]
                 self.assertEqual(["v5.2.4-music"], update_cache.sync_previews(root))
                 self.assertEqual(1, len(update_cache.previews(root)))
-                self.assertEqual(7, client.open.call_count)
+                self.assertEqual(8, client.open.call_count)
             self.assertEqual(update_cache.manifest(stable), update_cache.latest(root))

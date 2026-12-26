@@ -1,6 +1,6 @@
 use super::*;
 use chrono::{DateTime, Local};
-use egui::{Button, Color32, Frame, RichText, ScrollArea, TextEdit};
+use egui::{Button, Color32, Frame, RichText, TextEdit};
 
 fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -129,27 +129,29 @@ fn password(ui: &mut Ui, input: &mut String, id: &'static str) -> egui::Id {
 impl Blog {
     pub(super) fn login_form(&mut self, ui: &mut Ui) -> Result<(), String> {
         let mut login = false;
-        ScrollArea::vertical().id_salt("blog-login").show(ui, |ui| {
-            ui.set_max_width(ui.available_width().min(610.));
-            card(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.;
-                heading(ui, "登录博客工作室");
-                ui.label("站点首页");
-                ui.add(
-                    TextEdit::singleline(&mut self.site)
-                        .hint_text("https://")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.label("工作室密码");
-                password(ui, &mut self.password, "studio-password");
-                ui.label("动态码（若启用）");
-                password(ui, &mut self.otp, "studio-code");
-                ui.small("密码与动态码只发给你填写的站点。会话仅存在内存，停用博客后清除。");
-                let valid =
-                    !self.preview && !self.site.trim().is_empty() && !self.password.is_empty();
-                login = primary(ui, "登录站点", valid);
+        crate::scroll::vertical()
+            .id_salt("blog-login")
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(610.));
+                card(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.;
+                    heading(ui, "登录博客工作室");
+                    ui.label("站点首页");
+                    ui.add(
+                        TextEdit::singleline(&mut self.site)
+                            .hint_text("https://")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.label("工作室密码");
+                    password(ui, &mut self.password, "studio-password");
+                    ui.label("动态码（若启用）");
+                    password(ui, &mut self.otp, "studio-code");
+                    ui.small("密码与动态码只发给你填写的站点。会话仅存在内存，停用博客后清除。");
+                    let valid =
+                        !self.preview && !self.site.trim().is_empty() && !self.password.is_empty();
+                    login = primary(ui, "登录站点", valid);
+                });
             });
-        });
         if login {
             self.login()?;
         }
@@ -161,7 +163,7 @@ impl Blog {
         let mut logout = false;
         let mut local = None;
         let mut remote = None;
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .auto_shrink([false, false])
             .id_salt("blog-shelf")
             .show(ui, |ui| {
@@ -271,7 +273,7 @@ impl Blog {
                 Confirm::Publish => ("发布到网站", "确认后此版本将公开。"),
             };
             let mut cancel = false;
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt("blog-confirm")
                 .show(ui, |ui| {
                     card(ui, |ui| {
@@ -295,7 +297,7 @@ impl Blog {
             }
         } else if let Some(history) = &editor.versions {
             let mut close = false;
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt("blog-history")
                 .show(ui, |ui| {
                     card(ui, |ui| {
@@ -374,7 +376,7 @@ fn edit_content(ui: &mut Ui, editor: &mut Editor) {
     let mut changed = false;
     let rows = (ui.available_height() / ui.text_style_height(&egui::TextStyle::Body)).clamp(5., 60.)
         as usize;
-    ScrollArea::vertical()
+    crate::scroll::vertical()
         .auto_shrink([false, false])
         .id_salt(("blog-document", &row.local, editor.mode as u8))
         .show(ui, |ui| {

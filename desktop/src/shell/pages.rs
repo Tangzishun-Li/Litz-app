@@ -91,7 +91,7 @@ impl Page {
                 "devices",
                 "设备监控",
                 "查看本机负载、网关与巡检详情",
-                "服务器 主机 设备详情 网关 巡检 手机 配对 连接 mac cpu 内存",
+                "服务器 主机 设备详情 网关 巡检 备份 NAS 巡查 事件 手机 配对 连接 mac cpu 内存",
             ),
             Ai => (
                 "ai",
@@ -142,7 +142,10 @@ impl Page {
     }
     pub fn matches(self, text: &str) -> bool {
         let (id, title, hint, terms) = self.info();
-        let haystack = format!("{id} {title} {hint} {terms}").to_lowercase();
+        let mut haystack = format!("{id} {title} {hint} {terms}").to_lowercase();
+        if self == Devices {
+            haystack.push_str(" 飞牛网关 nas 线路 容器 docker");
+        }
         text.split_whitespace()
             .all(|w| haystack.contains(&w.to_lowercase()))
     }

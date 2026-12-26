@@ -33,6 +33,8 @@ internal enum class BeeProblem(val messageText: String) {
     NETWORK("暂时无法连接服务。请检查网络、地址和证书。"),
     RESPONSE("服务返回的内容不完整或版本不兼容，请核对 BeeCount Cloud 设置。"),
     TOO_LARGE("响应过大，请缩小查询范围或在原版查看。"),
+    IMPORT_AMOUNT("请先核对本机 CSV 的金额、本位币金额与币种精度。不会自动舍入。"),
+    IMPORT_TRANSFER("云端仅支持同币种等额转账。请先核对本机 CSV 的转出及转入账户和金额。"),
     CHANGED("账本、账期或流水已变化，请重新查询。"),
     STORAGE("无法安全读写本机连接，请检查设备密钥和剩余空间。"),
     LOCKED("有一笔交易等待核对，请先检查原版流水。"),
@@ -73,6 +75,7 @@ internal data class Books(
     val tags: List<BeeTag>,
     val dictionaryOwnerId: String?,
     val conflicts: Int = 0,
+    val revision: Long? = null,
 ) {
     val current get() = ledgers.singleOrNull { it.id == selected }
     val verifiedOwner get() = current?.ownerId?.takeIf { it.isNotBlank() && it == dictionaryOwnerId }
@@ -160,6 +163,7 @@ internal data class Entry(
     val native: BigDecimal?, val time: Instant, val category: String,
     val account: String, val note: String, val tags: String,
     val noStats: Boolean, val noBudget: Boolean,
+    val revision: Long? = null, val creator: String = "", val editor: String = "",
 ) {
     fun rentReason(): String? {
         if (kind != EntryType.EXPENSE && kind != EntryType.INCOME) return null

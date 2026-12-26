@@ -18,11 +18,15 @@ const COLLECTOR: &str = "/pulse-edge/agent";
 const SCOPED_UNSUPPORTED: &str =
     "服务器不支持按设备选择只读范围，请先更新服务器；不会降级为全量授权";
 const SCOPED_MISMATCH: &str = "服务器返回的授权范围与所选不一致，未保存连接";
-pub(super) const GRANTS: [(&str, &str); 4] = [
+pub(super) const GRANTS: [(&str, &str); 8] = [
     ("monitor", "设备监控"),
     ("usage", "AI 用量"),
     ("unread", "RSS 未读"),
     ("netease", "网易云歌单"),
+    ("details", "设备资源与趋势"),
+    ("processes", "进程占用"),
+    ("ops", "巡检与备份"),
+    ("nas", "NAS 线路与容器"),
 ];
 
 pub(super) fn origin(text: &str) -> Result<String> {
@@ -74,6 +78,13 @@ impl Pairing {
                 .any(|(i, g)| selected[..i].contains(g))
         {
             return Err("请选择支持的只读范围（节点管理暂不支持）");
+        }
+        if selected
+            .iter()
+            .any(|g| matches!(g.as_str(), "details" | "processes"))
+            && !selected.iter().any(|g| g == "monitor")
+        {
+            return Err("设备资源和进程占用需要同时勾选设备监控");
         }
         selected.sort();
         Self::parse(address, raw, mode, true, selected)
@@ -260,6 +271,17 @@ impl Credentials {
         Ok(client.get(format!("{origin}{GATEWAY}")).bearer_auth(token))
     }
 
+    pub(super) async fn insight<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.checked()?;
+        let Self::Read { origin, token } = self else {
+            return Err(BAD_TOKEN);
+        };
+        let request = net::client()?
+            .get(format!("{origin}{GATEWAY}/insights/{path}"))
+            .bearer_auth(token);
+        net::read(request, 512 * 1024).await
+    }
+
     pub async fn fetch(&self) -> Result<Report> {
         let report: Report = net::read(self.read_request(&net::client()?)?, 256 * 1024).await?;
         report.checked()?;
@@ -299,6 +321,21 @@ pub(super) struct Host {
     pub measured_at: Option<i64>,
     pub cpu_percent: Option<f64>,
     pub memory_percent: Option<f64>,
+    #[serde(flatten)]
+    pub resources: Resources,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Resources {
+    pub cores: Option<u32>,
+    pub memory_gb: Option<f64>,
+    pub disk: Option<f64>,
+    pub disk_gb: Option<f64>,
+    pub rx: Option<f64>,
+    pub tx: Option<f64>,
+    pub uptime: Option<u64>,
+    #[serde(default)]
+    pub history: Vec<(i64, f64)>,
 }
 
 impl Host {
@@ -352,6 +389,11 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub fn allows(&self, scope: &str) -> bool {
+        self.grants
+            .as_ref()
+            .is_some_and(|g| g.iter().any(|s| s == scope))
+    }
     pub fn checked(&self) -> Result<()> {
         if self.version != 1
             || !valid_time(self.generated_at)
@@ -375,7 +417,26 @@ impl Report {
         }
         let mut ids = HashSet::new();
         for node in &self.nodes {
-            if !valid_text(&node.id, 128)
+            let r = &node.resources;
+            if (!self.allows("details")
+                && (r.cores.is_some()
+                    || r.memory_gb.is_some()
+                    || r.disk.is_some()
+                    || r.disk_gb.is_some()
+                    || r.rx.is_some()
+                    || r.tx.is_some()
+                    || r.uptime.is_some()
+                    || !r.history.is_empty()))
+                || r.history.len() > 72
+                || r.history
+                    .iter()
+                    .any(|(t, p)| !valid_time(*t) || !(0.0..=100.).contains(p))
+                || r.disk.is_some_and(|p| !(0.0..=100.).contains(&p))
+                || [r.memory_gb, r.disk_gb, r.rx, r.tx]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| !(0.0..=1e12).contains(&v))
+                || !valid_text(&node.id, 128)
                 || !valid_text(&node.name, 128)
                 || !ids.insert(&node.id)
                 || !node.measured_at.is_none_or(valid_time)
@@ -404,7 +465,7 @@ impl Report {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::{json, Value};
     use std::{
@@ -500,8 +561,13 @@ mod tests {
 
     // The sole live network fixture listens on loopback with a one-test CA.
     // The normal client remains strict and never sees this trust root.
-    #[tokio::test(flavor = "current_thread")]
-    async fn loopback_tls_checks_paths_payloads_no_redirects_and_bounded_reads() {
+    pub(in super::super) fn loopback<const N: usize>(
+        replies: [(&'static str, String); N],
+    ) -> (
+        String,
+        Client,
+        std::thread::JoinHandle<Vec<(String, String)>>,
+    ) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("https://{}", listener.local_addr().unwrap());
@@ -524,35 +590,41 @@ mod tests {
         let config = std::sync::Arc::new(config);
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for (status, body) in [
-                ("200 OK", json!({"token": "r".repeat(43)}).to_string()),
-                ("200 OK", json!({"version":1,"generatedAt":1,"nodes":[],"subscriptions":[],"rssUnread":0}).to_string()),
-                ("200 OK", json!({"ok":true}).to_string()),
-                ("302 Found", String::new()),
-                ("401 Unauthorized", String::new()),
-                ("200 OK", "x".repeat(1100)),
-            ] {
+            for (status, body) in replies {
                 let until = Instant::now() + Duration::from_secs(8);
                 let stream = loop {
-                    if let Ok((stream, _)) = listener.accept() { break stream; }
+                    if let Ok((stream, _)) = listener.accept() {
+                        break stream;
+                    }
                     assert!(Instant::now() < until, "fixture timeout");
                     std::thread::sleep(Duration::from_millis(5));
                 };
                 stream.set_nonblocking(false).unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
-                stream.set_write_timeout(Some(Duration::from_secs(4))).unwrap();
-                let mut socket = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), stream);
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut socket = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(config.clone()).unwrap(),
+                    stream,
+                );
                 let mut request = Vec::new();
                 loop {
-                    let mut bytes = [0;1024];
+                    let mut bytes = [0; 1024];
                     let n = socket.read(&mut bytes).unwrap();
                     assert!(n > 0 && request.len() < 8192);
                     request.extend_from_slice(&bytes[..n]);
                     let plain = std::str::from_utf8(&request).unwrap();
-                    if let Some((fields,body)) = plain.split_once("\r\n\r\n") {
+                    if let Some((fields, body)) = plain.split_once("\r\n\r\n") {
                         let fields = fields.to_ascii_lowercase();
-                        let expected = fields.lines().find_map(|s| s.strip_prefix("content-length: "))
-                            .unwrap_or("0").parse::<usize>().unwrap();
+                        let expected = fields
+                            .lines()
+                            .find_map(|s| s.strip_prefix("content-length: "))
+                            .unwrap_or("0")
+                            .parse::<usize>()
+                            .unwrap();
                         if body.len() == expected {
                             requests.push((fields, body.to_string()));
                             break;
@@ -564,6 +636,23 @@ mod tests {
             }
             requests
         });
+        (url, client, server)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn loopback_tls_checks_paths_payloads_no_redirects_and_bounded_reads() {
+        let (url, client, server) = loopback([
+            ("200 OK", json!({"token": "r".repeat(43)}).to_string()),
+            (
+                "200 OK",
+                json!({"version":1,"generatedAt":1,"nodes":[],"subscriptions":[],"rssUnread":0})
+                    .to_string(),
+            ),
+            ("200 OK", json!({"ok":true}).to_string()),
+            ("302 Found", String::new()),
+            ("401 Unauthorized", String::new()),
+            ("200 OK", "x".repeat(1100)),
+        ]);
         let pair = Pairing::new(&url, &"q".repeat(20), Mode::Pair).unwrap();
         let receipt: Value = net::read(pair.request(&client).unwrap(), 1024)
             .await

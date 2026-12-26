@@ -1,7 +1,15 @@
 //! Native BeeCount and a separate, offline-only desktop book.
 mod cloud;
+mod cloud_ops;
 mod data;
+mod entry;
+mod exchange;
+mod local;
 mod model;
+mod workspace;
+
+pub(crate) use workspace::background;
+use workspace::{Command, Desk, Panel};
 mod ui;
 mod vault;
 mod wire;
@@ -21,6 +29,8 @@ enum Sheet {
     Forget,
     Choose,
     Settings,
+    Manage,
+    Exchange,
     Edit,
     Preview,
     Detail,
@@ -38,6 +48,8 @@ struct Form {
     first: u32,
     budget: String,
     checked: bool,
+    entry: entry::Entry,
+    reminder: Option<u8>,
 }
 #[derive(Default)]
 enum Action {
@@ -72,16 +84,22 @@ enum Action {
     Review,
     Acknowledge,
     Cancel,
+    LocalCommand(Command),
 }
 
 /// Constructed on entry. The host also deactivates this page on navigation.
 #[derive(Default)]
 pub struct Ledger {
+    cloud_ops: cloud_ops::State,
     ready: bool,
     locked: bool,
     synthetic: bool,
     shown: usize,
     local: LocalBook,
+    library: local::Library,
+    exchange: exchange::Exchange,
+    mirror: exchange::mirror::Panel,
+    desk: Desk,
     saved: Option<Saved>,
     loaded: Option<Box<Loaded>>,
     catalog: Catalog,
@@ -102,12 +120,28 @@ impl Ledger {
         self.loaded.as_deref().ok_or(CHANGED)
     }
     fn set_view(&mut self, loaded: Box<Loaded>) {
+        self.cloud_ops.on_view(loaded.context.as_ref());
         self.sheet = Sheet::Main;
         self.form = Form {
             month: loaded.window.month.format(MONTH).to_string(),
             ..Default::default()
         };
         self.shown = 100;
+        self.desk.close_editor();
+        self.desk.selected.clear();
+        self.desk.cache = Default::default();
+        if loaded.context.is_none() {
+            if loaded.query.tab == Tab::Flow {
+                self.desk.filter = loaded.query.filter.clone();
+                self.desk.panel = Panel::Transactions;
+            } else if self.desk.panel.tab() != loaded.query.tab {
+                self.desk.panel = if loaded.query.tab == Tab::Profile {
+                    Panel::Assets
+                } else {
+                    Panel::Overview
+                };
+            }
+        }
         self.loaded = Some(loaded);
     }
     fn show_local(&mut self, q: Query) -> Result<()> {
@@ -117,7 +151,7 @@ impl Ledger {
     fn load(&mut self, store: &mut Store) -> Result<()> {
         self.ready = true;
         self.synthetic = store.is_preview();
-        self.local = vault::load(store)?;
+        (self.local, self.library) = vault::load_library(store)?;
         self.saved = vault::connection(store)?;
         self.show_local(Query::default())?;
         store.summary("ledger", "蜜蜂记账", "查看收支或记一笔");
@@ -125,12 +159,15 @@ impl Ledger {
     }
 
     pub fn tick(&mut self, _ctx: &egui::Context, cx: &mut Host<'_>) {
+        self.poll_cloud(_ctx);
         if !self.ready {
             if let Err(e) = self.load(cx.store) {
                 self.locked = true;
                 self.error = Some(e);
             }
         }
+        self.clock(cx, _ctx);
+        self.mirror_tick(_ctx, cx.store);
         if let Some(worker) = self.worker.as_mut() {
             let result = match worker.reply.try_recv() {
                 Ok(r) => r,
@@ -153,7 +190,20 @@ impl Ledger {
             self.cancel();
             return true;
         }
+        if self.cloud_ops.back() {
+            return true;
+        }
         match self.sheet {
+            Sheet::Main
+                if self.loaded.as_ref().is_some_and(|v| v.context.is_none())
+                    && self.desk.panel != Panel::Overview =>
+            {
+                self.desk.panel = Panel::Overview;
+                if let Err(e) = self.show_local(Query::default()) {
+                    self.error = Some(e);
+                }
+                return true;
+            }
             Sheet::Main => return false,
             Sheet::Preview => {
                 self.form.row = None;
@@ -162,6 +212,10 @@ impl Ledger {
             Sheet::Remove => self.sheet = Sheet::Detail,
             Sheet::Forget => self.sheet = Sheet::Login,
             _ => {
+                self.desk.close_editor();
+                if self.sheet == Sheet::Exchange {
+                    self.exchange = Default::default();
+                }
                 self.sheet = Sheet::Main;
                 self.form = Form {
                     month: self.form.month.clone(),
@@ -175,6 +229,7 @@ impl Ledger {
     }
     fn cancel(&mut self) {
         self.worker = None;
+        self.cloud_ops.pause();
         self.status = Some(if self.pending().is_some() {
             "已停止等待，服务可能已收到写入。请核对流水。"
         } else {
@@ -182,6 +237,7 @@ impl Ledger {
         });
     }
     fn fail(&mut self, e: &'static str) {
+        self.cloud_ops.pause();
         self.error = Some(e);
         if matches!(e, DENIED | OWNER | CHANGED) && self.sheet != Sheet::Login {
             self.catalog = Catalog::default();
@@ -213,6 +269,7 @@ impl Ledger {
     }
     fn receive(&mut self, ctx: &egui::Context, store: &mut Store, reply: Reply) -> Result<()> {
         match reply {
+            Reply::Operations(outcome) => self.operations_result(ctx, store, *outcome)?,
             Reply::Catalog(catalog) => {
                 if self.sheet == Sheet::Login {
                     let candidate = Saved {
@@ -289,7 +346,11 @@ impl Ledger {
         let context = self.current()?.context.as_ref();
         require(context.is_none() || self.pending().is_none(), LOCK)?;
         let draft = self.form.draft.as_ref().ok_or(CHANGED)?;
-        let r = draft.preview(context, uuid::Uuid::new_v4().to_string())?;
+        let r = if context.is_some() {
+            draft.preview(context, uuid::Uuid::new_v4().to_string())?
+        } else {
+            self.form.entry.preview(draft, &self.local)?
+        };
         self.form.row = Some(r);
         self.sheet = Sheet::Preview;
         Ok(())
@@ -307,25 +368,16 @@ impl Ledger {
             };
             self.start(ctx, Task::Check(Box::new(write)))
         } else {
-            let mut local = self.local.clone();
-            let month = period(Zone::Local, r.at, local.first);
-            local.save(r.clone(), draft.editing.is_some())?;
-            self.save_local(
-                store,
-                local,
-                Query {
-                    month: Some(month),
-                    ..Default::default()
-                },
-            )?;
-            self.status = Some("已保存到本机账本。");
-            Ok(())
+            self.post_local(store, r.clone())
         }
     }
-    fn save_local(&mut self, store: &mut Store, local: LocalBook, q: Query) -> Result<()> {
+    fn save_local(&mut self, store: &mut Store, mut local: LocalBook, q: Query) -> Result<()> {
         require(self.current()?.context.is_none(), DENIED)?;
+        require(local.id == self.local.id, CHANGED)?;
+        local.adopt_labels()?;
         let next = Loaded::local(&local, q)?;
-        vault::save(store, &local)?;
+        vault::save_library(store, &local, &self.library)?;
+        self.exchange = Default::default();
         self.local = local;
         self.set_view(Box::new(next));
         Ok(())
@@ -344,6 +396,7 @@ impl Ledger {
         self.status = None;
         match action {
             Action::None | Action::Cancel => (),
+            Action::LocalCommand(cmd) => self.command(ctx, store, cmd)?,
             Action::Back => {
                 self.back();
             }
@@ -390,7 +443,10 @@ impl Ledger {
                     })),
                 )?;
             }
-            Action::Local => self.show_local(Query::default())?,
+            Action::Local => {
+                self.desk.panel = Panel::Overview;
+                self.show_local(Query::default())?;
+            }
             Action::Expand => self.shown += 100,
             Action::Refresh | Action::More => self.query(
                 ctx,
@@ -399,18 +455,24 @@ impl Ledger {
             )?,
             Action::Settings => {
                 self.form.first = self.local.first;
-                self.form.budget = self.local.budget.map(|v| number(v, 2)).unwrap_or_default();
+                self.form.reminder = self.local.remind_at;
+                self.form.budget = self
+                    .local
+                    .budget
+                    .map(|v| number(v, scale(&self.local.currency)))
+                    .unwrap_or_default();
                 self.sheet = Sheet::Settings;
             }
             Action::Apply => {
                 let mut changed = self.local.clone();
                 changed.first = self.form.first;
+                changed.remind_at = self.form.reminder;
                 let budget = self.form.budget.trim();
                 changed.budget = if budget.is_empty() {
                     None
                 } else {
-                    let v =
-                        decimal(budget, 2, 10).map_err(|_| "月预算请填写正数，最多两位小数。")?;
+                    let v = decimal(budget, scale(&changed.currency), 10)
+                        .map_err(|_| "月预算请按币种精度填写正数。")?;
                     require(v > 0, "月预算应大于零，留空可取消。")?;
                     Some(v)
                 };
@@ -434,11 +496,23 @@ impl Ledger {
                 if q.filter.minute.is_some() {
                     q.filter = Filter::default();
                 }
+                if self.current()?.context.is_none() {
+                    q.filter.date_from.clear();
+                    q.filter.date_to.clear();
+                    q.filter.all_dates = false;
+                }
                 self.query(ctx, q, false)?;
             }
             Action::Tab(tab) => {
                 let mut q = self.current()?.query.clone();
                 q.tab = tab;
+                if self.current()?.context.is_none() {
+                    self.desk.panel = match tab {
+                        Tab::Report => Panel::Overview,
+                        Tab::Flow => Panel::Transactions,
+                        Tab::Profile => Panel::Assets,
+                    };
+                }
                 if q.filter.minute.is_some() {
                     q.filter = Filter::default();
                 }
@@ -465,12 +539,17 @@ impl Ledger {
                         .is_none_or(|c| c.readonly.is_none() && self.pending().is_none()),
                     DENIED,
                 )?;
-                self.form.draft = Some(Draft::new(v.zone()));
+                let draft = Draft::new(v.zone());
+                self.form.entry = entry::Entry::new(&self.local);
+                self.form.draft = Some(draft);
                 self.sheet = Sheet::Edit;
             }
             Action::Edit => {
                 require(self.current()?.context.is_none(), DENIED)?;
-                self.form.draft = Some(Draft::edit(self.form.row.as_ref().ok_or(CHANGED)?));
+                let (draft, extra) =
+                    entry::Entry::edit(&self.local, self.form.row.as_ref().ok_or(CHANGED)?, false);
+                self.form.entry = extra;
+                self.form.draft = Some(draft);
                 self.sheet = Sheet::Edit;
             }
             Action::Preview => self.preview()?,
@@ -494,6 +573,7 @@ impl Ledger {
                 let id = &self.form.row.as_ref().ok_or(CHANGED)?.id;
                 let mut local = self.local.clone();
                 local.rows.retain(|r| &r.id != id);
+                local.receipts.remove(id);
                 require(local.rows.len() + 1 == self.local.rows.len(), CHANGED)?;
                 self.save_local(store, local, self.current()?.query.clone())?;
             }

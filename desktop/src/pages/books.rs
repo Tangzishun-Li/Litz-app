@@ -13,7 +13,7 @@ mod state;
 use crate::shared::{now_ms, Context};
 use catalog::{GroupRule, Hit, Serial, Source};
 use content::Document;
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Ui, Vec2};
+use egui::{Align, Color32, Layout, RichText, Ui, Vec2};
 use reader::{trim_title, Session};
 use runtime::{accent, action, address, get, surface, tabs, Cache, Cancel, Job, Picture, Pictures};
 use state::{Book, Changes, Shelf};
@@ -656,7 +656,7 @@ impl Books {
         let Some(dir) = self.cache.clone() else {
             return;
         };
-        ScrollArea::vertical().id_salt("shelf-grid").auto_shrink([false,false]).show(ui,|ui|{
+        crate::scroll::vertical().id_salt("shelf-grid").auto_shrink([false,false]).show(ui,|ui|{
             if self.shelf.books.is_empty() {
                 surface(ui).show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-4.).max(100.));

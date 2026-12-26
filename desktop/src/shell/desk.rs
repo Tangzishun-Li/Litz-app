@@ -47,7 +47,7 @@ impl Shell {
 
     pub(super) fn desk(&mut self, ui: &mut Ui) {
         let home = self.current == Home;
-        egui::ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt("shelf")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -109,6 +109,15 @@ impl Shell {
                 ui.add_space(6.);
                 if home {
                     self.hero(ui);
+                    if live(&self.store, Devices)
+                        && self
+                            .sessions
+                            .devices
+                            .as_mut()
+                            .is_some_and(|d| d.ops_summary(ui))
+                    {
+                        self.go(Devices);
+                    }
                     if !self.store.is_preview()
                         && self.store.secret("sync.session.v1").is_none()
                         && live(&self.store, Sync)
@@ -359,7 +368,16 @@ impl Shell {
             ui.spacing_mut().item_spacing = vec2(14., 14.);
             for row in items.chunks(columns) {
                 ui.columns(columns, |cells| {
-                    let cards: Vec<_> = row.iter().map(|p| p.card_summary(&self.store)).collect();
+                    let cards: Vec<_> = row
+                        .iter()
+                        .map(|p| {
+                            if *p == Ledger {
+                                self.ledger_preview.clone()
+                            } else {
+                                p.card_summary(&self.store)
+                            }
+                        })
+                        .collect();
                     let height = if cards.iter().flatten().any(|(_, detail)| !detail.is_empty()) {
                         128.
                     } else {
@@ -379,11 +397,27 @@ impl Shell {
         if self.store.is_preview() {
             return;
         }
+        if live(&self.store, Devices)
+            && self
+                .sessions
+                .devices
+                .as_mut()
+                .is_some_and(|d| d.ops_widget(ctx, &mut self.store))
+        {
+            self.go(Devices);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         for p in self.prefs.floating.clone() {
-            if !live(&self.store, p) || p == Ledger {
+            if !live(&self.store, p) {
                 continue;
             }
-            let summary = p.card_summary(&self.store);
+            let summary = if p == Ledger {
+                self.ledger_preview.clone()
+            } else {
+                p.card_summary(&self.store)
+            };
+            let mut create = false;
             let id = egui::ViewportId::from_hash_of(("litz-card", p.id()));
             let mut close = false;
             let mut enter = false;
@@ -401,7 +435,21 @@ impl Shell {
                     }
                     close = widget.input(|i| i.viewport().close_requested());
                     egui::CentralPanel::default().show(widget, |ui| {
-                        enter = tile(ui, p, summary.as_ref(), ui.available_height().max(110.));
+                        if p == Ledger {
+                            ui.horizontal(|ui| {
+                                ui.heading("蜜蜂记账");
+                                create = ui.button("＋ 记一笔").clicked();
+                            });
+                            if let Some((title, detail)) = summary.as_ref() {
+                                ui.strong(title);
+                                ui.label(detail);
+                            } else {
+                                ui.weak("当前金额已隐藏");
+                            }
+                            enter = create || ui.link("打开账本").clicked();
+                        } else {
+                            enter = tile(ui, p, summary.as_ref(), ui.available_height().max(110.));
+                        }
                     });
                 },
             );
@@ -409,6 +457,7 @@ impl Shell {
                 self.prefs.floating.retain(|page| *page != p);
             }
             if enter {
+                self.quick_ledger = create;
                 self.go(p);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

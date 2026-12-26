@@ -495,7 +495,7 @@ impl Feeds {
         };
         let mut more = false;
         let visible = self.shown.max(40).min(matching.len());
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt((
                 "rss-stream",
                 &self.accounts.current,
@@ -893,7 +893,7 @@ impl Feeds {
         let w = ui.available_width();
         let content = surface(ui)
             .show(ui, |ui| {
-                let mut scroll = ScrollArea::vertical()
+                let mut scroll = crate::scroll::vertical()
                     .auto_shrink([false, false])
                     .id_salt(("article", &r.id));
                 if let Some(seek) = r.seek {
@@ -1053,7 +1053,7 @@ impl Feeds {
                         true,
                         Picture::Online(url, cache.child("media")),
                     ) {
-                        ScrollArea::both()
+                        crate::scroll::both()
                             .max_height(ui.ctx().screen_rect().height() * 0.76)
                             .show(ui, |ui| {
                                 ui.image((tex.id(), tex.size_vec2()));

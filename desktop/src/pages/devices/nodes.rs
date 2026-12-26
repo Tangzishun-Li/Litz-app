@@ -282,7 +282,175 @@ enum Action {
     Pin(usize),
 }
 
+#[derive(Clone, Copy)]
+enum Setup {
+    Plan,
+    Reminder,
+    Snapshot,
+}
+
+impl Setup {
+    fn card(self, ui: &mut Ui, wide: bool) -> bool {
+        use super::{guide, Mark};
+        let (icon, name, source, detail, button) = match self {
+            Self::Plan => (
+                Mark::Meter,
+                "套餐流量",
+                "填写 HTTPS 订阅地址",
+                "查询剩余流量和到期日",
+                "添加套餐",
+            ),
+            Self::Reminder => (
+                Mark::Calendar,
+                "到期提醒",
+                "填写套餐名称和到期日",
+                "Litz 运行时会提前提醒",
+                "记录到期日",
+            ),
+            Self::Snapshot => (
+                Mark::Server,
+                "自有节点",
+                "粘贴 v1 流量快照",
+                "查看日用量、月累计和收发速率",
+                "导入节点快照",
+            ),
+        };
+        let mut clicked = false;
+        tile(ui, |ui| {
+            if wide {
+                ui.vertical_centered(|ui| {
+                    self.illustration(ui);
+                    ui.label(RichText::new(name).size(20.).strong());
+                    ui.label(RichText::new(format!("{source}\n{detail}")).size(15.));
+                });
+                ui.add_space(8.);
+            } else {
+                guide(ui, icon, name, &format!("{source}，{detail}。"));
+            }
+            let mut action = egui::Button::new(button);
+            if matches!(self, Self::Plan) {
+                action =
+                    egui::Button::new(RichText::new(button).strong().color(egui::Color32::WHITE))
+                        .fill(egui::Color32::from_rgb(16, 121, 105));
+            }
+            clicked = ui.add_sized([ui.available_width(), 38.], action).clicked();
+        });
+        clicked
+    }
+
+    // These are symbols for setup paths, never sample traffic readings.
+    fn illustration(self, ui: &mut Ui) {
+        use egui::{vec2, Color32, Rect, StrokeKind};
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 96.), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        let ink = match (self, ui.visuals().dark_mode) {
+            (Self::Plan, _) => accent(ui),
+            (Self::Reminder, false) => Color32::from_rgb(44, 102, 167),
+            (Self::Reminder, true) => Color32::from_rgb(139, 197, 255),
+            (Self::Snapshot, false) => Color32::from_rgb(119, 83, 161),
+            (Self::Snapshot, true) => Color32::from_rgb(204, 174, 253),
+        };
+        let c = rect.center();
+        let at = |x, y| c + vec2(x, y);
+        let stroke = egui::Stroke::new(2.5_f32, ink);
+        let line = |a, b| p.line_segment([a, b], stroke);
+        p.rect_filled(rect, 12., ink.gamma_multiply(0.07));
+        p.circle_filled(c, 36., ink.gamma_multiply(0.09));
+        match self {
+            Self::Plan => {
+                p.circle_stroke(c, 20., stroke);
+                line(at(0., -20.), c);
+                line(c, at(16., 12.));
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        c,
+                        at(0., -20.),
+                        at(12., -16.),
+                        at(19., -6.),
+                        at(19., 6.),
+                        at(16., 12.),
+                    ],
+                    ink.gamma_multiply(0.35),
+                    egui::Stroke::NONE,
+                ));
+            }
+            Self::Reminder => {
+                p.rect_stroke(
+                    Rect::from_center_size(at(0., 2.), vec2(40., 36.)),
+                    6.,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+                for x in [-10., 10.] {
+                    line(at(x, -21.), at(x, -12.));
+                }
+                line(at(-20., -6.), at(20., -6.));
+                p.line(vec![at(-8., 6.), at(-2., 12.), at(9., 1.)], stroke);
+            }
+            Self::Snapshot => {
+                for y in [-11., 11.] {
+                    p.rect_stroke(
+                        Rect::from_center_size(at(0., y), vec2(44., 16.)),
+                        5.,
+                        stroke,
+                        StrokeKind::Middle,
+                    );
+                    p.circle_filled(at(-13., y), 2.5, ink);
+                    line(at(3., y), at(14., y));
+                }
+            }
+        }
+    }
+}
+
+fn setup_choices(ui: &mut Ui) -> Option<Setup> {
+    let paths = [Setup::Plan, Setup::Reminder, Setup::Snapshot];
+    let mut selected = None;
+    if ui.available_width() >= 820. {
+        ui.columns(3, |cols| {
+            for (col, path) in cols.iter_mut().zip(paths) {
+                if path.card(col, true) {
+                    selected = Some(path);
+                }
+            }
+        });
+    } else {
+        for path in paths {
+            if path.card(ui, false) {
+                selected = Some(path);
+            }
+        }
+    }
+    muted(
+        ui,
+        "订阅链接只在本机加密保存。查询时由本机直连服务商，仅读取流量和到期信息。",
+    );
+    selected
+}
+
 impl Nodes {
+    pub(crate) fn renewals(&self) -> Vec<(&'static str, String, Option<NaiveDate>)> {
+        self.data
+            .plans
+            .iter()
+            .map(|plan| {
+                let day = plan
+                    .expires()
+                    .filter(|&at| at > 0)
+                    .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                    .map(|at| at.with_timezone(&Local).date_naive());
+                ("节点", plan.label.clone(), day)
+            })
+            .chain(
+                self.data
+                    .owned
+                    .iter()
+                    .map(|item| ("设备", item.label.clone(), None)),
+            )
+            .collect()
+    }
+
     pub fn back(&mut self) -> bool {
         self.edit.take().is_some() || self.import.take().is_some() || self.delete.take().is_some()
     }
@@ -596,38 +764,14 @@ impl Nodes {
                     return;
                 }
                 if self.data.plans.is_empty() && self.data.owned.is_empty() {
-                    use super::{guide, options, Mark};
-                    tile(ui, |ui| {
-                        guide(ui, Mark::Meter, "查看套餐剩余流量", "添加服务商提供的 HTTPS 订阅地址。查询时由本机直连服务商，只读取流量和到期信息。");
-                        if primary(ui, "添加套餐") {
-                            self.edit = Some(Edit::new(None, &self.data.plans));
-                            self.problem = None;
-                        }
-                        muted(ui, "订阅链接仅保存在本机加密区。");
-                    });
-                    if let Some(index) = options(
-                        ui,
-                        [
-                            (
-                                Mark::Calendar,
-                                "到期提醒",
-                                "只填写套餐名称和日期，运行 Litz 时即可收到提醒。",
-                                "记录到期日",
-                            ),
-                            (
-                                Mark::Import,
-                                "自有节点",
-                                "粘贴 v1 流量快照，查看今日用量、月累计和收发速率。",
-                                "导入节点快照",
-                            ),
-                        ],
-                    ) {
-                        if index == 0 {
-                            let mut edit = Edit::new(None, &self.data.plans);
-                            edit.remove_link = true;
-                            self.edit = Some(edit);
-                        } else {
-                            self.import = Some(String::new());
+                    if let Some(path) = setup_choices(ui) {
+                        match path {
+                            Setup::Plan | Setup::Reminder => {
+                                let mut edit = Edit::new(None, &self.data.plans);
+                                edit.remove_link = matches!(path, Setup::Reminder);
+                                self.edit = Some(edit);
+                            }
+                            Setup::Snapshot => self.import = Some(String::new()),
                         }
                         self.problem = None;
                     }

@@ -74,6 +74,14 @@ pub(crate) fn configure(ctx: &egui::Context) {
             style.spacing.button_padding = vec2(12., 7.);
             style.spacing.interact_size = vec2(38., 32.);
             style.spacing.combo_width = 110.;
+            #[cfg(windows)]
+            {
+                // Give the mouse a visible target without narrowing the page.
+                let bar = &mut style.spacing.scroll;
+                bar.floating_width = 6.;
+                bar.handle_min_length = 24.;
+                bar.dormant_handle_opacity = 0.35;
+            }
             let v = &mut style.visuals;
             let ink = if dark {
                 C::from_rgb(226, 235, 244)

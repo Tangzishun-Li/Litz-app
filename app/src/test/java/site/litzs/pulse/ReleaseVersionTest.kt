@@ -14,7 +14,7 @@ class ReleaseVersionTest {
     }
 
     @Test fun eachPreviewCanReplaceExactlyThreeSiblingsButNeverAnInstalledStableVersion() {
-        val names = PreviewChannel.entries.map { "5.2.4-" + it.suffix }
+        val names = PreviewChannel.entries.filterNot { it == PreviewChannel.INTEGRATED }.map { "5.2.4-" + it.suffix }
         assertEquals(4, names.size)
         for (first in names) {
             assertFalse(Releases.newer(first, "5.2.3"))
@@ -35,6 +35,16 @@ class ReleaseVersionTest {
                 assertFalse(Releases.newer(second, first))
             }
         }
+    }
+
+    @Test fun integratedBuildIsOptInAndCanReturnToStable() {
+        val target = "5.3.14-preview.1"
+        assertFalse(Releases.newer(target, "5.3.13"))
+        assertFalse(canInstallVersion("5.3.13", 52, target, 53, false))
+        assertTrue(canInstallVersion("5.3.13", 52, target, 53, true))
+        assertFalse(canInstallVersion(target, 53, "5.3.14-reader", 53, true))
+        assertTrue(canInstallVersion(target, 53, "5.3.14", 54, false))
+        assertNull(LitzVersion.read("5.3.14-previewX1"))
     }
 
     @Test fun channelNamesAreStrictAndCannotBecomePaths() {

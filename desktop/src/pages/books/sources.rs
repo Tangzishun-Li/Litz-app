@@ -134,7 +134,7 @@ impl Books {
         });
         ui.add_space(12.);
         let mut open = None;
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt("results")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -262,7 +262,7 @@ impl Books {
                         self.source_page = 0;
                     }
                 });
-                ScrollArea::vertical()
+                crate::scroll::vertical()
                     .id_salt("preview")
                     .max_height(210.)
                     .show_rows(ui, 24., self.preview.len(), |ui, rows| {
@@ -371,7 +371,7 @@ impl Books {
                 self.shelf.rules.len()
             ));
         });
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt("sources")
             .auto_shrink([false, false])
             .show(ui, |ui| {

@@ -53,7 +53,7 @@ fi
 "$tools/aapt" dump badging out/test/release.apk > "$work/info"
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
-[[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?$ ]]
+[[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss|preview[.]1))?)?$ ]]
 if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUITE" == previews ]]; then
     case "$SUITE" in
         signed)    base_info=$(python3 -B .github/scripts/release_history.py prior "$version" "$code") ;;
