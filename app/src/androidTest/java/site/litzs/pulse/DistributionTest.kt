@@ -1,10 +1,17 @@
 package site.litzs.pulse
 
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import androidx.core.content.FileProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import site.litzs.pulse.data.ReleaseBlocked
 import site.litzs.pulse.data.ReleaseManifest
 import org.json.JSONArray
@@ -12,6 +19,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.data.Releases
+import site.litzs.pulse.ui.DailyUpdateNotice
 
 class DistributionTest {
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -47,6 +55,63 @@ class DistributionTest {
         add("Litz-Desktop-5.3.14-preview.1-macOS-arm64.zip", "fixture-macos".toByteArray())
         add(ReleaseManifest.FILE, raw)
         return JSONObject().put("tag_name", tag).put("assets", files).put("draft", false).put("prerelease", false)
+    }
+
+    private fun withNotices(test: suspend CoroutineScope.(DailyUpdateNotice, SharedPreferences) -> Unit) {
+        val file = "daily-update-test-" + UUID.randomUUID()
+        val prefs = c.getSharedPreferences(file, 0)
+        try {
+            runBlocking { test(DailyUpdateNotice(), prefs) }
+        } finally {
+            // Drain preceding apply() writes before deleting this run's preferences.
+            check(prefs.edit().clear().commit())
+            c.deleteSharedPreferences(file)
+        }
+    }
+
+    @Test fun dailyCheckDiscardsLateResultsEvenAfterReenabling() = withNotices { daily, prefs ->
+        val now = 100_000_000L
+        prefs.edit().putLong("at", 1L).putString("latest", "5.3.13").apply()
+        for (reenable in listOf(false, true)) for (blocked in listOf(false, true)) {
+            daily.setEnabled(prefs, true)
+            val reply = CompletableDeferred<Unit>()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                daily.check(prefs, now) {
+                    reply.await()
+                    if (blocked) throw ReleaseBlocked("fixture")
+                    "5.3.14"
+                }
+            }
+            assertFalse(pending.isCompleted)
+            daily.setEnabled(prefs, false)
+            assertEquals("", daily.check(prefs, now) { throw AssertionError("disabled") })
+            if (reenable) daily.setEnabled(prefs, true)
+            reply.complete(Unit)
+            assertEquals("", pending.await())
+            assertEquals(1L, prefs.getLong("at", 0))
+            assertEquals("5.3.13", prefs.getString("latest", null))
+        }
+    }
+
+    @Test fun rejectedManifestClearsOnlyTheOldDailyReminderAndAllowsRetry() = withNotices { daily, prefs ->
+        val raw = index()
+        val now = 100_000_000L
+        daily.setEnabled(prefs, true)
+        prefs.edit().putString("latest", "5.3.13").putLong("at", 1L)
+            .putInt("schema", 52).putString("seen", "5.3.12").apply()
+        assertEquals("", daily.check(prefs, now) {
+            Releases.parse(indexed(raw), "5.3.13", 52) { _, _ -> raw.reversedArray() }?.name
+        })
+        assertFalse(prefs.contains("latest"))
+        assertFalse(prefs.contains("at"))
+        assertEquals(52, prefs.getInt("schema", 0))
+        assertEquals("5.3.12", prefs.getString("seen", null))
+        assertEquals("", daily.check(prefs, now) { throw java.io.IOException("offline") })
+        assertEquals("5.3.14", daily.check(prefs, now) {
+            Releases.parse(indexed(raw), "5.3.13", 52) { _, _ -> raw }?.name
+        })
+        assertEquals(now, prefs.getLong("at", 0L))
+        assertEquals("5.3.14", daily.check(prefs, now + 1) { throw AssertionError("already checked") })
     }
 
     @Test fun signedReleaseTrainChecksTwoPredecessorsAndRejectsRollback() {

@@ -92,6 +92,33 @@ class ReleaseDownloadTest {
         assertTrue(authorized)
     }
 
+    @Test fun isolatedTransfersCannotConsumeOrPruneTheRegularDownload() {
+        stopEarly(5017)
+        val part = File(tmp.root, "update-parts/transfer-" + release().digest + ".apk")
+        val other = File(tmp.root, "install/Litz-9.1.1.apk").apply { writeBytes(content) }
+        repeat(2) {
+            val scope = java.util.UUID.randomUUID()
+            val isolated = ReleaseDownload(tmp.root, release(), engine {
+                assertNull(it.header("Range"))
+                reply(it, content)
+            }, cacheScope = scope)
+            assertEquals(0L, isolated.present())
+            val done = isolated.fetch({}, ::valid)
+            assertEquals(File(tmp.root, "install/$scope/Litz-9.1.2.apk"), done)
+            assertTrue(isolated.ready(done))
+            valid(other)
+            assertArrayEquals(content.copyOf(5017), part.readBytes())
+        }
+        val resumed = ReleaseDownload(tmp.root, release(), engine {
+            assertEquals("bytes=5017-", it.header("Range"))
+            reply(it, content.copyOfRange(5017, content.size), 206, "bytes 5017-203400/203401")
+        })
+        assertEquals(5017L, resumed.present())
+        val done = resumed.fetch({}, ::valid)
+        assertEquals(File(tmp.root, "install/Litz-9.1.2.apk"), done)
+        valid(done)
+    }
+
     @Test fun changingPreviewDoesNotLoseAnotherChannelsIncompleteBytes() {
         val song = release(version = "5.2.4-music")
         val clip = ReleaseDownload(tmp.root, song, engine { reply(it, content.copyOf(2083), unknown = true) })

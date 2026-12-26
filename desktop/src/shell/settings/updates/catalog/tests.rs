@@ -74,6 +74,58 @@ fn stable_android_never_promotes_its_bundled_desktop_previews() {
 }
 
 #[test]
+fn desktop_identity_is_independent_of_android_tag_and_list_order() {
+    let (win, mac) = (Target::Windows, Target::Mac);
+    for (changed, unchanged) in [(win, mac), (mac, win)] {
+        let mut doc: Manifest = serde_json::from_slice(RAW).unwrap();
+        doc.tag = "v5.3.14-preview.1".into();
+        let apk = &mut doc.packages[0];
+        apk.name = "Litz-5.3.14-preview.1.apk".into();
+        apk.version = "5.3.14-preview.1".into();
+        apk.version_code = 53;
+        apk.channel = "preview".into();
+        let package = doc
+            .packages
+            .iter_mut()
+            .find(|p| p.platform == changed.platform())
+            .unwrap();
+        package.sha256 = hex::encode(Sha256::digest(vec![0u8; package.size as usize]));
+        let raw = serde_json::to_vec(&doc).unwrap();
+        let mut other = fixture(&raw);
+        other.tag_name = doc.tag;
+        other.prerelease = true;
+        for (item, package) in other.assets[1..].iter_mut().zip(&doc.packages) {
+            item.name.clone_from(&package.name);
+            item.digest = Some(format!("sha256:{}", package.sha256));
+        }
+        for item in &mut other.assets {
+            item.browser_download_url = format!(
+                "https://github.com/{REPO}/releases/download/{}/{}",
+                other.tag_name, item.name
+            );
+        }
+        assert!(other.validate(&raw, changed).unwrap().is_some());
+        let mut rows = [fixture(RAW), other];
+        for _ in 0..2 {
+            let check = |target| {
+                choose(&rows, target, CURRENT, true, |index| {
+                    if index.browser_download_url.contains("/v5.3.14-preview.1/") {
+                        Ok(raw.clone())
+                    } else {
+                        Ok(RAW.to_vec())
+                    }
+                })
+            };
+            assert_eq!(check(changed).unwrap_err(), CONFLICT);
+            let same = check(unchanged).unwrap();
+            assert_eq!(same.version, "5.3.14-preview.1");
+            assert!(same.url.contains("/v5.3.14/"));
+            rows.reverse();
+        }
+    }
+}
+
+#[test]
 fn no_guessing_for_an_old_release_draft_ambiguous_tag_or_wrong_machine() {
     let win = Target::Windows;
     let mut row = fixture(RAW);

@@ -14,6 +14,7 @@ const REPO: &str = "Tangzishun-Li/Litz-app";
 const INDEX: &str = "Litz-release.json";
 const LIMIT: u64 = 32 << 10;
 const INVALID: &str = "发布清单与 GitHub 附件不一致或格式不受支持，已停止更新。";
+const CONFLICT: &str = "同一平台和桌面版本的安装包摘要或长度不一致，已停止更新。";
 const OFFLINE: &str = "无法读取 GitHub 发行记录，请检查网络或稍后重试。";
 const NO_INDEX: &str = "还没有适用的发布清单。可以继续使用当前版本。";
 const NO_TARGET: &str = "没有适用于此平台和架构的桌面包。";
@@ -290,6 +291,7 @@ fn choose(
     // version across all releases on the newest applicable train, including prereleases.
     rows.sort_by_key(|(train, row)| (std::cmp::Reverse(*train), row.prerelease));
     let mut best: Option<((Base, u32), Offer)> = None;
+    let mut packages = std::collections::HashMap::new();
     for (train, row) in rows {
         if best.as_ref().is_some_and(|((b, _), _)| train < *b) {
             break;
@@ -305,6 +307,15 @@ fn choose(
             return Err(NO_STABLE);
         }
         let version = preview(&offer.version).ok_or(INVALID)?;
+        // Distinct Android tags may carry the same desktop build. Never break a
+        // content tie by tag priority or input order, even below the best build.
+        let key = (target.platform(), version);
+        if let Some((size, hash)) = packages.insert(key, (offer.size, offer.sha256.clone())) {
+            if size != offer.size || hash != offer.sha256 {
+                return Err(CONFLICT);
+            }
+            continue;
+        }
         if best.as_ref().is_none_or(|(v, _)| version > *v) {
             best = Some((version, offer));
         }

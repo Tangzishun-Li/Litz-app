@@ -74,16 +74,19 @@ class ReleaseManifest(unittest.TestCase):
             publisher.select(None, "windows", "x64", "5.3.13", previews=True)
 
     def test_final_archives_and_real_machine_headers(self):
-        def stage(platform, machine):
-            name = release.package_name(TAG, platform, PREVIEW)
+        def stage(platform, machine, version=PREVIEW, build="1"):
+            name = release.package_name(TAG, platform, version)
             with zipfile.ZipFile(self.stage / name, "w") as z:
                 if platform == "windows":
                     z.writestr("Litz Desktop/Litz.exe", b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + machine)
                 else:
                     app = "Litz Desktop/Litz Desktop.app/Contents/"
                     z.writestr(app + "MacOS/Litz", b"\xcf\xfa\xed\xfe" + machine)
-                    z.writestr(app + "Info.plist", plistlib.dumps(dict(CFBundleIdentifier="site.litzs.desktop.preview",
-                                  LSMinimumSystemVersion="14.0", CFBundleShortVersionString="5.3.14")))
+                    info = dict(CFBundleIdentifier="site.litzs.desktop.preview", LSMinimumSystemVersion="14.0",
+                                CFBundleShortVersionString="5.3.14")
+                    if build is not None:
+                        info["CFBundleVersion"] = build
+                    z.writestr(app + "Info.plist", plistlib.dumps(info))
         with zipfile.ZipFile(self.stage / "Litz-5.3.14.apk", "w") as apk:
             apk.writestr("AndroidManifest.xml", "fixture")
             apk.writestr("classes.dex", b"fixture")
@@ -96,6 +99,15 @@ class ReleaseManifest(unittest.TestCase):
         self.assertEqual(3, len(release.verify_index(doc, raw)))
         with self.assertRaises(ValueError):
             publisher.build(self.stage, TAG, 54, "5.3.14")
+        renamed = "5.3.14-preview.2"
+        stage("windows", b"\x64\x86", renamed)
+        for build in (None, "1", 2, "02", ""):
+            stage("macos", b"\x0c\0\0\x01", renamed, build)
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, "macOS preview version"):
+                publisher.build(self.stage, TAG, 54, renamed)
+        stage("macos", b"\x0c\0\0\x01", renamed, "2")
+        result = json.loads(publisher.build(self.stage, TAG, 54, renamed))
+        self.assertEqual(renamed, result["packages"][2]["version"])
         for platform in ("macos", "windows"):
             stage(platform, bytes(4))
             with self.assertRaisesRegex(ValueError, "arm64|x64"):

@@ -2,6 +2,7 @@ package site.litzs.pulse.ui
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -148,7 +149,7 @@ internal fun UpdatesPage(current: String, catalog: PreviewStatus) {
 internal fun UpdatePanel() {
     val c=LocalContext.current
     val settings=remember{ c.getSharedPreferences("litz_updates",0) }
-    var auto by remember{mutableStateOf(settings.getBoolean("check",false))}
+    val auto = remember(dailyUpdates.generation) { settings.getBoolean("check", false) }
     val status by AppUpdate.state.collectAsState()
     val catalog by AppUpdate.previews.collectAsState()
     val r = status.release
@@ -163,7 +164,7 @@ internal fun UpdatePanel() {
         Small("安装前会校验 SHA-256、包名、版本和签名。更新保留本机数据。",lines=4)
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("每天首次启动时检查正式版", modifier=Modifier.weight(1f))
-            Switch(auto,{ auto=it;settings.edit().putBoolean("check",it).apply() })
+            Switch(auto, { dailyUpdates.setEnabled(settings, it) })
         }
         if(status.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(status.note.isNotBlank()) Small(status.note,Tide,lines=5)
@@ -239,23 +240,55 @@ internal fun UpdatePanel() {
     }
 }
 
+// A request belongs to the exact period in which the switch was on. A quick
+// off/on must invalidate it too, without changing manually selected downloads.
+internal class DailyUpdateNotice {
+    var generation by mutableLongStateOf(0L)
+        private set
+
+    @Synchronized fun setEnabled(prefs: SharedPreferences, enabled: Boolean) {
+        prefs.edit().putBoolean("check", enabled).apply()
+        generation++
+    }
+
+    suspend fun check(
+        prefs: SharedPreferences,
+        now: Long = System.currentTimeMillis(),
+        fetch: suspend () -> String? = { Releases.latest()?.name },
+    ): String {
+        val started = synchronized(this) {
+            if (!prefs.getBoolean("check", false)) return ""
+            if (now - prefs.getLong("at", 0) <= 86_400_000L) return prefs.getString("latest", "").orEmpty()
+            generation
+        }
+        val change = try {
+            val version = fetch().orEmpty()
+            prefs.edit().putLong("at", now).putString("latest", version)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: ReleaseBlocked) {
+            // A rejected release invalidates the previous hint even on later offline starts.
+            prefs.edit().remove("latest").remove("at")
+        } catch (_: Exception) {
+            null // A transport failure leaves the prior reminder and retry time alone.
+        }
+        currentCoroutineContext().ensureActive()
+        return synchronized(this) {
+            if (generation != started || !prefs.getBoolean("check", false)) return@synchronized ""
+            change?.apply()
+            prefs.getString("latest", "").orEmpty()
+        }
+    }
+}
+
+private val dailyUpdates = DailyUpdateNotice()
+
 @Composable
 internal fun UpdateNotice(open:(Destination)->Unit) {
     val c=LocalContext.current
     val prefs=remember{c.getSharedPreferences("litz_updates",0)}
-    var next by remember{ mutableStateOf("") }
-    LaunchedEffect(Unit){
-        if(!prefs.getBoolean("check",false))return@LaunchedEffect
-        val time=System.currentTimeMillis()
-        if(time-prefs.getLong("at",0)>86400000){
-            try {
-                val v=Releases.latest()?.name.orEmpty()
-                prefs.edit().putLong("at",time).putString("latest",v).apply()
-            } catch(e:CancellationException){throw e}
-            catch(_:Exception){}
-        }
-        next=prefs.getString("latest","").orEmpty()
-    }
+    var next by remember(dailyUpdates.generation) { mutableStateOf("") }
+    LaunchedEffect(Unit) { next = dailyUpdates.check(prefs) }
     if(Releases.newer(next) && prefs.getString("seen","")!=next)AlertDialog(
         onDismissRequest={next=""},
         title={Text("Litz $next 已发布")},

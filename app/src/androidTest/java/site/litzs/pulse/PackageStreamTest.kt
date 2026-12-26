@@ -1,5 +1,6 @@
 package site.litzs.pulse
 
+import android.content.ContextWrapper
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.content.FileProvider
@@ -8,6 +9,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -32,7 +34,29 @@ class PackageStreamTest {
         @Suppress("DEPRECATION")
         val installed = c.packageManager.getPackageInfo(c.packageName,0).versionCode
         check(installed in setOf(1,18) && !ServiceProfile.routes.ready)
-        val fixture = File(c.cacheDir, "fixture-for-upgrade.apk")
+        repeat(2) {
+            val scope = UUID.randomUUID()
+            val pending = File(c.cacheDir, "update-parts/$scope")
+            val install = File(c.cacheDir, "install/$scope")
+            check(pending.mkdirs())
+            try {
+                check(install.mkdirs())
+                try {
+                    stream(scope, pending, install)
+                } finally {
+                    check(install.deleteRecursively())
+                }
+            } finally {
+                check(pending.deleteRecursively())
+            }
+        }
+    }
+
+    private fun stream(scope: UUID, pending: File, install: File) {
+        val driver = InstrumentationRegistry.getInstrumentation()
+        val args = InstrumentationRegistry.getArguments()
+        val c = driver.targetContext
+        val fixture = File(pending, "fixture-for-upgrade.apk")
         val target = checkNotNull(args.getString("targetVersion"))
         val preview = checkNotNull(LitzVersion.read(target)).channel != null
         val sha = MessageDigest.getInstance("SHA-256")
@@ -49,7 +73,7 @@ class PackageStreamTest {
         // Use a second hosted certificate to distinguish identity validation
         // from a checksum or version error. No private APK or keystore is used.
         if (args.getString("secondSigner") == "1") {
-            val wrong = File(c.cacheDir, "different-signer.apk")
+            val wrong = File(pending, "different-signer.apk")
             try {
                 ParcelFileDescriptor.AutoCloseInputStream(
                     driver.uiAutomation.executeShellCommand("cat /data/local/tmp/litz-alt-signer.apk")
@@ -112,7 +136,7 @@ class PackageStreamTest {
             val routes=mutableListOf<UpdateSource>()
             val dl = ReleaseDownload(c.cacheDir,release,client,server={
                 Request.Builder().url("https://server.example/only").header("X-Pulse-Sig","fixture").build()
-            },onRoute={ route,_,_->routes+=route },firstByteMs=1500)
+            },onRoute={ route,_,_->routes+=route },firstByteMs=1500,cacheScope=scope)
             assertEquals(0L,dl.present())
             var last=0L
             var steps=0
@@ -121,6 +145,7 @@ class PackageStreamTest {
                 if (it>last) steps++
                 last=it
             }) { file ->
+                assertEquals(pending, file.parentFile)
                 val provider = c.packageName+".install"
                 assertTrue(runCatching { FileProvider.getUriForFile(c, provider, file) }.isFailure)
                 assertThrows(IllegalArgumentException::class.java) {
@@ -134,16 +159,21 @@ class PackageStreamTest {
             assertTrue(steps>50)
             assertEquals(total,last)
             assertEquals(total,dl.present())
+            assertEquals(install, verified.parentFile)
             val uri=FileProvider.getUriForFile(c,c.packageName+".install",verified)
             assertEquals(total,c.contentResolver.openFileDescriptor(uri,"r")!!.use { it.statSize })
-            val point=kotlinx.coroutines.runBlocking { UpdatePoints.save(c) }
+            // Keep recovery-point retention entirely inside this run as well.
+            val isolated = object : ContextWrapper(c) {
+                override fun getNoBackupFilesDir(): File = pending
+            }
+            val point=kotlinx.coroutines.runBlocking { UpdatePoints.save(isolated) }
+            assertEquals(File(pending, "litz-versions"), point.parentFile)
             assertTrue(point.isFile)
             val stats=android.os.Bundle()
             stats.putString("stream","routes="+routes.size+" resumedAt="+prefix+" bytes="+last+" uiProgress="+steps)
             driver.sendStatus(2,stats)
         } finally {
             server.close()
-            fixture.delete()
             problem.get()?.let { throw it }
         }
     }

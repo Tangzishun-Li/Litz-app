@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -22,6 +23,7 @@ internal class ReleaseDownload(
     private val server: (() -> Request)? = null,
     private val onRoute: (UpdateSource,Int,Int) -> Unit = { _,_,_ -> },
     private val firstByteMs: Long = 10_000,
+    cacheScope: UUID? = null,
 ) {
     companion object {
         private val client by lazy {
@@ -45,8 +47,11 @@ internal class ReleaseDownload(
         require(release.bytes in 1L..(300L shl 20))
     }
 
-    private val pending = File(cache, "update-parts")
-    private val target = File(cache, "install")
+    // An isolated transfer can only narrow both roots. Normal attempts share
+    // the original digest-bound parts and verified files across restarts.
+    private val suffix = cacheScope?.let { "/$it" }.orEmpty()
+    private val pending = File(cache, "update-parts$suffix")
+    private val target = File(cache, "install$suffix")
     private val part = File(pending, "transfer-" + release.digest + ".apk")
     private val apk = File(target, "Litz-" + release.name + ".apk")
     private val sources = buildList {

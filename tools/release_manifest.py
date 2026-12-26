@@ -43,10 +43,13 @@ def inspect_archive(path, platform, version):
                 if binary.read(8) != struct.pack("<II", 0xFEEDFACF, 0x0100000C):
                     raise ValueError("Expected macOS arm64")
             info = plistlib.loads(z.read(app + "Info.plist"))
-            if (info["CFBundleIdentifier"] != "site.litzs.desktop.preview"
-                    or info["LSMinimumSystemVersion"] != "14.0"
-                    or info["CFBundleShortVersionString"] != version.split("-")[0]):
+            if (not isinstance(info, dict) or info.get("CFBundleIdentifier") != "site.litzs.desktop.preview"
+                    or info.get("LSMinimumSystemVersion") != "14.0"):
                 raise ValueError("Unexpected macOS application")
+            preview = release.DESKTOP.fullmatch(version)
+            if (not preview or info.get("CFBundleShortVersionString") != preview[1]
+                    or info.get("CFBundleVersion") != preview[2]):
+                raise ValueError("Unexpected macOS preview version")
 
 
 def build(stage, tag, android_code, desktop_version=None):
