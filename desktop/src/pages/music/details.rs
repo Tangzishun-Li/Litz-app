@@ -619,6 +619,7 @@ impl Music {
             });
             if self.current_track().is_some() && switch(ui, "隐藏底部播放条", &mut self.db.hidden)
             {
+                self.player_session = true;
                 self.dirty = true;
             }
         });

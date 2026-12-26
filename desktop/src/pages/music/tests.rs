@@ -30,6 +30,71 @@ fn b5_mini_player_fixture_reports_playback_state_without_audio_device() {
     );
 }
 
+#[test]
+fn bottom_player_follows_this_session_and_reserves_space_only_while_visible() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.restore(cx.store);
+    let song = recording("合成曲目");
+    app.index_tracks(vec![song.clone()]);
+    assert!(app
+        .db
+        .queue
+        .replace(vec![song.id.clone(), song.id], 0, 25000, &[]));
+
+    let frame = |app: &mut Music, cx: &mut Context<'_>, in_music, width| {
+        let mut bottom = 0.;
+        let out = ctx.run(input(width), |ctx| {
+            app.mini(ctx, cx, in_music);
+            bottom = ctx.available_rect().bottom();
+        });
+        let visible = out.shapes.iter().any(|item| matches!(&item.shape,
+            egui::Shape::Text(t) if t.galley.text() == "合成曲目" && item.clip_rect.intersects(t.visual_bounding_rect())));
+        if visible {
+            assert!((580.0..620.).contains(&bottom), "bottom {bottom}");
+        } else {
+            assert_eq!(bottom, 690.);
+        }
+        assert_visible_text_fits(out, width, "bottom player");
+        visible
+    };
+    app.go(Tab::Queue);
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    app.go(Tab::Player);
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    assert!(frame(&mut app, &mut cx, false, 1450.));
+    app.back();
+    assert!(frame(&mut app, &mut cx, true, 380.));
+    assert!(app.player.is_none());
+    assert_eq!(app.db.queue.ms, 25000);
+
+    app.start();
+    app.toggle();
+    assert!(!app.running());
+    assert!(frame(&mut app, &mut cx, true, 1450.));
+    app.release_player();
+    assert!(frame(&mut app, &mut cx, false, 1450.));
+    app.db.hidden = true;
+    app.advance(false, true);
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    app.db.hidden = false;
+    assert!(frame(&mut app, &mut cx, true, 1450.));
+    app.cancel_player();
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    assert_eq!(app.db.queue.slots.len(), 2);
+    app.start();
+    assert!(frame(&mut app, &mut cx, true, 1450.));
+    app.deactivate(&mut cx);
+    app.restore(cx.store);
+    assert!(app.db.current().is_some());
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+    app.start();
+    app.clear();
+    assert!(!frame(&mut app, &mut cx, true, 1450.));
+}
+
 fn recording(title: &str) -> Track {
     let mut t = fixture(title);
     t.source = Source::Local("synthetic-do-not-export/song.wav".into());
