@@ -366,6 +366,35 @@ fn b2_local_favorites_write_target_and_remote_heart_stay_separate() {
 }
 
 #[test]
+fn three_sources_keep_stream_only_songs_out_of_the_local_tab() {
+    let mut app = Music::default();
+    let mut store = Store::memory();
+    app.restore(&mut store);
+    let track = recording("离线录音");
+    app.index_tracks(vec![track.clone()]);
+    let mut remote = fixture("远程录音");
+    remote.source = Source::Nas {
+        account: "demo".into(),
+        song: "demo".into(),
+        cover: String::new(),
+        album_art: String::new(),
+    };
+    app.db.sort_ids.push(remote.id.clone());
+    app.db.tracks.insert(remote.id.clone(), remote);
+    app.go(Tab::Local);
+    assert_eq!(app.local_tracks(), [track.id]);
+    assert_eq!(app.db.sort_ids.len(), 2);
+    app.search = "录音".into();
+    app.go(Tab::Listen);
+    assert!(app.search.is_empty());
+    assert!(app.back());
+    assert_eq!(app.tab, Tab::Local);
+    assert_eq!(app.search, "录音");
+    assert!(app.back());
+    assert_eq!(app.tab, Tab::Home);
+}
+
+#[test]
 fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();
@@ -387,6 +416,8 @@ fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     for width in [470., 980.] {
         for tab in [
             Tab::Home,
+            Tab::Local,
+            Tab::Listen,
             Tab::All,
             Tab::Queue,
             Tab::Settings,
@@ -713,6 +744,7 @@ fn empty_cloud_nas_and_home_remain_readable_without_art_or_data() {
         });
         for (tab, expected) in [
             (Tab::Home, "本地音乐"),
+            (Tab::Local, "本机音乐"),
             (Tab::Cloud, "还没有可用歌单"),
             (Tab::Nas, "这一页没有音乐"),
         ] {

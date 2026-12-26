@@ -69,7 +69,13 @@ fn desktop_identity(store: &Store) -> Option<String> {
 fn page_has_search(tab: &Tab) -> bool {
     matches!(
         tab,
-        Tab::All | Tab::Offline | Tab::Recent | Tab::Frequent | Tab::Hearts | Tab::List(_)
+        Tab::Local
+            | Tab::All
+            | Tab::Offline
+            | Tab::Recent
+            | Tab::Frequent
+            | Tab::Hearts
+            | Tab::List(_)
     )
 }
 
@@ -77,6 +83,8 @@ fn page_has_search(tab: &Tab) -> bool {
 enum Tab {
     #[default]
     Home,
+    Local,
+    Listen,
     All,
     Offline,
     Recent,
@@ -359,7 +367,7 @@ impl Music {
         }
         self.matched = None;
         self.creating_for = None;
-        if dest == Tab::Offline {
+        if matches!(dest, Tab::Offline | Tab::Local) {
             self.offline.refresh();
         }
         self.tab = dest;
