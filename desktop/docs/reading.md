@@ -31,6 +31,10 @@
 
 ![合成书单在本机比对](images/books-shared-import.png)
 
+### 有声书
+
+[把歌单放进书房](audiobooks.md)，按集数和标题选集。每本分别记住续听位置，编辑队列前可恢复原先的音乐队列。
+
 ### 格式和书源
 
 - 支持 UTF-8、带字节序标记的 UTF-16 与 GB18030 文本，另可读 EPUB、CBZ、漫画 ZIP、Markdown、HTML 和 FB2。文本与 Markdown 使用标题分节。EPUB 使用书脊顺序，呈现正文和能识别的书内图片。Markdown、HTML 和 FB2 以文字阅读为主，暂不还原网页样式。没有内置 PDF、DRM 解锁或脚本运行功能。

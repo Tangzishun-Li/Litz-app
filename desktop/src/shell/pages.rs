@@ -221,6 +221,10 @@ macro_rules! page_slots {
                 )+
             }
             pub fn ui(&mut self,page:Page,ui:&mut egui::Ui,cx:&mut Context<'_>) {
+                if page==Books {
+                    if let Some(state)=self.books.as_mut(){state.ui_with_music(ui,cx,self.music.as_deref_mut());}
+                    return;
+                }
                 match page {
                     $($route=>if let Some(state)=self.$field.as_mut(){state.ui(ui,cx);},)+
                     _=>{}
@@ -234,6 +238,7 @@ macro_rules! page_slots {
             }
             pub fn stop(&mut self,page:Page,store:&mut Store) -> Option<String> {
                 let mut cx = Context { store, navigate:None, notice:None, query:"" };
+                if page==Books{if let Some(music)=self.music.as_mut(){music.close_audiobooks(&mut cx);}}
                 match page {
                     $($route=>if let Some(mut live)=self.$field.take() { live.deactivate(&mut cx); },)+
                     _=>{}

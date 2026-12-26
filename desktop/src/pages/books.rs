@@ -33,6 +33,7 @@ enum Tab {
     Sources,
     Lists,
     Updates,
+    Audio,
     Imports,
 }
 
@@ -522,6 +523,14 @@ impl Books {
         self.loading_page = Some(idx);
     }
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        self.ui_with_music(ui, cx, None);
+    }
+    pub(crate) fn ui_with_music(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Context<'_>,
+        music: Option<&mut crate::pages::music::Music>,
+    ) {
         let ctx = ui.ctx().clone();
         if !self.initialized {
             self.tick(&ctx, cx);
@@ -617,6 +626,7 @@ impl Books {
                     ui.selectable_value(&mut self.tab, Tab::Sources, "书源");
                     ui.selectable_value(&mut self.tab, Tab::Lists, "订阅");
                     ui.selectable_value(&mut self.tab, Tab::Updates, "追更与缓存");
+                    ui.selectable_value(&mut self.tab, Tab::Audio, "有声书");
                 });
             });
             if action(ui, "导入书籍").clicked() {
@@ -636,6 +646,15 @@ impl Books {
             Tab::Sources => self.source_ui(ui, cx.store.is_preview()),
             Tab::Lists => self.list_ui(ui, cx.store.is_preview()),
             Tab::Updates => self.update_ui(ui, cx),
+            Tab::Audio => {
+                if let Some(music) = music {
+                    music.audiobooks_ui(ui, cx);
+                } else {
+                    ui.label(
+                        "有声书需要同时启用书房和音乐。可在设置中重新启用音乐，续听记录会保留。",
+                    );
+                }
+            }
             Tab::Imports => self.imports_ui(ui, cx),
         }
     }
