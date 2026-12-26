@@ -11,8 +11,7 @@ import site.litzs.pulse.data.savedPcMetrics
 import site.litzs.pulse.data.FleetClock
 import site.litzs.pulse.data.FleetWrites
 import site.litzs.pulse.data.Freshness
-import site.litzs.pulse.data.clockAt
-import site.litzs.pulse.data.receiptClock
+import site.litzs.pulse.data.monitorClock
 import site.litzs.pulse.ui.*
 
 internal data class DeviceReading(
@@ -31,14 +30,12 @@ internal data class DeviceReading(
 internal fun widgetReadings(
     settings: SettingsState,
     devices: List<Device>,
-    clock: FleetClock = settings.fleet?.let {
-        if (it.receivedElapsed > 0L) it.receiptClock(
-            android.os.SystemClock.elapsedRealtime(), failedReceipt = FleetWrites.failedReceipt.value,
-        )
-        else it.clockAt()
-    } ?: FleetClock(0L, 0L),
+    clock: FleetClock = settings.monitorClock(
+        if ((settings.fleet?.receivedElapsed ?: 0L) > 0L) android.os.SystemClock.elapsedRealtime() else 0L,
+        FleetWrites.failedReceipt.value,
+    ),
 ): List<DeviceReading> = devices.map { device ->
-    val row = HostView(device, settings, clock.reference, clock.expired || settings.fleet?.cached == true)
+    val row = settings.monitorHost(device, clock)
     val badge = when {
         row.entry?.pending == true -> row.state
         row.hostStatus == Freshness.Offline -> "离线"

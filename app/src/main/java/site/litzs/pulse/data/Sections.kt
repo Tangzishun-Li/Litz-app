@@ -54,6 +54,8 @@ enum class Part(val title: String, val explanation: String) {
             FleetWrites.serialized {
                 parts.edit().putBoolean(name, enabled).apply()
                 revision.update { it + 1 }
+                FleetWrites.failedReceipt.value = null
+                WidgetRefresh.invalidateDevices(app)
             }
         } else synchronized(RssRequests) {
             // Preserve a legacy opt-out even if the first action after upgrade is enabling maintenance.
@@ -92,7 +94,6 @@ enum class Part(val title: String, val explanation: String) {
             }
             if (this == DEVICES) {
                 dismissChannel(app, "load")
-                WidgetRefresh.clear(app, "DEVICES")
                 FleetRedrawWorker.cancel(app)
             }
             if (this == AI) {
