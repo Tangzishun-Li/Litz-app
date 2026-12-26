@@ -51,7 +51,7 @@ fn action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
     .clicked()
 }
 
-fn page_range(
+pub(super) fn page_range(
     ui: &mut Ui,
     page: &mut usize,
     count: usize,
@@ -76,7 +76,7 @@ fn page_range(
     *page * per_page..((*page + 1) * per_page).min(count)
 }
 
-fn tile(ui: &mut Ui, item: &Item, label: &str) -> bool {
+fn tile(ui: &mut Ui, item: &Item, label: &str, extra: &mut impl FnMut(&mut Ui, &Item)) -> bool {
     let mut clicked = false;
     ui.push_id(&item.key, |ui| {
         card(ui, |ui| {
@@ -122,6 +122,7 @@ fn tile(ui: &mut Ui, item: &Item, label: &str) -> bool {
                     chip(ui, &limit(tag, 16));
                 }
                 clicked |= ui.link("查看详情").clicked();
+                extra(ui, item);
             });
         });
     });
@@ -129,6 +130,15 @@ fn tile(ui: &mut Ui, item: &Item, label: &str) -> bool {
 }
 
 fn tiles(ui: &mut Ui, rows: &[&Item], label: impl Fn(&Item) -> String) -> Option<Item> {
+    tiles_with(ui, rows, label, |_, _| {})
+}
+
+fn tiles_with(
+    ui: &mut Ui,
+    rows: &[&Item],
+    label: impl Fn(&Item) -> String,
+    mut extra: impl FnMut(&mut Ui, &Item),
+) -> Option<Item> {
     let mut clicked = None;
     let cols = if ui.available_width() >= 1120. {
         3
@@ -140,7 +150,7 @@ fn tiles(ui: &mut Ui, rows: &[&Item], label: impl Fn(&Item) -> String) -> Option
     for chunk in rows.chunks(cols) {
         ui.columns(cols, |uis| {
             for (column, row) in uis.iter_mut().zip(chunk) {
-                if tile(column, row, &label(row)) {
+                if tile(column, row, &label(row), &mut extra) {
                     clicked = Some((*row).clone());
                 }
             }
@@ -413,7 +423,12 @@ impl Interests {
         Ok(())
     }
 
-    pub(super) fn saved(&mut self, ui: &mut Ui, global: &str) -> Result<(), String> {
+    pub(super) fn saved(
+        &mut self,
+        ui: &mut Ui,
+        global: &str,
+        store: &mut Store,
+    ) -> Result<(), String> {
         let space = self.atlas.active();
         if space.rows.is_empty() {
             if let Some(source) = welcome(ui) {
@@ -426,6 +441,7 @@ impl Interests {
             ui.add(
                 TextEdit::singleline(&mut self.filter.query)
                     .id_salt(("interest-filter", &self.atlas.current))
+                    .margin(egui::Margin::symmetric(12, 9))
                     .hint_text("搜索标题、作者、仓库、语言、专题或备注")
                     .desired_width(f32::INFINITY),
             );
@@ -489,13 +505,34 @@ impl Interests {
             ui.label("没有匹配的收藏，请调整筛选或搜索。");
         }
         let range = page_range(ui, &mut self.page, rows.len(), 24);
-        if let Some(item) = tiles(ui, &rows[range], |i| {
-            if self.filter.imported {
-                format!("导入 {}", day(i.stamp(true)))
-            } else {
-                day(i.saved)
-            }
-        }) {
+        let mut toggle = None;
+        let picked = tiles_with(
+            ui,
+            &rows[range],
+            |i| {
+                if self.filter.imported {
+                    format!("导入 {}", day(i.stamp(true)))
+                } else {
+                    day(i.saved)
+                }
+            },
+            |ui, item| {
+                if item.origin == Origin::Github
+                    && (item.watch || !item.missing && import::repo_valid(&item.title))
+                    && ui
+                        .selectable_label(item.watch, if item.watch { "已订阅" } else { "订阅" })
+                        .on_hover_text(
+                            "在 GitHub 动态中跟踪该仓库的开放 PR 和正式版本，仅影响本机。",
+                        )
+                        .clicked()
+                {
+                    toggle = Some(item.key.clone());
+                }
+            },
+        );
+        if let Some(key) = toggle {
+            self.toggle_subscription(store, &key)?;
+        } else if let Some(item) = picked {
             self.edit(item);
         }
         Ok(())
@@ -608,7 +645,10 @@ impl Interests {
                 }
             });
             if row.origin == Origin::Github {
-                ui.checkbox(&mut row.watch, "跟踪正式版本");
+                ui.checkbox(&mut row.watch, "订阅开放 PR 和正式版本")
+                    .on_hover_text(
+                    "在收藏页查看 GitHub 动态，最多跟踪 12 个项目。不会改变 GitHub 上的关注状态。",
+                );
             } else {
                 ui.add(
                     TextEdit::singleline(&mut row.custom)
@@ -668,7 +708,7 @@ impl Interests {
         if rows.is_empty() {
             card(ui, |ui| {
                 title(ui, "追踪正式版本");
-                ui.label("在 GitHub 仓库详情里打开跟踪，最多可选 12 个项目。");
+                ui.label("在收藏页管理订阅，或在 GitHub 仓库详情里开启订阅，最多 12 个项目。");
                 ui.horizontal_wrapped(|ui| {
                     if action(ui, "去发现", true) {
                         self.shelf = Shelf::Discover;

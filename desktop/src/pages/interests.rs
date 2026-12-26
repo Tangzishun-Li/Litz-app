@@ -2,6 +2,7 @@
 mod catalog;
 mod history;
 mod import;
+mod inbox;
 mod model;
 mod transfer;
 mod views;
@@ -242,6 +243,7 @@ struct Job {
 pub struct Interests {
     atlas: Atlas,
     history: History,
+    board: inbox::Board,
     retries: BTreeMap<String, BTreeMap<String, i64>>,
     today: Option<NaiveDate>,
     loaded: bool,
@@ -298,6 +300,7 @@ impl Interests {
             self.atlas = atlas;
         }
         self.retries = store.get(RETRIES).unwrap_or_default();
+        self.board = inbox::Board::load(store, &self.atlas);
         store.put(SCOPE, &transfer::scope(&self.atlas.current))?;
         self.refresh(store);
         Ok(())
@@ -314,6 +317,15 @@ impl Interests {
         }
         store.put(KEY, &next)?;
         let old = std::mem::replace(&mut self.atlas, next);
+        if switched {
+            self.board = inbox::Board::load(store, &self.atlas);
+            // The first Stars import can replace the anonymous space.
+            if !self.atlas.spaces.contains_key(&old.current) {
+                inbox::Board::remove_space(store, &old.current)?;
+            }
+        } else {
+            self.board.retarget(self.atlas.active());
+        }
         self.refresh(store);
         if switched {
             store.put(SCOPE, &transfer::scope(&self.atlas.current))?;
@@ -410,6 +422,7 @@ impl Interests {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
+        self.board_tick(ctx, cx.store);
         let incoming = cx.store.take_incoming(MODULE);
         if !incoming.is_empty() {
             if let Err(e) = self.receive(cx.store, incoming) {
@@ -488,7 +501,7 @@ impl Interests {
         }
         match self.view {
             View::Main if self.shelf != Shelf::Saved => self.shelf = Shelf::Saved,
-            View::Main => return false,
+            View::Main => return self.board.back(),
             View::Preview => {
                 self.review = None;
                 self.view = View::Add;
@@ -711,7 +724,9 @@ impl Interests {
                         View::Sources => self.sources(ui, cx.store),
                         View::Edit => self.detail(ui, cx.store),
                         View::Main => match self.shelf {
-                            Shelf::Saved => self.saved(ui, cx.query),
+                            Shelf::Saved => self
+                                .github_panel(ui, cx.store)
+                                .and_then(|_| self.saved(ui, cx.query, cx.store)),
                             Shelf::Discover => self.discover(ui),
                             Shelf::News => self.news(ui, cx.store),
                             Shelf::Time => self.time(ui, cx.store),
@@ -723,6 +738,9 @@ impl Interests {
                     ui.add_space(16.0);
                 });
         });
+        if self.shelf != Shelf::Saved || self.view != View::Main {
+            self.board.leave();
+        }
         if self.job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(60));
         }
