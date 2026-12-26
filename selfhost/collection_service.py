@@ -283,7 +283,29 @@ class Library:
         check(sample["cores"] > 0)
         if data.get("manualProcesses") is True:
             sample["manualProcesses"]=True
-        h = json.loads(old)["history"] if old else []
+        previous = json.loads(old) if old else {}
+        # Accept counters only, never client-supplied "today", times or service names.
+        # Anchor on the first measurement of this UTC+8 day or a new counter segment.
+        rx, tx = data.get("rx_bytes"), data.get("tx_bytes")
+        if all(type(n) is int and 0 <= n < 2**63 for n in (rx, tx)):
+            stats = {"rxBytes": rx, "txBytes": tx, "since": now}
+            prior = previous.get("traffic")
+            if (isinstance(prior, dict)
+                    and all(type(prior.get(k)) is int and 0 <= prior[k] < 2**63
+                            for k in ("since", "rxBytes", "txBytes"))
+                    and all(type(prior.get(k, 0)) is int and 0 <= prior.get(k, 0) <= prior[total]
+                            for k, total in (("rxToday", "rxBytes"), ("txToday", "txBytes")))
+                    and type(previous.get("seen")) is int
+                    and 0 < prior["since"] <= previous["seen"] < now
+                    and (prior["since"] + 28800) // 86400 == (now + 28800) // 86400
+                    and type(previous.get("uptime")) is int
+                    and sample["uptime"] >= previous["uptime"]
+                    and rx >= prior["rxBytes"] and tx >= prior["txBytes"]):
+                stats.update(since=prior["since"],
+                             rxToday=prior.get("rxToday", 0) + rx - prior["rxBytes"],
+                             txToday=prior.get("txToday", 0) + tx - prior["txBytes"])
+            sample["traffic"] = stats
+        h = previous.get("history", [])
         sample.update(seen=now, history=(h + [[now, sample["cpu"]]])[-72:])
         return json.dumps(sample)
 

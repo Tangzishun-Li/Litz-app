@@ -20,10 +20,22 @@ pub(super) struct Sample {
     pub disk_gb: Option<f64>,
     pub rx: Option<f64>,
     pub tx: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tx_bytes: Option<u64>,
     pub uptime: u64,
 }
 
 impl Sample {
+    pub fn for_report(mut self, counters: bool) -> Self {
+        if !counters {
+            self.rx_bytes = None;
+            self.tx_bytes = None;
+        }
+        self
+    }
+
     pub fn complete(&self) -> bool {
         (0.0..=100.).contains(&self.cpu)
             && (1..=100_000).contains(&self.cores)
@@ -70,10 +82,17 @@ impl Sampler {
                         .filter(|n| *n > 0)
                         .zip(fs2::available_space(&volume).ok());
                     let mut traffic = None;
+                    let mut bytes = Some((0u64, 0u64));
                     for (_, net) in &networks {
                         let (rx, tx) = traffic.get_or_insert((0., 0.));
                         *rx += net.received() as f64 / period / 1024.;
                         *tx += net.transmitted() as f64 / period / 1024.;
+                        bytes = bytes.and_then(|(down, up)| {
+                            Some((
+                                down.checked_add(net.total_received())?,
+                                up.checked_add(net.total_transmitted())?,
+                            ))
+                        });
                     }
                     let sample = Sample {
                         cpu: sys.global_cpu_usage().clamp(0., 100.),
@@ -86,6 +105,8 @@ impl Sampler {
                         disk_gb: disk.map(|(total, _)| total as f64 / 1_073_741_824.),
                         rx: traffic.map(|pair| pair.0),
                         tx: traffic.map(|pair| pair.1),
+                        rx_bytes: traffic.and(bytes).map(|pair| pair.0),
+                        tx_bytes: traffic.and(bytes).map(|pair| pair.1),
                         uptime: System::uptime(),
                     };
                     match tx.try_send((since, sample)) {

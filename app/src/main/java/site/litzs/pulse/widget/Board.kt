@@ -84,6 +84,7 @@ internal object WidgetRefresh {
     fun matchesAttempt(current: Long, attempt: Long?): Boolean =
         attempt == null || current == attempt
 
+    @Synchronized
     fun begin(
         c: Context,
         key: String,
@@ -101,6 +102,7 @@ internal object WidgetRefresh {
         val attempt = p.getLong("$key.attempt", 0L) + 1L
         val edit = p.edit()
             .putLong("$key.attempt", attempt)
+            .remove("$key.monitorFailure")
             .putLong("$key.pending", now)
             .putLong("$key.done", 0L)
             .putLong("$key.ok", -1L)
@@ -114,8 +116,29 @@ internal object WidgetRefresh {
         return true
     }
 
+    @Synchronized
     fun currentAttempt(c: Context, key: String): Long = prefs(c).getLong("$key.attempt", 0L)
 
+    // A click takes this counter before suspending for DataStore. The repository
+    // advances it under the fleet commit gate on every authorization transition.
+    @Synchronized
+    fun invalidateDevices(c: Context) {
+        clear(c, "DEVICES")
+        prefs(c).edit().putLong("DEVICES.attempt", currentAttempt(c, "DEVICES") + 1L).apply()
+    }
+
+    data class DeviceAttempt(val id: Long, val previous: Map<String, Any?>)
+
+    @Synchronized
+    fun beginDevices(c: Context, expected: Long, token: String, window: Long): DeviceAttempt? {
+        if (currentAttempt(c, "DEVICES") != expected) return null
+        val before = snapshot(c, "DEVICES")
+        if (!begin(c, "DEVICES", System.currentTimeMillis() / 1000, window,
+                dataToken = token, explicitCompletion = true)) return null
+        return DeviceAttempt(currentAttempt(c, "DEVICES"), before)
+    }
+
+    @Synchronized
     fun active(
         c: Context,
         key: String,
@@ -126,16 +149,18 @@ internal object WidgetRefresh {
         val pending = p.getLong("$key.pending", 0L)
         if (pending <= 0L) return false
         val current = p.getLong("$key.attempt", 0L)
+        if (!matchesAttempt(current, attempt)) return false
         val done = p.getLong("$key.done", 0L)
         // Completed display state stays readable until notice clears it.
-        if (done >= pending) return matchesAttempt(current, attempt)
+        if (done >= pending) return true
         val window = p.getLong("$key.window", PENDING_SECONDS)
         val explicit = p.getBoolean("$key.explicit", false)
+        if (!refreshActiveAttempt(current, attempt, explicit)) return false
         if (refreshPendingExpired(pending, window, now)) {
             clear(c, key)
             return false
         }
-        return refreshActiveAttempt(current, attempt, explicit)
+        return true
     }
 
     fun snapshot(c: Context, key: String): Map<String, Any?> {
@@ -146,7 +171,13 @@ internal object WidgetRefresh {
         return result
     }
 
-    fun restore(c: Context, key: String, snapshot: Map<String, Any?>) {
+    @Synchronized
+    fun restore(c: Context, key: String, snapshot: Map<String, Any?>, attempt: Long? = null) {
+        if (attempt != null && !active(c, key, attempt)) return
+        if (attempt != null && snapshot["$key.monitorFailure"] == true && FleetWrites.failedReceipt.value == null) {
+            clear(c, key)
+            return
+        }
         val p = prefs(c)
         val currentAttempt = p.getLong("$key.attempt", 0L)
         val edit = p.edit()
@@ -170,33 +201,47 @@ internal object WidgetRefresh {
         edit.apply()
     }
 
+    @Synchronized
     fun abandon(c: Context, key: String, attempt: Long?) {
         val p = prefs(c)
         if (!matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
         clear(c, key)
     }
 
-    fun complete(c: Context, key: String, ok: Boolean, now: Long, attempt: Long? = null) {
+    @Synchronized
+    fun complete(c: Context, key: String, ok: Boolean, now: Long, attempt: Long? = null,
+                 monitorFailure: Boolean = false) {
         val p = prefs(c)
         val pending = p.getLong("$key.pending", 0L)
         if (pending <= 0L) return
         val done = p.getLong("$key.done", 0L)
         if (done >= pending) return
+        if (!refreshCompletionAttempt(p.getLong("$key.attempt", 0L), attempt)) return
         val window = p.getLong("$key.window", PENDING_SECONDS)
         if (refreshPendingExpired(pending, window, now)) {
             clear(c, key)
             return
         }
-        if (!refreshCompletionAttempt(p.getLong("$key.attempt", 0L), attempt)) return
-        p.edit().putLong("$key.done", now).putLong("$key.ok", if (ok) 1L else 0L).apply()
+        val edit = p.edit().putLong("$key.done", now).putLong("$key.ok", if (ok) 1L else 0L)
+        if (!ok && monitorFailure) edit.putBoolean("$key.monitorFailure", true)
+        edit.apply()
     }
 
+    // A newer reading supersedes an earlier monitor error, never an in-flight
+    // click or the result of an independent on-demand PC sample.
+    @Synchronized
+    fun clearMonitorFailure(c: Context) {
+        if (prefs(c).getBoolean("DEVICES.monitorFailure", false)) clear(c, "DEVICES")
+    }
+
+    @Synchronized
     fun clear(c: Context, key: String) {
         prefs(c).edit().remove("$key.pending").remove("$key.done").remove("$key.ok")
             .remove("$key.window").remove("$key.baseAt").remove("$key.baseToken")
-            .remove("$key.explicit").apply()
+            .remove("$key.explicit").remove("$key.monitorFailure").apply()
     }
 
+    @Synchronized
     fun notice(
         c: Context,
         key: String,

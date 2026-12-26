@@ -24,6 +24,8 @@ internal data class QuotaScope(
     val binding: String,
     val authEpoch: Long,
     val moduleRevision: Int? = null,
+    // Only fleet reads compare this value. Quota identity remains independent.
+    val fleetRevision: Long = 0L,
 ) {
     fun sameAccount(pairing: Pairing?, binding: String?, authEpoch: Long): Boolean =
         this.authEpoch == authEpoch &&
@@ -195,6 +197,8 @@ fun quotaPeriod(raw: String): String =
                     raw.dropLast(1) + " 小时额度"
                 raw.endsWith("d") && raw.dropLast(1).toIntOrNull() != null ->
                     raw.dropLast(1) + " 天额度"
+                raw.endsWith("w") && raw.dropLast(1).toIntOrNull() != null ->
+                    raw.dropLast(1) + " 周额度"
                 else -> raw
             }
     }

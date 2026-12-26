@@ -25,18 +25,15 @@ internal fun pulseTime(sec: Long?) =
 
 @Composable internal fun PageTitle(title: String) = Heading(title, "主电脑")
 
-@Composable
 private fun desktopTitle(
     paired: Boolean,
-    ui: PulseUi,
+    clock: FleetClock,
     fleet: Fleet?,
     route: DesktopRoute?,
 ): String {
-    val clock = rememberFleetClock(fleet, ui)
     return when {
         !paired -> "连接你的设备"
-        ui.fleetError != null -> "暂时无法确认"
-        !ui.fresh -> "最近一次记录"
+        clock.failure != null -> "暂时无法确认"
         fleet == null || fleet.now <= 0L -> "电脑通道状态待确认"
         clock.expired -> "最近一次记录"
         else ->
@@ -87,6 +84,7 @@ internal fun DesktopButton(route: DesktopRoute?, files: Boolean = false, relay: 
 fun DesktopTools(settings: SettingsState, ui: PulseUi, onPair: () -> Unit) {
     val route = settings.desktopRoute
     val device = Part.DEVICES in LocalParts.current
+    val clock = rememberFleetClock(settings)
     val reading = settings.savedPcMetrics
     val context = LocalContext.current
     val sampleScope = rememberCoroutineScope()
@@ -101,7 +99,7 @@ fun DesktopTools(settings: SettingsState, ui: PulseUi, onPair: () -> Unit) {
         ) {
             Glyph(Mark.PC, Foam, 24.dp)
             Strong(
-                if(!monitor) "RustDesk 远程桌面" else if (device) desktopTitle(true, ui, settings.fleet, route) else "主电脑监控已关闭",
+                if(!monitor) "RustDesk 远程桌面" else if (device) desktopTitle(true, clock, settings.fleet, route) else "主电脑监控已关闭",
                 18,
                 Color.White,
                 lines = 2,
@@ -113,7 +111,7 @@ fun DesktopTools(settings: SettingsState, ui: PulseUi, onPair: () -> Unit) {
             Small("最近查询  " + pulseTime(route.checked), Cloud)
             Small("最近在线  " + pulseTime(route.lastOnline), Cloud)
         } else Small("将使用已安装的 RustDesk 客户端  ·  ID 末四位 " + route.id.takeLast(4),Cloud,lines=3)
-        if (monitor && device && ui.fleetError != null) Small(ui.fleetError, Apricot)
+        if (monitor && device && clock.failure != null) Small(clock.failure, Apricot)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DesktopButton(route, relay = settings.forceRelay)

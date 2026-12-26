@@ -232,7 +232,8 @@ class GatewayStatusTest {
             Fleet.parse(
                 """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":0,"memory":0,"cores":0,"memory_gb":0,"disk":0,"disk_gb":0,"uptime":0}}}"""
             )
-        val current = mutableStateOf(legacy)
+        val receipt = android.os.SystemClock.elapsedRealtime()
+        val current = mutableStateOf(legacy.copy(receivedElapsed = receipt))
         ui.setContent {
             ChajianTheme {
                 DeviceDetail(
@@ -256,17 +257,17 @@ class GatewayStatusTest {
         assertTrue(
             ui.onAllNodesWithText("20.0% · 总量未提供").fetchSemanticsNodes().size == 1
         )
-        for (fake in listOf("0 核", "0.00 / 0.00 GB", "0.0 / 0.0 GB", "0 天 0 小时 0 分钟")) {
+        for (fake in listOf("0 核", "0.00 / 0.00 GiB", "0.0 / 0.0 GiB", "0 天 0 小时 0 分钟")) {
             ui.onNodeWithText(fake).assertDoesNotExist()
         }
 
-        ui.runOnIdle { current.value = zeros }
+        ui.runOnIdle { current.value = zeros.copy(receivedElapsed = receipt) }
         ui.waitUntil(5_000) {
             ui.onAllNodesWithText("0 核").fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithText("0 核").assertExists()
-        ui.onNodeWithText("0.00 / 0.00 GB").assertExists()
-        ui.onNodeWithText("0.0 / 0.0 GB").assertExists()
+        ui.onNodeWithText("0.00 / 0.00 GiB").assertExists()
+        ui.onNodeWithText("0.0 / 0.0 GiB").assertExists()
         ui.onNodeWithText("0 天 0 小时 0 分钟").assertExists()
         assertTrue(
             ui.onAllNodesWithText("未提供").fetchSemanticsNodes().isEmpty()
@@ -276,19 +277,55 @@ class GatewayStatusTest {
         )
     }
 
+    @Test fun deviceDetailDistinguishesMeasuredTotalsFromExpiredCache() {
+        val shared = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("monitor-sample.json").bufferedReader().use { JSONObject(it.readText()) }
+        val fleet = Fleet.parse(shared.getJSONObject("phone").toString())
+            .copy(receivedElapsed = android.os.SystemClock.elapsedRealtime())
+        val prior = FleetWrites.failedReceipt.value
+        val settings = SettingsState(fleet = fleet, loaded = true, fleetAuthEpoch = 1234)
+        ui.setContent {
+            ChajianTheme {
+                DeviceDetail(settings, "seoul", {}, ui = PulseUi())
+            }
+        }
+        val detail = ui.onNodeWithTag("device-detail")
+        for (text in listOf("37.5%", "主机流量", "北京时间自 01-01 00:00:00 起统计",
+                "2.0 GiB", "0.0 B", "8.0 GiB", "1.0 MiB")) {
+            detail.performScrollToNode(hasText(text))
+            ui.onNodeWithText(text).assertIsDisplayed()
+        }
+        try {
+            ui.runOnIdle {
+                FleetWrites.failedReceipt.value = FleetFailure(settings.fleetAuthEpoch, 0L, Part.revision.value,
+                    fleet.now, fleet.receivedElapsed, "测试断网")
+            }
+            val warning = "刷新失败，以下为上次采样。"
+            detail.performScrollToNode(hasText(warning))
+            ui.onNodeWithText(warning).assertIsDisplayed()
+        } finally {
+            FleetWrites.failedReceipt.value = prior
+        }
+    }
+
     @Test fun monitorsAndWorkspaceUseServerClockInsteadOfDeviceWallClock() {
         val fleet =
             Fleet.parse(
                 """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":10,"memory":20}}}"""
             )
         val page = mutableStateOf(0)
-        val status = mutableStateOf(PulseUi(fresh = true))
+        // A card advanced the shared receipt in manual mode while the old page was away.
+        val status = PulseUi(fresh = false, fleetError = "上次页面请求失败")
+        val received = android.os.SystemClock.elapsedRealtime()
+        val current = mutableStateOf(SettingsState(
+            fleet = fleet.copy(receivedElapsed = received), loaded = true,
+        ))
         ui.setContent {
             ChajianTheme {
                 if (page.value == 0) {
                     Monitors(
-                        SettingsState(fleet = fleet, loaded = true),
-                        status.value,
+                        current.value,
+                        status,
                         {},
                         {},
                         {},
@@ -296,8 +333,8 @@ class GatewayStatusTest {
                 } else {
                     CompositionLocalProvider(LocalParts provides setOf(Part.DEVICES)) {
                         Workspace(
-                            SettingsState(fleet = fleet, loaded = true),
-                            status.value,
+                            current.value,
+                            status,
                             {},
                         )
                     }
@@ -311,6 +348,7 @@ class GatewayStatusTest {
         assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().size >= 2)
         assertTrue(ui.onAllNodesWithText("采样已过期").fetchSemanticsNodes().isEmpty())
         assertTrue(ui.onAllNodesWithText("上次记录").fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("上次页面请求失败", substring = true).assertDoesNotExist()
 
         ui.runOnIdle { page.value = 1 }
         ui.waitUntil(5_000) {
@@ -323,11 +361,9 @@ class GatewayStatusTest {
         assertTrue(ui.onAllNodesWithText("台在线", substring = true).fetchSemanticsNodes().isNotEmpty())
 
         ui.runOnIdle {
-            status.value =
-                PulseUi(
-                    fresh = true,
-                    fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime() - 61_000L,
-                )
+            current.value = current.value.copy(fleet = fleet.copy(
+                receivedElapsed = (android.os.SystemClock.elapsedRealtime() - 61_000L).coerceAtLeast(0L),
+            ))
         }
         ui.waitUntil(5_000) {
             ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isEmpty()

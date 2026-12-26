@@ -38,6 +38,66 @@ internal suspend fun seasonsFixture(c: android.content.Context): Volume {
 }
 
 class MobileShelfTest {
+    @Test fun phoneAndDesktopShareTimedMonitorReadings() {
+        val fixture = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("monitor-sample.json").bufferedReader().use { JSONObject(it.readText()) }
+        val phone = fixture.getJSONObject("phone")
+        val fleet = Fleet.parse(phone.toString())
+        val node = requireNotNull(fleet.nodes["seoul"])
+        val desktop = fixture.getJSONObject("desktop").getJSONArray("nodes").getJSONObject(0)
+        assertEquals(desktop.getLong("measuredAt"), node.seen)
+        assertTrue(node.cpuKnown && node.rxKnown && node.txKnown)
+        assertEquals(0.0, node.cpu, 0.0)
+        assertEquals(1024.5, node.rx, 0.0)
+        assertEquals(0.0, node.tx, 0.0)
+        assertEquals(listOf(40f, 0f), node.history)
+        assertEquals("6.00 / 16.00 GiB", node.resourceDetails().toMap()["内存占用"])
+        assertEquals("64.0 / 256.0 GiB", node.resourceDetails().toMap()["磁盘占用"])
+        assertEquals(listOf("2.0 GiB", "0.0 B", "8.0 GiB", "1.0 MiB"),
+            node.trafficDetails(fleet.now).map { it.second })
+        assertEquals("01-01 00:00:00", flowStart(requireNotNull(node.traffic?.since)))
+        assertEquals("未记录", node.trafficDetails(fleet.now + 86400).toMap()["今日接收"])
+        assertEquals(Freshness.Valid, fleet.sampleFreshness(node, 30))
+        assertEquals(Freshness.Stale, fleet.sampleFreshness(node, 31))
+        assertTrue(fleet.clockAt(61).expired)
+        assertTrue(fleet.copy(localMissing = true).sourceMissing("seoul"))
+        assertFalse(fleet.copy(hubMissing = true).sourceMissing("seoul"))
+        val invalid = NodeSample.parse(JSONObject().put("seen", node.seen).put("load", 0.57)
+            .put("memory", 101).put("rx", -1).put("traffic", JSONObject().put("txBytes", true)))
+        assertFalse(invalid.cpuKnown || invalid.memoryKnown || invalid.rxKnown)
+        assertEquals(Freshness.Missing, invalid.freshness(fleet.now))
+        assertTrue(invalid.trafficDetails(fleet.now).all { it.second == "未记录" })
+        assertEquals(Freshness.Offline, node.copy(online = false).freshness(fleet.now))
+        val older = JSONObject(phone.toString()).put("now", fleet.now - 1)
+        assertEquals(FleetSaveResult.Rejected, mergeFleet(phone.toString(), older).result)
+        older.put("now", fleet.now + 1).getJSONObject("nodes").getJSONObject("seoul")
+            .put("seen", node.seen - 1).put("cpu", 90)
+        val merged = requireNotNull(mergeFleet(phone.toString(), older).json)
+        assertEquals(node.seen, Fleet.parse(merged.toString()).nodes["seoul"]?.seen)
+        val offline = JSONObject().put("now", fleet.now + 2)
+            .put("nodes", JSONObject().put("seoul", JSONObject().put("status", "offline")))
+        val latest = Fleet.parse(requireNotNull(mergeFleet(merged.toString(), offline).json).toString())
+        assertEquals(Freshness.Offline, latest.sampleFreshness(latest.nodes["seoul"]))
+
+        val quota = providerReading(AiProvider.CODEX, fixture.getJSONObject("quota"), fleet.now)
+        val windows = quota.quotaCardWindows(fleet.now)
+        assertEquals(listOf("5 小时额度", "每周额度（7 天）"), windows.map { quotaPeriod(it.label) })
+        assertEquals(listOf(0.0, 75.5), windows.map { it.remaining })
+        assertEquals("7d", quota.quotaCardWindows(fleet.now + 60).single().label)
+        assertTrue(quota.quotaCardWindows(fleet.now + 7201).isEmpty())
+
+        val raw = fixture.getJSONObject("nas")
+        val nas = GatewayParser.parse(raw.toString())
+        assertEquals(1L, nas.remainingSeconds)
+        val snapshot = requireNotNull(nas.snapshot)
+        assertTrue(snapshot.partial)
+        assertEquals(105.5, requireNotNull(snapshot.containers.single().cpu), 0.0)
+        assertEquals(1024uL, snapshot.containers.single().rx)
+        assertTrue(GatewayParser.parse(raw.put("now", fleet.now - 1).toString()).olderThan(nas))
+        raw.getJSONObject("snapshot").put("capturedAt", fleet.now + 1)
+        assertEquals(0L, GatewayParser.parse(raw.toString()).remainingSeconds)
+    }
+
     private val c = InstrumentationRegistry.getInstrumentation().targetContext
     private val safe
         get() =
@@ -259,8 +319,8 @@ class MobileShelfTest {
         assertTrue(knownZero.coresKnown && knownZero.memoryGbKnown && knownZero.diskGbKnown && knownZero.uptimeKnown)
         val zeroDetail = knownZero.resourceDetails().toMap()
         assertEquals("0 核", zeroDetail["处理器"])
-        assertEquals("0.00 / 0.00 GB", zeroDetail["内存占用"])
-        assertEquals("0.0 / 0.0 GB", zeroDetail["磁盘占用"])
+        assertEquals("0.00 / 0.00 GiB", zeroDetail["内存占用"])
+        assertEquals("0.0 / 0.0 GiB", zeroDetail["磁盘占用"])
         assertEquals("0 天 0 小时 0 分钟", zeroDetail["持续运行"])
 
         val legacy = Fleet.parse(

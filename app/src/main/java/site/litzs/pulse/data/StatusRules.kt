@@ -36,8 +36,8 @@ internal val Freshness.label: String
 
 internal fun NodeSample.freshness(now: Long): Freshness {
     val declared = status?.trim()?.lowercase()
-    if (declared == "offline" || online == false) return Freshness.Offline
     if (declared == "missing") return Freshness.Missing
+    if (declared == "offline" || (online == false && declared != "stale")) return Freshness.Offline
     if (seen <= 0L || now <= 0L) return Freshness.Missing
     if (declared == "stale") return Freshness.Stale
     if (!cpuKnown && !memoryKnown) return Freshness.Missing
@@ -52,6 +52,9 @@ internal fun NodeSample.freshness(now: Long): Freshness {
 internal data class FleetClock(
     val serverNow: Long,
     val elapsedSeconds: Long,
+    val hasReceipt: Boolean = true,
+    val cached: Boolean = false,
+    val failure: String? = null,
 ) {
     val elapsed: Long get() = elapsedSeconds.coerceAtLeast(0L)
 
@@ -62,8 +65,63 @@ internal data class FleetClock(
             return if (delta > Long.MAX_VALUE - serverNow) Long.MAX_VALUE else serverNow + delta
         }
 
-    val expired: Boolean get() = serverNow <= 0L || elapsed > FLEET_CACHE_MAX_AGE_SECONDS
+    val expired: Boolean get() =
+        failure != null || cached || !hasReceipt || serverNow <= 0L || elapsed > FLEET_CACHE_MAX_AGE_SECONDS
+
+    // A previous process cannot prove how many midnights have passed.
+    val trafficReference: Long get() = if (hasReceipt) reference else 0L
+
+    fun secondsToBeijingMidnight(): Long? {
+        val current = trafficReference.takeIf { it > 0L } ?: return null
+        return 86400L - (current % 86400L + 28800L) % 86400L
+    }
 }
+
+internal fun Fleet.receiptClock(elapsedMillis: Long): FleetClock {
+    val known = receivedElapsed in 1..elapsedMillis
+    return FleetClock(now, if (known) (elapsedMillis - receivedElapsed) / 1000L else 0L, known, cached || !known)
+}
+
+/** Only a failure of this grant and this exact receipt can demote a live sample. */
+internal data class FleetFailure(
+    val authEpoch: Long, val fleetRevision: Long, val moduleRevision: Int,
+    val serverNow: Long?, val receivedElapsed: Long?, val message: String,
+)
+
+internal fun SettingsState.monitorClock(
+    elapsedMillis: Long,
+    failed: FleetFailure?,
+    moduleRevision: Int = Part.revision.value,
+): FleetClock {
+    val clock = fleet?.receiptClock(elapsedMillis) ?: FleetClock(0L, 0L, hasReceipt = false)
+    if (fleetRevision % 2L != 0L)
+        return clock.copy(failure = "监控授权未通过，请核对时间和绑定，待新采样后手动刷新")
+    if (failed == null || failed.authEpoch != fleetAuthEpoch || failed.fleetRevision != fleetRevision ||
+        failed.moduleRevision != moduleRevision || failed.serverNow != fleet?.now ||
+        failed.receivedElapsed != fleet?.receivedElapsed) return clock
+    return clock.copy(failure = failed.message)
+}
+
+/** Wake only at changes to a bitmap's status, independently of network polling. */
+internal fun Fleet.nextStatusDelayMillis(elapsedMillis: Long): Long? {
+    val clock = receiptClock(elapsedMillis)
+    if (clock.expired) return null
+    var boundary = FLEET_CACHE_MAX_AGE_SECONDS + 1
+    fun include(at: Long) {
+        if (at <= 0L) return
+        val age = now - at
+        if (age in 0..DEVICE_FRESH_SECONDS) {
+            val atSecond = DEVICE_FRESH_SECONDS + 1 - age
+            if (atSecond > clock.elapsed) boundary = minOf(boundary, atSecond)
+        }
+    }
+    for (node in nodes.values) node?.let { include(it.seen) }
+    desktop?.let { include(it.checked) }
+    return boundary * 1000L - (elapsedMillis - receivedElapsed)
+}
+
+internal fun Fleet.sourceMissing(id: String): Boolean =
+    if (id == "seoul" || id in linked) localMissing else hubMissing
 
 internal fun Fleet.clockAt(elapsedSeconds: Long = 0L): FleetClock =
     FleetClock(now, elapsedSeconds.coerceAtLeast(0L))
@@ -164,17 +222,44 @@ internal fun NodeSample.resourceDetails(): List<Pair<String, String>> =
         "持续运行" to if (uptimeKnown) uptimeDetail() else "未提供",
     )
 
+internal fun monitorBytes(count: Long?): String {
+    if (count == null || count < 0) return "未记录"
+    val units = listOf("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+    var size = count.toDouble()
+    var index = 0
+    while (size >= 1024.0 && index < units.lastIndex) {
+        size /= 1024.0
+        index++
+    }
+    return String.format(Locale.ROOT, "%.1f %s", size, units[index])
+}
+
+internal fun NodeSample.trafficDetails(now: Long): List<Pair<String, String>> {
+    val totals = traffic
+    val day = totals?.takeIf { it.current(seen, now) }
+    return listOf(
+        "今日接收" to monitorBytes(day?.rxToday),
+        "今日发送" to monitorBytes(day?.txToday),
+        "累计接收" to monitorBytes(totals?.rxBytes),
+        "累计发送" to monitorBytes(totals?.txBytes),
+    )
+}
+
+internal fun flowStart(at: Long): String =
+    java.time.Instant.ofEpochSecond(at).atOffset(java.time.ZoneOffset.ofHours(8))
+        .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.ROOT))
+
 private fun NodeSample.memoryDetail(): String =
     when {
         memoryKnown && memoryGbKnown ->
             String.format(
                 Locale.ROOT,
-                "%.2f / %.2f GB",
+                "%.2f / %.2f GiB",
                 memory * memoryGb / 100.0,
                 memoryGb,
             )
         memoryKnown -> String.format(Locale.ROOT, "%.1f%% · 总量未提供", memory)
-        memoryGbKnown -> String.format(Locale.ROOT, "总量 %.2f GB · 占比未提供", memoryGb)
+        memoryGbKnown -> String.format(Locale.ROOT, "总量 %.2f GiB · 占比未提供", memoryGb)
         else -> "未提供"
     }
 
@@ -183,12 +268,12 @@ private fun NodeSample.diskDetail(): String =
         diskKnown && diskGbKnown ->
             String.format(
                 Locale.ROOT,
-                "%.1f / %.1f GB",
+                "%.1f / %.1f GiB",
                 disk * diskGb / 100.0,
                 diskGb,
             )
         diskKnown -> String.format(Locale.ROOT, "%.1f%% · 总量未提供", disk)
-        diskGbKnown -> String.format(Locale.ROOT, "总量 %.1f GB · 占比未提供", diskGb)
+        diskGbKnown -> String.format(Locale.ROOT, "总量 %.1f GiB · 占比未提供", diskGb)
         else -> "未提供"
     }
 

@@ -380,6 +380,10 @@ internal object OpsProtocol {
         val array = o.requiredArray("points")
         require(array.length() <= OpsPolicy.HISTORY_LIMIT) { "历史点过多" }
         val points = List(array.length()) { i -> parsePoint(arrayObject(array, i)) }
+            .also { rows ->
+                require(id != "ca" || rows.all { (it.load ?: 0.0) <= 100.0 }) { "CPU 超出范围" }
+            }
+            .associateBy { it.checked }.values.sortedBy { it.checked }
         return OpsHistoryPage(now, id, points)
     }
 

@@ -23,6 +23,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -44,14 +47,14 @@ internal data class HostView(
     val entry = settings.fleet?.linked?.get(d.node)
     val options = settings.nodeOptions[d.node] ?: NodeOptions()
     val host = settings.fleet?.nodes?.get(d.node)
-    val reading = settings.savedPcMetrics.takeIf { pc }
+    val reading = settings.savedPcMetrics.takeIf { pc && (host == null || host.seen == it?.at) }
     val at = host?.seen?.takeIf { it > 0L } ?: reading?.at
     val cpu = host?.takeIf { it.cpuKnown }?.cpu ?: reading?.cpu
     val ram = host?.takeIf { it.memoryKnown }?.memory ?: reading?.memoryPercent?.toDouble()
     val disk = host?.takeIf { it.diskKnown }?.disk
     val clockKnown = settings.fleet?.let { it.now > 0L } ?: false
     val declaredOffline =
-        host?.online == false || host?.status?.trim()?.lowercase() == "offline"
+        host?.freshness(0L) == Freshness.Offline
     val hostStatus =
         if (pc) {
             when (settings.desktopRoute?.freshness(now)) {
@@ -66,8 +69,7 @@ internal data class HostView(
             host?.freshness(now) ?: Freshness.Missing
         }
     val sourceMissing =
-        !pc && d.node == "seoul" && settings.fleet?.localMissing == true &&
-            hostStatus != Freshness.Offline
+        hostStatus != Freshness.Offline && settings.fleet?.sourceMissing(d.node) == true
     val live = !stale && hostStatus == Freshness.Valid && !sourceMissing
     val warnings = if (live) host?.issues(options).orEmpty() else emptyList()
     val state =
@@ -116,44 +118,45 @@ internal data class HostView(
     }
 }
 
-/**
- * Ages a fleet snapshot with the local monotonic clock while keeping all
- * server sample comparisons on the fleet's own server time. The receipt is
- * carried in PulseUi so navigating away/back cannot reset cache age.
- */
+internal fun SettingsState.monitorHost(device: Device, clock: FleetClock) =
+    HostView(device, this, clock.reference, clock.expired)
+
+/** Re-entering a screen never creates a receipt or changes the age of a card refresh. */
 @Composable
-internal fun rememberFleetClock(fleet: Fleet?, ui: PulseUi): FleetClock {
-    val sample = fleet?.now
-    val receipt = ui.fleetReceivedElapsed
-    val active =
-        ui.fresh && ui.fleetError == null && sample != null && sample > 0L && receipt > 0L
-    val fallback = remember(sample) { android.os.SystemClock.elapsedRealtime() }
-    val startElapsed =
-        if (receipt > 0L)
-            (android.os.SystemClock.elapsedRealtime() - receipt).coerceAtLeast(0L) / 1000L
-        else 0L
-    var elapsed by remember(sample, receipt) { mutableLongStateOf(startElapsed) }
-    LaunchedEffect(sample, receipt, ui.fresh, ui.fleetError) {
-        fun seconds(): Long {
-            val base = if (receipt > 0L) receipt else fallback
-            return ((android.os.SystemClock.elapsedRealtime() - base).coerceAtLeast(0L)) / 1000L
-        }
-        elapsed = seconds()
-        if (!active) return@LaunchedEffect
-        while (true) {
-            elapsed = seconds()
-            if (elapsed > FLEET_CACHE_MAX_AGE_SECONDS) break
-            kotlinx.coroutines.delay(1000L)
+internal fun rememberFleetClock(settings: SettingsState): FleetClock {
+    if (Part.DEVICES !in LocalParts.current)
+        return FleetClock(0L, 0L, hasReceipt = false)
+    val sample = settings.fleet
+    val owner = LocalLifecycleOwner.current
+    val failed by FleetWrites.failedReceipt.collectAsState()
+    val revision by Part.revision.collectAsState()
+    if (sample == null) return settings.monitorClock(0L, failed, revision)
+    var elapsed by remember(sample, failed, revision) {
+        mutableLongStateOf(android.os.SystemClock.elapsedRealtime())
+    }
+    LaunchedEffect(owner, sample, settings.fleetAuthEpoch, settings.fleetRevision, failed, revision) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                elapsed = android.os.SystemClock.elapsedRealtime()
+                val clock = settings.monitorClock(elapsed, failed, revision)
+                val untilDay = clock.secondsToBeijingMidnight() ?: break
+                val fraction = (elapsed - sample.receivedElapsed).coerceAtLeast(0L) % 1000L
+                // The stale/offline page still has a separate natural-day boundary.
+                kotlinx.coroutines.delay((if (clock.expired) untilDay else 1L) * 1000L - fraction)
+            }
         }
     }
-    return FleetClock(sample ?: 0L, elapsed)
+    return settings.monitorClock(elapsed, failed, revision)
 }
+
+internal fun monitorPercent(value: Double): String =
+    String.format(java.util.Locale.ROOT, "%.1f", value).removeSuffix(".0") + "%"
 
 @Composable
 private fun MiniMetric(title: String, v: Double?, tint: Color, modifier: Modifier) {
     Column(modifier) {
         Small(title)
-        Strong(value(v), 19)
+        Strong(v?.let(::monitorPercent) ?: "—", 17, lines = 2)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Line)) {
             if (v != null) {
@@ -227,7 +230,7 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
             val resources =
                 buildList {
                     if (n.coresKnown) add(n.cores.toString() + " 核")
-                    if (n.memoryGbKnown) add("%.1f".format(n.memoryGb) + " GB")
+                    if (n.memoryGbKnown) add("%.1f".format(n.memoryGb) + " GiB")
                 }.joinToString("  ·  ")
             val traffic =
                 buildList {
@@ -239,7 +242,7 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
                     resources.ifBlank { "资源信息未提供" },
                     modifier = Modifier.weight(1f),
                 )
-                Small(traffic.ifBlank { "速率未提供" })
+                Small(traffic.ifBlank { "速率未提供" }, modifier = Modifier.weight(1.5f), lines = 4)
             }
         }
         OpsDeviceInline(row.d.node)
@@ -273,9 +276,9 @@ internal fun Monitors(
     val revision by RefreshPlan.changed.collectAsState()
     val rule = remember(context,revision) { RefreshPlan.DEVICES.clock(context) }
     val sample = s.fleet?.now
-    val clock = rememberFleetClock(s.fleet, ui)
-    val stale = ui.fleetError != null || !ui.fresh || s.fleet == null || clock.expired
-    val hosts = Device.visible(s).map { HostView(it, s, clock.reference, stale) }
+    val clock = rememberFleetClock(s)
+    val stale = clock.expired
+    val hosts = Device.visible(s).map { s.monitorHost(it, clock) }
     var position by rememberSaveable { mutableIntStateOf(0) }
     var order by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf(false) }
@@ -334,10 +337,10 @@ internal fun Monitors(
             }
         if (s.pairing != null && !s.servicesReady) item {
             Notice("已保留手机绑定。连网后会自动恢复服务配置，也可以在连接设置中重试。")
-        } else if (ui.fleetError != null) {
+        } else if (clock.failure != null) {
             item {
                 Notice(
-                    ui.fleetError +
+                    clock.failure +
                         if (s.fleet == null) "，暂无缓存读数。" else "，显示已缓存的数据。",
                     true,
                 )
@@ -381,8 +384,14 @@ internal fun Monitors(
                             }
                         }
                 }
-                val up = hosts.filter { it.live }.sumOf { it.host?.tx ?: 0.0 }
-                val down = hosts.filter { it.live }.sumOf { it.host?.rx ?: 0.0 }
+                val online = hosts.filter { it.live && !it.pc }
+                fun total(read: (NodeSample) -> Double?): String {
+                    val rates = online.mapNotNull { it.host?.let(read) }
+                    return if (rates.isEmpty() || rates.size != online.size) "未知"
+                    else formatTraffic(rates.sum())
+                }
+                val up = total { sample -> sample.tx.takeIf { sample.txKnown } }
+                val down = total { sample -> sample.rx.takeIf { sample.rxKnown } }
                 Spacer(Modifier.height(13.dp))
                 HorizontalDivider(color = Color.White.copy(alpha = .15f))
                 Row(
@@ -390,9 +399,9 @@ internal fun Monitors(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Small(if (stale) "网络速率待更新" else "总下行  " + formatTraffic(down), Foam,
+                    Small(if (stale) "网络速率待更新" else "总下行  " + down, Foam,
                         modifier = Modifier.weight(1f), lines = 2)
-                    Small(if (stale) minuteTime(sample) else "总上行  " + formatTraffic(up), Lilac,
+                    Small(if (stale) minuteTime(sample) else "总上行  " + up, Lilac,
                         modifier = Modifier.weight(1f), lines = 2)
                     IconButton({
                         if (!refreshing) {
@@ -582,11 +591,11 @@ private fun NodeEdit(d: Device, s: SettingsState, close: () -> Unit, save: (Node
 
 @Composable
 internal fun ManageDevices(s: SettingsState, connect: () -> Unit = {}, reload: () -> Unit) =
-    ManageDevices(s, connect, PulseUi(fresh = true), reload)
+    ManageDevices(s, connect, PulseUi(), reload)
 
 @Composable
 internal fun ManageDevices(s: SettingsState, connect: () -> Unit, ui: PulseUi, reload: () -> Unit) {
-    val clock = rememberFleetClock(s.fleet, ui)
+    val clock = rememberFleetClock(s)
     if(s.localOnly){
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
@@ -831,7 +840,7 @@ internal fun DeviceDetail(
     s: SettingsState,
     id: String,
     open: (Destination) -> Unit,
-    ui: PulseUi = PulseUi(fresh = true),
+    ui: PulseUi = PulseUi(),
 ) {
     val c = LocalContext.current
     val activeParts = LocalParts.current
@@ -841,13 +850,12 @@ internal fun DeviceDetail(
         Box(Modifier.padding(20.dp)) { Notice("设备已隐藏或已解除配对") }
         return
     }
-    val clock = rememberFleetClock(s.fleet, ui)
-    val stale = ui.fleetError != null || !ui.fresh || s.fleet == null || clock.expired
+    val clock = rememberFleetClock(s)
     val now = clock.reference
-    val row = HostView(target, s, now, stale)
+    val row = s.monitorHost(target, clock)
     val n = row.host
     var details by remember(id) { mutableStateOf(false) }
-    val allowCosts = !row.pc && row.entry?.pending!=true && Part.DEVICES in activeParts
+    val allowCosts = !row.pc && row.entry?.pending != true && s.fleet != null && Part.DEVICES in activeParts
     if (details && allowCosts) ProcessDesk(target.title, {
         ProcessCosts.read(s.pairing,id) { Part.DEVICES.enabled(c) }
     }) { details=false }
@@ -856,8 +864,9 @@ internal fun DeviceDetail(
     val intervals = listOf(900, 3600, 86400, 604800)
     val metrics = if (row.pc) listOf("CPU", "内存") else listOf("CPU", "内存", "磁盘", "下行", "上行")
     val points by
-        produceState(emptyList<Reading>(), id, row.at, range) {
-            value = Trends.get(c).history(id, intervals[range], now)
+        produceState(emptyList<Reading>(), id, row.at, range, s.fleet != null) {
+            value = if (s.fleet == null || row.at == null) emptyList()
+            else Trends.get(c).history(id, intervals[range], now)
         }
     val raw =
         points.map { p ->
@@ -894,6 +903,9 @@ internal fun DeviceDetail(
             Box(Modifier.fillMaxWidth().testTag("device-detail-summary")) {
                 ServerCard(row) { open(Destination.MANAGE) }
             }
+        }
+        if (clock.failure != null && n != null) item {
+            Notice("刷新失败，以下为上次采样。", true)
         }
         if (row.warnings.isNotEmpty())
             item { Notice(row.warnings.joinToString("   ") + "，已达到提醒阈值。", true) }
@@ -965,11 +977,31 @@ internal fun DeviceDetail(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Small(k)
-                                Strong(v, 14)
+                                Strong(v, 14, modifier = Modifier.weight(1f, fill = false), lines = 3)
                             }
                         }
                 }
             }
+        if (!row.pc && n != null) item {
+            PanelBox {
+                Strong("主机流量", 18)
+                val today = clock.trafficReference
+                val start = n.traffic?.takeIf { it.current(n.seen, today) }?.since
+                if (start != null) Small("北京时间自 ${flowStart(start)} 起统计", lines = 3)
+                n.trafficDetails(today).forEach { (label, amount) ->
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Small(label)
+                        Strong(amount, 14, modifier = Modifier.weight(1f, fill = false), lines = 2)
+                    }
+                }
+                Small(
+                    if (n.traffic == null) "流量未知，采集器尚未提供累计读数。"
+                    else "累计值来自系统网络计数器，重启或网卡变化可能重置。",
+                    lines = 4,
+                )
+            }
+        }
         if (row.pc && Part.TOOLS in activeParts)
             item {
                 PanelBox {

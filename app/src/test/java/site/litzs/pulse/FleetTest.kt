@@ -3,6 +3,10 @@ package site.litzs.pulse
 import site.litzs.pulse.data.DesktopRoute
 import site.litzs.pulse.data.Freshness
 import site.litzs.pulse.data.Fleet
+import site.litzs.pulse.data.HostTraffic
+import site.litzs.pulse.data.receiptClock
+import site.litzs.pulse.data.nextStatusDelayMillis
+import site.litzs.pulse.data.trafficDetails
 import site.litzs.pulse.data.FleetReceiptEffect
 import site.litzs.pulse.data.FleetSaveResult
 import site.litzs.pulse.data.NodeSample
@@ -122,7 +126,7 @@ class FleetTest {
         assertEquals("20.0% · 总量未提供", legacyRows["内存占用"])
         assertEquals("未提供", legacyRows["磁盘占用"])
         assertEquals("未提供", legacyRows["持续运行"])
-        assertFalse(legacyRows.values.any { it.contains("0 核") || it.contains("/ 0.00 GB") || it.contains("/ 0.0 GB") || it.contains("0 天 0 小时") })
+        assertFalse(legacyRows.values.any { it.contains("0 核") || it.contains("/ 0.00 GiB") || it.contains("/ 0.0 GiB") || it.contains("0 天 0 小时") })
 
         val partialOld = NodeSample(
             seen = 995, cpu = 10.0, cores = 0, memory = 40.0, memoryGb = 0.0,
@@ -145,8 +149,8 @@ class FleetTest {
             diskGbKnown = true, rxKnown = false, txKnown = false, uptimeKnown = false,
         )
         val totalRows = totalOnly.resourceDetails().toMap()
-        assertEquals("总量 8.00 GB · 占比未提供", totalRows["内存占用"])
-        assertEquals("总量 100.0 GB · 占比未提供", totalRows["磁盘占用"])
+        assertEquals("总量 8.00 GiB · 占比未提供", totalRows["内存占用"])
+        assertEquals("总量 100.0 GiB · 占比未提供", totalRows["磁盘占用"])
 
         val zeros = NodeSample(
             seen = 995, cpu = 0.0, cores = 0, memory = 0.0, memoryGb = 0.0,
@@ -159,8 +163,8 @@ class FleetTest {
         assertTrue(zeros.diskKnown && zeros.diskGbKnown && zeros.uptimeKnown)
         val zeroRows = zeros.resourceDetails().toMap()
         assertEquals("0 核", zeroRows["处理器"])
-        assertEquals("0.00 / 0.00 GB", zeroRows["内存占用"])
-        assertEquals("0.0 / 0.0 GB", zeroRows["磁盘占用"])
+        assertEquals("0.00 / 0.00 GiB", zeroRows["内存占用"])
+        assertEquals("0.0 / 0.0 GiB", zeroRows["磁盘占用"])
         assertEquals("0 天 0 小时 0 分钟", zeroRows["持续运行"])
 
         val populated = NodeSample(
@@ -172,9 +176,49 @@ class FleetTest {
         )
         val populatedRows = populated.resourceDetails().toMap()
         assertEquals("4 核", populatedRows["处理器"])
-        assertEquals("4.00 / 8.00 GB", populatedRows["内存占用"])
-        assertEquals("25.0 / 100.0 GB", populatedRows["磁盘占用"])
+        assertEquals("4.00 / 8.00 GiB", populatedRows["内存占用"])
+        assertEquals("25.0 / 100.0 GiB", populatedRows["磁盘占用"])
         assertEquals("1 天 1 小时 1 分钟", populatedRows["持续运行"])
+    }
+
+    @Test
+    fun cachedFleetRollsAtBeijingMidnightWithoutRestartingTheLiveClock() {
+        val midnight = 20_000L * 86_400L - 28_800L
+        val traffic = HostTraffic(4096, 8192, midnight - 3600, 1024, 2048)
+        val node = NodeSample(midnight - 120, 10.0, 2, 20.0, 2.0, 30.0, 40.0,
+            0.0, 0.0, 80, emptyList(), traffic = traffic)
+        val fleet = Fleet(midnight - 90, mapOf("seoul" to node), receivedElapsed = 1_000L, cached = true)
+        val before = fleet.receiptClock(90_999L)
+        val after = fleet.receiptClock(91_000L)
+        assertTrue(before.expired && after.expired)
+        assertEquals(1L, before.secondsToBeijingMidnight())
+        assertEquals(86_400L, after.secondsToBeijingMidnight())
+        assertEquals(midnight, after.trafficReference)
+        assertEquals("1.0 KiB", node.trafficDetails(before.trafficReference).toMap()["今日接收"])
+        val rows = node.trafficDetails(after.trafficReference).toMap()
+        assertEquals("未记录", rows["今日接收"])
+        assertEquals("未记录", rows["今日发送"])
+        assertEquals("4.0 KiB", rows["累计接收"])
+        assertEquals("8.0 KiB", rows["累计发送"])
+        assertFalse(traffic.current(midnight - 120, midnight + 86_400))
+        assertFalse(traffic.copy(since = midnight).current(midnight, midnight))
+        assertTrue(traffic.copy(since = midnight).current(midnight + 1, midnight + 1))
+        assertEquals(0L, fleet.receiptClock(5L).trafficReference)
+        assertNull(fleet.copy(receivedElapsed = 0L).receiptClock(91_000L).secondsToBeijingMidnight())
+    }
+
+    @Test
+    fun localRedrawStopsAtCacheExpiryAndDoesNotUsePhoneTime() {
+        val node = NodeSample(995, 10.0, 2, 20.0, 2.0, 30.0, 40.0, 0.0, 0.0, 80, emptyList())
+        val fleet = Fleet(1000, mapOf("seoul" to node), receivedElapsed = 23_000L)
+        assertEquals(31_000L, fleet.nextStatusDelayMillis(23_000L))
+        assertEquals(1L, fleet.nextStatusDelayMillis(53_999L))
+        assertEquals(30_000L, fleet.nextStatusDelayMillis(54_000L))
+        assertEquals(1L, fleet.nextStatusDelayMillis(83_999L))
+        assertNull(fleet.nextStatusDelayMillis(84_000L))
+        assertNull(fleet.copy(cached = true).nextStatusDelayMillis(23_000L))
+        assertNull(fleet.copy(now = 0L).nextStatusDelayMillis(23_000L))
+        assertNull(fleet.nextStatusDelayMillis(22_999L))
     }
 
     @Test

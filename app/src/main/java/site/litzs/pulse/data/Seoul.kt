@@ -93,9 +93,9 @@ internal object Seoul {
      * `seen` sample. Use the HTTP Date header as the partial snapshot's
      * server time; leave it unknown if the header is absent or malformed.
      */
-    internal fun readNode(p: Pairing?): NodeRead {
-        require(p != null && supports(p)) { "请先验证手机" }
-        val request = PhoneIdentity.request(PhoneIdentity.EDGE, "/node")
+    internal fun readNode(p: Pairing?, routes: ServiceRoutes = ServiceProfile.routes): NodeRead {
+        require(p != null && supports(p) && routes == ServiceProfile.routes) { "请先验证手机" }
+        val request = PhoneIdentity.request(routes.edge, "/node")
         var serverNow: Long? = null
         val raw =
             answer("/node", fast.newCall(request).execute()) { response ->
@@ -160,7 +160,8 @@ internal object Seoul {
                             429 -> "官方查询过于频繁，请稍后重试"
                             503 -> if (path == "/codex") "请检查服务器的 Codex 登录和网络" else "服务器正在启动"
                             else -> "服务器查询失败（HTTP ${it.code}）"
-                        }
+                        },
+                    fleetDenied = path == "/node" && (it.code == 401 || it.code == 403),
                 )
             }
             onResponse?.invoke(it)

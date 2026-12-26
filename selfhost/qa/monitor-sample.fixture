@@ -1,0 +1,179 @@
+{
+  "phone": {
+    "now": 1735661100,
+    "nodes": {
+      "seoul": {
+        "seen": 1735661095,
+        "cpu": 0,
+        "memory": 37.5,
+        "history": [
+          [
+            1735661095,
+            0
+          ],
+          [
+            1735661085,
+            35
+          ],
+          [
+            1735661085,
+            40
+          ],
+          [
+            1735661096,
+            90
+          ]
+        ],
+        "cores": 4,
+        "memory_gb": 16,
+        "disk": 25,
+        "disk_gb": 256,
+        "rx": 1024.5,
+        "tx": 0,
+        "uptime": 3700,
+        "traffic": {
+          "rxBytes": 8589934592,
+          "txBytes": 1048576,
+          "since": 1735660800,
+          "rxToday": 2147483648,
+          "txToday": 0
+        }
+      }
+    }
+  },
+  "quota": {
+    "id": "codex-local",
+    "name": "Codex",
+    "measuredAt": 1735661095,
+    "windows": [
+      {
+        "label": "5h",
+        "remaining": 0,
+        "resetsAt": 1735661160
+      },
+      {
+        "label": "7d",
+        "remaining": 75.5,
+        "resetsAt": 1735747500
+      },
+      {
+        "label": "主周期",
+        "remaining": 20,
+        "resetsAt": 1735661100
+      }
+    ]
+  },
+  "desktop": {
+    "version": 1,
+    "generatedAt": 1735661100,
+    "device": "aaaaaaaaaaaaaaaa",
+    "grants": [
+      "details",
+      "flow",
+      "monitor",
+      "usage"
+    ],
+    "nodes": [
+      {
+        "id": "seoul",
+        "name": "服务器",
+        "online": true,
+        "measuredAt": 1735661095,
+        "cpuPercent": 0,
+        "memoryPercent": 37.5,
+        "status": "valid",
+        "history": [
+          [
+            1735661085,
+            40
+          ],
+          [
+            1735661095,
+            0
+          ]
+        ],
+        "cores": 4,
+        "memory_gb": 16,
+        "disk": 25,
+        "disk_gb": 256,
+        "rx": 1024.5,
+        "tx": 0,
+        "uptime": 3700,
+        "traffic": {
+          "rxBytes": 8589934592,
+          "txBytes": 1048576,
+          "since": 1735660800,
+          "rxToday": 2147483648,
+          "txToday": 0
+        }
+      }
+    ],
+    "subscriptions": [
+      {
+        "id": "codex-local",
+        "name": "Codex",
+        "measuredAt": 1735661095,
+        "windows": [
+          {
+            "label": "5h",
+            "remaining": 0,
+            "resetsAt": 1735661160
+          },
+          {
+            "label": "7d",
+            "remaining": 75.5,
+            "resetsAt": 1735747500
+          }
+        ]
+      }
+    ]
+  },
+  "legacy": {
+    "version": 1,
+    "generatedAt": 1735661100,
+    "nodes": [
+      {
+        "id": "seoul",
+        "name": "服务器",
+        "online": true,
+        "measuredAt": 1735661095,
+        "cpuPercent": 0,
+        "memoryPercent": 37.5
+      }
+    ],
+    "subscriptions": []
+  },
+  "nas": {
+    "now": 1735661100,
+    "name": "测试存储",
+    "mode": "auto",
+    "selected": "a",
+    "stale": false,
+    "routes": [
+      {
+        "id": "a",
+        "name": "示例",
+        "online": true,
+        "local": true,
+        "rttMs": 5,
+        "lossPercent": 0,
+        "lastSeen": 1735661095
+      }
+    ],
+    "snapshot": {
+      "capturedAt": 1735661010,
+      "total": 2,
+      "partial": true,
+      "containers": [
+        {
+          "name": "demo",
+          "state": "running",
+          "cpu": 105.5,
+          "memory": 1048576,
+          "rx": 1024,
+          "tx": 0
+        }
+      ]
+    }
+  }
+}

@@ -103,10 +103,19 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 )
                 .build()
 
-        private fun enqueueSync(app: Context, name: String, run: PcSampleRun): Boolean {
-            WorkManager.getInstance(app)
-                .enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, workRequest(run))
-            return true
+        // Both entry points use this final, synchronous handoff. Only the call
+        // to enqueueUniqueWork belongs inside the coordinator's session check.
+        internal fun <T : Any> submitWork(
+            app: Context,
+            name: String,
+            run: PcSampleRun,
+            enqueue: (String, ExistingWorkPolicy, OneTimeWorkRequest) -> T,
+        ): Pair<OneTimeWorkRequest, T>? {
+            val request = workRequest(run)
+            val operation = PcSampleCoordinator.submitIfCurrent(app, run) {
+                enqueue(name, ExistingWorkPolicy.REPLACE, request)
+            } ?: return null
+            return request to operation
         }
 
         private suspend fun enqueueVerified(
@@ -118,13 +127,8 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 runCatching {
                     val app = context.applicationContext
                     val wm = WorkManager.getInstance(app)
-                    val request = workRequest(run)
-                    val operation =
-                        wm.enqueueUniqueWork(
-                            name,
-                            ExistingWorkPolicy.REPLACE,
-                            request,
-                        )
+                    val (request, operation) =
+                        submitWork(app, name, run, wm::enqueueUniqueWork) ?: return@runCatching false
                     operation.result.get(2, TimeUnit.SECONDS)
                     val infos =
                         wm.getWorkInfosForUniqueWork(name)
@@ -134,22 +138,19 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
             }
 
         fun stop(context: Context, profile: Pairing) {
+            val app = context.applicationContext
             val key = profileKey(profile)
-            runCatching {
-                WorkManager.getInstance(context.applicationContext)
-                    .cancelUniqueWork(workName(key))
+            val wm = runCatching { WorkManager.getInstance(app) }.getOrNull()
+            PcSampleCoordinator.cancel(app, key) {
+                runCatching { wm?.cancelUniqueWork(workName(key)) }
             }
-            PcSampleCoordinator.cancel(context.applicationContext, key)
         }
 
         fun cancelAll(context: Context) {
             val app = context.applicationContext
-            val keys = PcSampleCoordinator.cancelAll(app)
-            if (keys.isNotEmpty()) {
-                val wm = runCatching { WorkManager.getInstance(app) }.getOrNull()
-                keys.forEach { key ->
-                    runCatching { wm?.cancelUniqueWork(workName(key)) }
-                }
+            val wm = runCatching { WorkManager.getInstance(app) }.getOrNull()
+            PcSampleCoordinator.cancelAll(app) { key ->
+                runCatching { wm?.cancelUniqueWork(workName(key)) }
             }
         }
 
@@ -188,7 +189,10 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     it.sessionId == decision.sessionId &&
                         it.status == PcSampleRunStatus.RUNNING
                 } ?: return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
-            val ok = runCatching { enqueueSync(app, workName(key), run) }.getOrDefault(false)
+            val ok = runCatching {
+                val wm = WorkManager.getInstance(app)
+                submitWork(app, workName(key), run, wm::enqueueUniqueWork) != null
+            }.getOrDefault(false)
             if (!ok) {
                 PcSampleCoordinator.abortStart(app, key, decision.sessionId)
                 return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
@@ -226,6 +230,11 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                         it.status == PcSampleRunStatus.RUNNING
                 } ?: return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
             val ok = runCatching { enqueue(workName(key), run) }.getOrDefault(false)
+            // An operation can acknowledge A after cancellation or after B has
+            // taken the same work name. Only the matching session owns the reply.
+            val after = PcSampleCoordinator.current(app, key)?.takeIf {
+                it.sessionId == decision.sessionId
+            } ?: return PcSampleEnqueueResult(PcSampleEnqueueOutcome.REJECTED)
             if (!ok) {
                 val removedWaiter =
                     PcSampleCoordinator.abortStart(app, key, decision.sessionId)
@@ -234,11 +243,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 }
                 return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
             }
-            val after =
-                PcSampleCoordinator.current(app, key)?.takeIf {
-                    it.sessionId == decision.sessionId
-                }
-            if (after != null && after.status != PcSampleRunStatus.RUNNING) {
+            if (after.status != PcSampleRunStatus.RUNNING) {
                 return PcSampleEnqueueResult(
                     PcSampleEnqueueOutcome.COMPLETED,
                     decision.sessionId,
@@ -439,7 +444,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 cancelWidget()
                 return Result.success()
             }
-            val fleet = retryRead { PulseService.nodes(profile) }
+            val fleet = retryRead { repo.readFleet(profile, scope, startedRevision = requestRevision, attempt = requestAttempt) }
             if (!commitAllowed()) {
                 cancelWidget()
                 return Result.success()
@@ -486,7 +491,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     }
                 when (status) {
                     "complete" -> {
-                        val raw = retryRead { PulseService.nodes(profile) }
+                        val raw = retryRead { repo.readFleet(profile, scope, startedRevision = requestRevision, attempt = requestAttempt) }
                         require(Fleet.parse(raw).pcMetrics?.id == device) {
                             "未收到电脑读数"
                         }

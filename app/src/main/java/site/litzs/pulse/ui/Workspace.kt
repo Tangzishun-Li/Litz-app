@@ -185,28 +185,11 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
     val nodes = Device.visible(s)
     val f = s.fleet
     val hosts = nodes.filter { it.node != "pc" }
-    val clock = rememberFleetClock(f, status)
-    val clockKnown = f?.now?.let { it > 0L } ?: false
-    val stale =
-        status.fleetError != null || !status.fresh || f == null || !clockKnown || clock.expired
+    val clock = rememberFleetClock(s)
+    val stale = clock.expired
     val partial = f?.partial == true
-    val nodeFreshness =
-        hosts.associate { d ->
-            val sample = f?.nodes?.get(d.node)
-            val base =
-                when {
-                    sample?.online == false || sample?.status?.trim()?.lowercase() == "offline" ->
-                        Freshness.Offline
-                    !clockKnown -> Freshness.Missing
-                    else -> f?.sampleFreshness(sample, clock.elapsedSeconds) ?: Freshness.Missing
-                }
-            d.node to
-                if (f?.localMissing == true && d.node == "seoul" && base != Freshness.Offline)
-                    Freshness.Missing
-                else base
-        }
-    val live =
-        hosts.filter { d -> !stale && nodeFreshness[d.node] == Freshness.Valid }
+    val rows = hosts.associateWith { s.monitorHost(it, clock) }
+    val live = hosts.filter { rows.getValue(it).live }
     val colored = listOf(Foam, Lilac, Apricot, Color(0xffe0b4e4), Color(0xffc9dba9))
     var picked by rememberSaveable { mutableIntStateOf(0) }
     val segment = hosts.chunked(3).getOrNull(picked) ?: hosts.take(3)
@@ -241,10 +224,11 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
                     Small(
                         " 台服务器  ·  " +
                             when {
+                                clock.failure != null && f == null -> "刷新失败 · 暂无读数"
                                 f == null -> "等待连接"
+                                clock.failure != null -> "无法确认 · 显示缓存"
                                 f.now <= 0L -> "采样时间未知"
-                                status.fleetError != null -> "无法确认 · 显示缓存"
-                                !status.fresh -> "显示缓存 · 尚未刷新"
+                                !clock.hasReceipt -> "显示缓存 · 尚未刷新"
                                 else -> "暂无实时数据"
                             },
                         Cloud,
@@ -307,7 +291,7 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
             ) {
                 segment.forEachIndexed { i, d ->
                     val m = f?.nodes?.get(d.node)
-                    val sampleState = nodeFreshness[d.node] ?: Freshness.Missing
+                    val sampleState = rows.getValue(d).hostStatus
                     Column(Modifier.weight(1f)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -318,12 +302,12 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
                         }
                         Strong(
                             when {
-                                d in live -> value(m?.takeIf { it.cpuKnown }?.cpu)
+                                d in live -> m?.takeIf { it.cpuKnown }?.cpu?.let(::monitorPercent) ?: "—"
                                 m == null -> "待连接"
                                 sampleState == Freshness.Offline -> "已离线"
-                                f?.localMissing == true && d.node == "seoul" -> "服务暂不可用"
+                                f?.sourceMissing(d.node) == true -> "服务暂不可用"
                                 sampleState == Freshness.Missing -> "缺少采样"
-                                else -> "上次 " + value(m?.let { n -> n.cpu.takeIf { n.cpuKnown } })
+                                else -> "上次 " + (m?.takeIf { it.cpuKnown }?.cpu?.let(::monitorPercent) ?: "—")
                             },
                             if (d in live) 19 else 14,
                             colored[i],

@@ -188,24 +188,19 @@ class GalleryTest {
                 else if(extra==4) OfflinePanel(demos){}
                 else if(extra==5) {
                     val now = remember { System.currentTimeMillis() / 1000 }
-                    val detailUi = remember {
-                        PulseUi(
-                            fresh = true,
-                            fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
-                        )
-                    }
+                    val received = remember { android.os.SystemClock.elapsedRealtime() }
                     Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars).testTag("b5-device-detail-page")) {
                         DeviceDetail(
                             SettingsState(
                                 fleet = Fleet.parse(
                                     """{"now":$now,"nodes":{"seoul":{"seen":$now,"online":true,"cpu":37.5,"memory":62,"disk":48,"cores":8,"memory_gb":16,"disk_gb":512,"uptime":123456,"rx":1024,"tx":2048}}}"""
-                                ),
+                                ).copy(receivedElapsed = received),
                                 loaded = true,
                                 serverLabels = mapOf("seoul" to "合成首尔节点"),
                             ),
                             "seoul",
                             {},
-                            detailUi,
+                            PulseUi(),
                         )
                     }
                 }

@@ -8,6 +8,8 @@ impl Insights {
         ui: &mut Ui,
         cx: &mut Context<'_>,
         host_data: Option<&Host>,
+        reference: i64,
+        cached: bool,
     ) -> bool {
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
@@ -26,7 +28,7 @@ impl Insights {
             return false;
         };
         let r = &h.resources;
-        let live = h.live(now());
+        let live = !cached && h.live(reference);
         ui.horizontal_wrapped(|ui| {
             title(ui, &h.name);
             ui.colored_label(
@@ -35,11 +37,7 @@ impl Insights {
                 } else {
                     super::super::monitor::secondary(ui)
                 },
-                if live {
-                    "在线"
-                } else {
-                    "离线 · 上次采样"
-                },
+                h.state(reference, cached),
             );
             quiet(ui, time(h.measured_at));
         });
@@ -56,7 +54,8 @@ impl Insights {
         for chunk in (0..n).collect::<Vec<_>>().chunks(columns) {
             ui.columns(columns, |cols| {
                 for (col, &i) in cols.iter_mut().zip(chunk) {
-                    let high = i < 3 && values[i].is_some_and(|v| v >= f64::from(limits[i]));
+                    let high =
+                        live && i < 3 && values[i].is_some_and(|v| v >= f64::from(limits[i]));
                     let ink = if high { warn(col) } else { accent(col) };
                     let frame =
                         Frame::new()
@@ -103,7 +102,7 @@ impl Insights {
             self.selected = None
         }
         let period = [900, 3600, 86400, WEEK][self.range];
-        let from = now() - period;
+        let from = reference - period;
         let mut points: Vec<_> = self
             .cache
             .samples
@@ -123,7 +122,7 @@ impl Insights {
                 r.history
                     .iter()
                     .copied()
-                    .filter(|p| p.0 >= from && p.0 <= now() + 300),
+                    .filter(|p| p.0 >= from && p.0 <= reference),
             );
             points.sort_by_key(|p| p.0);
             points.dedup_by_key(|p| p.0);
@@ -156,13 +155,19 @@ impl Insights {
             (bucket * 2).max(150),
         );
         if !details {
-            quiet(ui,"当前连接仅提供 CPU 和内存。重新授权「设备资源与趋势」后可查看磁盘、网速、容量与运行时间。");
+            quiet(
+                ui,
+                "磁盘、网速、容量与运行时间未知，需网关支持并授权「设备资源与趋势」。",
+            );
         }
+        let flow = self.allows("flow");
         let resources = |ui: &mut Ui| {
             sub(ui, "资源明细");
-            let usage = |pct: Option<f64>, gb: Option<f64>| match (pct, gb) {
-                (Some(p), Some(g)) => format!("{:.2} / {g:.2} GiB", p * g / 100.),
-                _ => value(pct, "%"),
+            let usage = |pct: Option<f64>, gb: Option<f64>, n: usize| match (pct, gb) {
+                (Some(p), Some(g)) => format!("{:.n$} / {g:.n$} GiB", p * g / 100.),
+                (Some(p), None) => format!("{p:.1}% · 总量未提供"),
+                (None, Some(g)) => format!("总量 {g:.n$} GiB · 占比未提供"),
+                _ => "未提供".into(),
             };
             row(
                 ui,
@@ -170,8 +175,8 @@ impl Insights {
                 r.cores
                     .map_or_else(|| "未提供".into(), |v| format!("{v} 核")),
             );
-            row(ui, "内存占用", usage(h.memory_percent, r.memory_gb));
-            row(ui, "磁盘占用", usage(r.disk, r.disk_gb));
+            row(ui, "内存占用", usage(h.memory_percent, r.memory_gb, 2));
+            row(ui, "磁盘占用", usage(r.disk, r.disk_gb, 1));
             row(
                 ui,
                 "持续运行",
@@ -187,7 +192,34 @@ impl Insights {
                     },
                 ),
             );
-            row(ui, "上次采样", time(h.measured_at));
+            row(
+                ui,
+                "上次采样",
+                h.measured_at
+                    .and_then(|t| DateTime::from_timestamp(t, 0))
+                    .map_or_else(
+                        || "未记录".into(),
+                        |t| t.with_timezone(&Local).format("%m-%d %H:%M:%S").to_string(),
+                    ),
+            );
+            ui.separator();
+            sub(ui, "主机流量");
+            if let Some(c) = &h.traffic {
+                let current = c.current(h.measured_at.unwrap_or_default(), reference);
+                if current {
+                    let start = super::super::flow_stamp(c.since.unwrap_or_default());
+                    quiet(ui, format!("北京时间自 {start} 起统计"));
+                }
+                row(ui, "今日接收", size(c.rx_today.filter(|_| current)));
+                row(ui, "今日发送", size(c.tx_today.filter(|_| current)));
+                row(ui, "累计接收", size(c.rx_bytes));
+                row(ui, "累计发送", size(c.tx_bytes));
+                quiet(ui, "累计值来自系统网络计数器，重启或网卡变化可能重置。");
+            } else if flow {
+                quiet(ui, "流量未知，采集器尚未提供累计读数。");
+            } else {
+                quiet(ui, "今日与累计流量未知，需网关支持并单独授权。");
+            }
         };
         let mut manage = |ui: &mut Ui| {
             sub(ui, "设备管理");
@@ -235,6 +267,7 @@ impl Insights {
                                 time(s.latest.as_ref().map(|r| r.checked))
                             ),
                         );
+                        row(ui, "本次巡检可用业务", m.available());
                         if !reasons.is_empty() {
                             ui.colored_label(warn(ui), reasons.join(" · "));
                         }
