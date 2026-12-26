@@ -10,6 +10,8 @@ pub(crate) use content::{decode, digest, read_binary};
 pub(crate) mod runtime;
 mod state;
 
+mod journal;
+
 use crate::shared::{now_ms, Context};
 use catalog::{GroupRule, Hit, Serial, Source};
 use content::Document;
@@ -23,6 +25,7 @@ use std::{collections::BTreeSet, path::Path, time::Duration};
 enum Tab {
     #[default]
     Shelf,
+    Journal,
     Search,
     Sources,
 }
@@ -45,6 +48,7 @@ pub struct Books {
     invalid: bool,
     changes: Changes,
     previous_save: i64,
+    journal: journal::Desk,
     reader: Option<Session>,
     job: Option<Job<Event>>,
     loading_page: Option<usize>,
@@ -172,6 +176,7 @@ impl Books {
         self.task.clear();
     }
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        self.journal = Default::default();
         self.stop();
         self.close_book();
         self.pictures.reset();
@@ -475,6 +480,7 @@ impl Books {
         if !self.initialized {
             self.tick(&ctx, cx);
         }
+        self.follow_journal_mark();
         if self.invalid {
             ui.label(&self.message);
             return;
@@ -534,6 +540,7 @@ impl Books {
             tabs(ui).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.tab, Tab::Shelf, "我的书架");
+                    ui.selectable_value(&mut self.tab, Tab::Journal, "足迹");
                     ui.selectable_value(&mut self.tab, Tab::Search, "找书");
                     ui.selectable_value(&mut self.tab, Tab::Sources, "书源");
                 });
@@ -545,6 +552,7 @@ impl Books {
         ui.add_space(12.);
         match self.tab {
             Tab::Shelf => self.shelf_ui(ui, cx),
+            Tab::Journal => self.journal_ui(ui, cx),
             Tab::Search => self.search_ui(ui, cx),
             Tab::Sources => self.source_ui(ui, cx.store.is_preview()),
         }

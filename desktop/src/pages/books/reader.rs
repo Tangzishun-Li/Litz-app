@@ -769,11 +769,17 @@ impl Session {
         }
         let elapsed = now - self.last_tick;
         if elapsed >= 1000 {
-            if elapsed <= 10_000 && ui.input(|i| i.focused) {
-                book.seconds += u64::try_from(elapsed / 1000).unwrap_or(0);
+            if elapsed <= 10_000
+                && ui.input(|i| i.focused)
+                && (!panel_open || !narrow)
+                && (book.web.is_none() || !self.doc.chapters[self.page].lines.is_empty())
+                && book.record_time(now, elapsed / 1000)
+            {
                 changes.dirty = true;
+                self.last_tick += (elapsed / 1000) * 1000;
+            } else {
+                self.last_tick = now;
             }
-            self.last_tick = now;
         }
         if self.style.finish(
             book,

@@ -107,6 +107,8 @@ pub(super) struct Book {
     pub archived: bool,
     pub hidden: bool,
     pub cover: String,
+    #[serde(skip_serializing_if = "super::journal::Activity::empty")]
+    pub activity: super::journal::Activity,
     pub added: i64,
     pub seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -182,7 +182,7 @@ impl Session {
         self.notes.oldest = false;
         self.panel = Panel::Marks;
     }
-    pub(super) fn go_to_bookmark(&mut self, book: &Book, m: &Bookmark) {
+    pub(in crate::pages::books) fn go_to_bookmark(&mut self, book: &Book, m: &Bookmark) {
         let (page, ratio) = m.position.resolve(&book.id, &book.kind, &self.doc);
         self.show_page(page, ratio);
         if let Some((line, byte)) = m.position.anchor {
