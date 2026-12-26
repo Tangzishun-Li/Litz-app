@@ -1,34 +1,6 @@
+mod batch;
 use super::*;
-
-fn in_group(source: &Source, group: &str) -> bool {
-    group.is_empty() || source.group.split([',', '，']).any(|g| g.trim() == group)
-}
-
-fn groups(ui: &mut Ui, group: &mut String, source: &[Source]) -> bool {
-    let labels: BTreeSet<_> = source
-        .iter()
-        .flat_map(|s| s.group.split([',', '，']))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let old = group.clone();
-    if !group.is_empty() && !labels.contains(group.as_str()) {
-        group.clear();
-    }
-    egui::ComboBox::from_id_salt("source-group")
-        .selected_text(if group.is_empty() {
-            "全部分组"
-        } else {
-            group.as_str()
-        })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(group, String::new(), "全部分组");
-            for label in labels {
-                ui.selectable_value(group, label.into(), label);
-            }
-        });
-    old != *group
-}
+pub(super) use batch::Organizer;
 
 impl Books {
     pub(super) fn direct_import(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
@@ -233,22 +205,32 @@ impl Books {
             let typed = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.source_query)
-                        .desired_width(180.)
-                        .hint_text("搜索书源"),
+                        .desired_width(187.)
+                        .margin(egui::Margin::symmetric(9, 7))
+                        .hint_text("搜索书源或站点"),
                 )
                 .changed();
-            if groups(ui, &mut self.source_group, &self.shelf.rules) || typed {
+            if self
+                .organizer
+                .filters(ui, &self.shelf.rules, &mut self.source_group)
+                || typed
+            {
                 self.source_page = 0;
             }
-            if action(
-                ui,
-                if self.show_import {
-                    "关闭预览"
-                } else {
-                    "导入书源"
-                },
-            )
-            .clicked()
+            if !self.show_import && !self.shelf.rules.is_empty() && self.organizer.switch(ui) {
+                self.remove_source = None;
+                self.source_page = 0;
+            }
+            if !self.organizer.open
+                && action(
+                    ui,
+                    if self.show_import {
+                        "关闭预览"
+                    } else {
+                        "导入书源"
+                    },
+                )
+                .clicked()
             {
                 self.show_import = !self.show_import;
                 self.rule_input.clear();
@@ -268,24 +250,31 @@ impl Books {
                 if self.show_import {
                     self.import_sources(ui, preview);
                 }
-                self.grouping(ui);
+                if !self.organizer.open {
+                    self.grouping(ui);
+                }
                 if self.shelf.rules.is_empty() {
                     return;
                 }
-                let q = self.source_query.trim().to_lowercase();
-                let filtered: Vec<_> = self
-                    .shelf
-                    .rules
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| {
-                        in_group(s, &self.source_group)
-                            && [&s.name, &s.group, &s.base]
-                                .iter()
-                                .any(|t| t.to_lowercase().contains(&q))
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
+                let filtered = self.organizer.filter(&self.shelf.rules, &self.source_query);
+                if self.organizer.open {
+                    if self.organizer.controls(
+                        ui,
+                        &mut self.shelf,
+                        &filtered,
+                        &mut self.changes,
+                        &mut self.source_page,
+                    ) {
+                        return;
+                    }
+                } else if self.organizer.can_undo() && ui.small_button("撤销上次批量修改").clicked()
+                {
+                    self.message = self.organizer.undo(&mut self.shelf, &mut self.changes);
+                }
+                if filtered.is_empty() {
+                    ui.weak("没有匹配的书源，可调整筛选或搜索词。");
+                    return;
+                }
                 let pages = filtered.len().div_ceil(40).max(1);
                 self.source_page = self.source_page.min(pages - 1);
                 if pages > 1 {
@@ -306,7 +295,16 @@ impl Books {
                     });
                 }
                 let mut remove = None;
-                for &i in filtered.iter().skip(self.source_page * 40).take(40) {
+                for (row, &i) in filtered
+                    .iter()
+                    .enumerate()
+                    .skip(self.source_page * 40)
+                    .take(40)
+                {
+                    if self.organizer.open {
+                        self.organizer.row(ui, &self.shelf.rules, &filtered, row);
+                        continue;
+                    }
                     let s = &mut self.shelf.rules[i];
                     ui.push_id(i, |ui| {
                         ui.horizontal_wrapped(|ui| {

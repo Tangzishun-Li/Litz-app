@@ -72,6 +72,7 @@ pub struct Books {
     subs: subscriptions::Desk,
     trial: Option<Book>,
     source_group: String,
+    organizer: sources::Organizer,
     remove_source: Option<String>,
     show_import: bool,
     direct: String,
@@ -184,6 +185,8 @@ impl Books {
         self.rack = Default::default();
         self.subs = Default::default();
         self.discovery = Default::default();
+        self.organizer = Default::default();
+        self.source_group.clear();
         self.results.clear();
         self.trial = None;
         self.save(cx);
@@ -220,6 +223,7 @@ impl Books {
             self.stop();
         } else if (self.tab == Tab::Lists && self.back_list())
             || (self.tab == Tab::Search && self.back_discovery())
+            || (self.tab == Tab::Sources && !self.show_import && self.organizer.back())
         {
             return true;
         } else if self.show_import {
