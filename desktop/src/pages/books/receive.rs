@@ -3,9 +3,7 @@ mod package;
 mod transfer;
 mod transport;
 
-use super::{
-    action, content, digest, runtime::hex_id, surface, Book, Books, Cache, Cancel, Job,
-};
+use super::{action, content, digest, runtime::hex_id, surface, Book, Books, Cache, Cancel, Job};
 use crate::shared::Store;
 use egui::Ui;
 use serde_json::json;

@@ -22,8 +22,7 @@ pub(super) fn server_deadline(
     server_ms: i64,
     expires: i64,
 ) -> Result<Instant, String> {
-    if !(1..=253_402_300_799_999).contains(&server_ms)
-        || !(1..=253_402_300_799).contains(&expires)
+    if !(1..=253_402_300_799_999).contains(&server_ms) || !(1..=253_402_300_799).contains(&expires)
     {
         return Err(E_INVALID.into());
     }

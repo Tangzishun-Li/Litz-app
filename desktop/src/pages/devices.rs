@@ -1117,11 +1117,27 @@ impl Devices {
                     && !self.blocked
                     && self.work.is_none()
                 {
-                    if let Some(index) = options(ui, [
-                        (Mark::Server,"查看其他设备","用手机的电脑配对码，只读查看负载、Codex 额度和 RSS 未读数。","连接服务器"),
-                        (Mark::Phone,"在手机上查看本机","在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。","登记这台电脑"),
-                    ]) {
-                        self.form = Some(Form { mode: if index == 0 { Mode::Pair } else { Mode::Join }, ..Form::default() });
+                    if let Some(index) = options(
+                        ui,
+                        [
+                            (
+                                Mark::Server,
+                                "查看其他设备",
+                                "用手机的电脑配对码，只读查看负载、Codex 额度和 RSS 未读数。",
+                                "连接服务器",
+                            ),
+                            (
+                                Mark::Phone,
+                                "在手机上查看本机",
+                                "在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。",
+                                "登记这台电脑",
+                            ),
+                        ],
+                    ) {
+                        self.form = Some(Form {
+                            mode: if index == 0 { Mode::Pair } else { Mode::Join },
+                            ..Form::default()
+                        });
                     }
                     return;
                 }

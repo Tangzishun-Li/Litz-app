@@ -426,7 +426,14 @@ fn cancellation_before_append_never_writes_or_installs_the_late_chunk() {
 fn resume_checks_receipt_expiry_and_partial_before_the_next_block() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = Cache::new(tmp.path().into(), [9; 32]);
-    for change in ["revoke", "version", "expiry", "server_expiry", "renew", "damage"] {
+    for change in [
+        "revoke",
+        "version",
+        "expiry",
+        "server_expiry",
+        "renew",
+        "damage",
+    ] {
         let win = Fixture::new("1", true);
         let mut task = launch(&win);
         win.interrupt.set(true);
