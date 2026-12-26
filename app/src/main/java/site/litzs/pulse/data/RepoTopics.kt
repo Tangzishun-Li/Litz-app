@@ -43,6 +43,17 @@ internal data class TopicFields(
 ) {
     override fun toString() = "TopicFields(private)"
 
+    fun withStageRules() = copy(
+        tried = tried || stage == TopicStage.TRIED,
+        selected = selected && stage != TopicStage.ARCHIVED,
+    )
+
+    // Trim only the wire copy. Keep the exact text in encrypted local drafts until acknowledged.
+    fun forStudio() = withStageRules().copy(
+        tag = tag.trim(), summary = summary.trim(), note = note.trim(),
+        referenceUrl = referenceUrl.trim(), imageUrl = imageUrl.trim(),
+    )
+
     val error: String? get() = when {
         score != null && score !in 1..10 -> "评分应为 1 至 10 分，也可以不评分。"
         !topicTag.matches(tag) -> "标签最多 30 字，只含文字、数字或 . - _ +，不含 # 和空格。"
@@ -54,16 +65,16 @@ internal data class TopicFields(
     }
 
     fun json(): JSONObject = JSONObject()
-        .put("stage", stage.key).put("tried", tried || stage == TopicStage.TRIED)
-        .put("selected", selected && stage != TopicStage.ARCHIVED).put("score", score ?: JSONObject.NULL).put("tag", tag)
+        .put("stage", stage.key).put("tried", tried)
+        .put("selected", selected).put("score", score ?: JSONObject.NULL).put("tag", tag)
         .put("summary", summary).put("note", note)
         .put("referenceUrl", referenceUrl).put("imageUrl", imageUrl)
 
     companion object {
         fun parse(obj: JSONObject): TopicFields {
             val stage = TopicStage.entries.first { it.key == obj.get("stage") }
-            return TopicFields(stage, (obj.get("tried") as Boolean) || stage == TopicStage.TRIED,
-                (obj.get("selected") as Boolean) && stage != TopicStage.ARCHIVED,
+            // Parse booleans exactly. Applying stage rules to a response could mask server data loss.
+            return TopicFields(stage, obj.get("tried") as Boolean, obj.get("selected") as Boolean,
                 if (obj.get("score") === JSONObject.NULL) null else obj.get("score") as Int,
                 obj.get("tag") as String, obj.get("summary") as String, obj.get("note") as String,
                 obj.get("referenceUrl") as String, obj.get("imageUrl") as String)
@@ -94,9 +105,10 @@ internal data class TopicDraft(
         (id.isBlank() || id == other.id) && (site.isBlank() || site == other.site)
 
     fun request(origin: String): JSONObject {
-        require(site == origin && fields.error == null)
-        return if (id.isEmpty()) fields.json().put("repo", repo).put("source", source.key)
-        else fields.json().put("version", version)
+        val sent = fields.forStudio()
+        require(site == origin && sent.error == null)
+        return if (id.isEmpty()) sent.json().put("repo", repo).put("source", source.key)
+        else sent.json().put("version", version)
     }
 
     fun localCopy() = fields.json().put("repo", repo).put("source", source.key)
@@ -120,6 +132,18 @@ internal data class RepoTopic(
     override fun toString() = "RepoTopic(private)"
 
     companion object {
+        fun receipt(obj: JSONObject, submitted: TopicDraft): RepoTopic {
+            val result = try { parse(obj, submitted.site) } catch (_: Exception) {
+                throw StudioError("站点回执不完整，本机副本已保留。请重新读取站点。")
+            }
+            val saved = result.draft
+            if (!submitted.matches(saved) || saved.repo != submitted.repo || saved.source != submitted.source ||
+                saved.version != submitted.version + 1 || saved.fields != submitted.fields.forStudio()) {
+                throw StudioError("站点回执与提交内容不一致，本机副本已保留。请重新读取站点后对照。")
+            }
+            return result
+        }
+
         fun parse(obj: JSONObject, site: String): RepoTopic {
             fun titles(key: String): List<String> {
                 val array = obj.getJSONArray(key)
@@ -173,7 +197,17 @@ internal class TopicDrafts(context: Context) {
     }
 
     // A second window or a late acknowledgement must never replace a more recent edit.
-    suspend fun replace(previous: TopicDraft?, next: TopicDraft?) = withContext(Dispatchers.IO) {
+    suspend fun replace(previous: TopicDraft?, next: TopicDraft?) = change(previous, next, closing = false)
+
+    // Only the last dirty editor may finish sealing user input during teardown. No network,
+    // cache update, deletion, site reassignment or module reactivation is permitted here.
+    suspend fun retainEdit(previous: TopicDraft?, next: TopicDraft, site: String?) {
+        require(next.site.isEmpty() || next.site == site)
+        require(previous == null || previous.site == next.site)
+        change(previous, next, closing = true)
+    }
+
+    private suspend fun change(previous: TopicDraft?, next: TopicDraft?, closing: Boolean) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val id = checkNotNull(previous ?: next).local
             require(next == null || next.local == id)
@@ -187,7 +221,7 @@ internal class TopicDrafts(context: Context) {
             if (text != null && text.toByteArray().size > 65_536)
                 throw StudioError("本机待同步选题空间已满。请先复制当前笔记，再同步或移除其他副本。")
             currentCoroutineContext().ensureActive()
-            check(Part.BLOG.enabled(app))
+            check(closing || Part.BLOG.enabled(app))
             secret.save(text)
         }
     }

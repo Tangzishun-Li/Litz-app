@@ -70,9 +70,13 @@ internal object Drafts {
 }
 
 internal class StudioError(message:String, val status: Int? = null):Exception(message)
+internal class TopicPermission(val denied: Boolean)
 
 /** Per-origin, memory-only session. Never send a password or session through the monitoring service. */
 internal class BlogStudio private constructor(val site:String,private val client:OkHttpClient){
+    private val permission = MutableStateFlow(TopicPermission(false))
+    val topicPermission = permission.asStateFlow()
+    private fun forbidden() = StudioError("当前会话没有选题权限。请检查站点授权后重新读取。", 403)
     @Volatile private var signed=false
     val usingPhone get()=signed
     companion object{
@@ -222,7 +226,10 @@ internal class BlogStudio private constructor(val site:String,private val client
                                     expire()
                                     throw StudioError("登录已过期，请重新连接博客工作室。", 401)
                                 }
-                                403 -> throw StudioError("当前会话没有选题权限，请检查站点授权。", 403)
+                                403 -> {
+                                    permission.value = TopicPermission(true)
+                                    throw forbidden()
+                                }
                                 404, 405 -> throw StudioError("站点未提供此选题接口，请更新站点或重新读取。", it.code)
                                 409 -> throw StudioError("仓库已存在或选题有新版本。本机副本已保留，请刷新后对照。", 409)
                                 400, 422 -> throw StudioError("站点不接受此选题，请核对仓库、字段和站点版本。", it.code)
@@ -243,18 +250,28 @@ internal class BlogStudio private constructor(val site:String,private val client
     }
 
     suspend fun topics(c: Context): List<RepoTopic> = withContext(Dispatchers.IO) {
+        val access = permission.value
         val list = RepoTopic.list(call(TOPIC_PATH, topicContext = c), site)
         checkTopicSession(c)
+        // A late read cannot clear a more recent denial from another window.
+        if (!permission.compareAndSet(access, if (access.denied) TopicPermission(false) else access))
+            throw forbidden()
         list
     }
 
     suspend fun saveTopic(c: Context, draft: TopicDraft): RepoTopic = withContext(Dispatchers.IO) {
+        val access = permission.value
+        if (access.denied) throw forbidden()
         val body = draft.request(site)
-        val result = if (draft.id.isEmpty()) call(TOPIC_PATH, "POST", body, c)
+        val result = try {
+            if (draft.id.isEmpty()) call(TOPIC_PATH, "POST", body, c)
             else call("$TOPIC_PATH/${draft.id}", "PUT", body, c)
-        val saved = RepoTopic.parse(result, site)
-        check(draft.matches(saved.draft) && saved.draft.version > draft.version)
+        } catch (_: JSONException) {
+            throw StudioError("站点回执不完整，本机副本已保留。请重新读取站点。")
+        }
+        val saved = RepoTopic.receipt(result, draft)
         checkTopicSession(c)
+        if (permission.value !== access) throw forbidden()
         saved
     }
     suspend fun articles():List<Article>{

@@ -19,6 +19,20 @@ class TopicSourcesTest {
         assertThrows(IllegalArgumentException::class.java) { TopicSources.pasted("a".repeat(65_537)) }
     }
 
+    @Test fun manualAndRadarInputsRejectRepeatedGitSuffixesBeforeEditing() {
+        val bad = listOf("Demo/Task.git.git", "Demo/Task.GIT.git", "Demo/Task.git.Git",
+            "https://github.com/Demo/Task.git.git/?ref=example", "https://github.com/Demo/Task.git.git.git")
+        bad.forEach { assertNull(it, TopicSources.repo(it)) }
+        val valid = listOf("Demo/Task", "Demo/Task.git", "https://github.com/Demo/Task.git")
+        for (input in valid) {
+            val canonical = checkNotNull(TopicSources.repo(input))
+            assertEquals("Demo/Task", canonical)
+            assertEquals(canonical, TopicSources.repo(canonical))
+            assertEquals(canonical, TopicDraft(canonical, TopicSource.MANUAL).repo)
+        }
+        assertEquals(listOf("Demo/Keep"), TopicSources.pasted((bad + "Demo/Keep.git").joinToString("\n")))
+    }
+
     @Test fun pickerReadsActiveStarsAndBriefSeparatelyWithoutPrivateContent() {
         val row = checkNotNull(ShareLinks.parse("https://github.com/Demo/Star", 1)).copy(
             caption = "项目介绍", note = "私人收藏备注", localTitle = "本机标题")

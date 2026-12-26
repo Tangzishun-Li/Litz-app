@@ -516,7 +516,8 @@ private fun BriefCard(
                 enabled = !busy && disposition != BriefDisposition.IGNORED,
             ) { Text(if (disposition == BriefDisposition.IGNORED) "已忽略" else "忽略") }
             if (onPlan != null && item.kind == BriefItemKind.REPOSITORY)
-                TextButton(onPlan, Modifier.heightIn(min = 48.dp).testTag("brief-plan-$index"), enabled = !busy) {
+                TextButton(onPlan, Modifier.heightIn(min = 48.dp).testTag("brief-plan-$index")
+                    .semantics { contentDescription = "加入选题 $display" }, enabled = !busy) {
                     Text("加入选题")
                 }
         }

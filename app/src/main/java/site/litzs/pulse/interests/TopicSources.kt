@@ -22,7 +22,10 @@ internal object TopicSources {
             if (url.rawUserInfo != null || url.port != -1 || !url.host.equals("github.com", true)) return null
             root.matchEntire(text.substringBefore('?').substringBefore('#'))?.groupValues?.get(1) ?: return null
         } else text
-        return name.removeSuffix(".git").takeIf(ShareLinks::repo)
+        // Canonical names must survive a second parse when opening the editor or a saved draft.
+        val canonical = if (name.endsWith(".git", ignoreCase = true)) name.dropLast(4) else name
+        if (canonical.endsWith(".git", ignoreCase = true)) return null
+        return canonical.takeIf(ShareLinks::repo)
     }
 
     private fun Sequence<String>.repositories() =
