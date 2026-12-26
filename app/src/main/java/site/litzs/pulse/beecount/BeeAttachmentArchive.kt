@@ -1,5 +1,6 @@
 package site.litzs.pulse.beecount
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import org.json.JSONArray
@@ -117,6 +118,20 @@ private fun leaf(s: String): Boolean = s.isNotEmpty() && s.toByteArray().size <=
 
 private class Photo(val hash: String, val bytes: Int, val image: BeeReceipt?, val converted: Boolean)
 
+// Some Android JPEG encoders include an sRGB ICC profile even for a blank ARGB_8888 bitmap.
+// Sample only local output, once. Without a reference no application metadata is retained.
+private val receiptJpeg by lazy {
+    val reference = runCatching {
+        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        try {
+            val output = ByteArrayOutputStream()
+            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output))
+            output.toByteArray()
+        } finally { bitmap.recycle() }
+    }.getOrElse { byteArrayOf() }
+    BeeReceiptJpeg(reference)
+}
+
 // Preserve already normalized JPEGs across Android round trips. Other input follows the
 // same bounded JPEG normalization used for full BeeCount migrations, stripping EXIF.
 private fun photo(bytes: ByteArray, name: String): Photo {
@@ -130,10 +145,7 @@ private fun photo(bytes: ByteArray, name: String): Photo {
         opts.outWidth.toLong() * opts.outHeight > 18L * MIB ||
         opts.outMimeType !in setOf("image/jpeg", "image/webp", "image/png")) return invalid()
     val raw = opts.outMimeType == "image/jpeg" && bytes.size in 4..1_200_000 && longest <= BEE_RECEIPT_MAX_EDGE &&
-        bytes[bytes.size - 2] == 0xff.toByte() && bytes.last() == 0xd9.toByte() &&
-        (1 until bytes.size).none { i ->
-            bytes[i-1] == 0xff.toByte() && ((bytes[i].toInt() and 255) in 0xe1..0xef || bytes[i] == 0xfe.toByte())
-        }
+        receiptJpeg.canKeep(bytes)
     if (raw) {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return invalid()
         bitmap.recycle()
