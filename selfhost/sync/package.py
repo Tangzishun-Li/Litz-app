@@ -7,7 +7,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 
 FILES = ("README.md", "PROTOCOL.md", "Dockerfile", ".dockerignore", "compose.yaml",
-         "requirements.txt", "gunicorn.conf.py", "relay.py", "vault.py",
+         "requirements.txt", "gunicorn.conf.py", "relay.py", "vault.py", "grants.py",
          "__init__.py", "test_relay.py")
 
 
