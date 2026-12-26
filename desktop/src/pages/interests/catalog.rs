@@ -32,7 +32,7 @@ pub(super) async fn fetch(http: &Client, url: &str, stars: bool) -> Result<Page,
     {
         return Err("仅限 GitHub 与 B 站公开接口".into());
     }
-    let mut response = http
+    let response = http
         .get(url)
         .header(
             "Accept",
@@ -56,6 +56,13 @@ pub(super) async fn fetch(http: &Client, url: &str, stars: bool) -> Result<Page,
         .get("Link")
         .and_then(|h| h.to_str().ok())
         .map(|s| s.contains("rel=\"next\""));
+    Ok(Page {
+        data: read_json(response).await?,
+        next,
+    })
+}
+
+pub(super) async fn read_json(mut response: reqwest::Response) -> Result<Value, String> {
     let mut data = vec![];
     const LIMIT: usize = 4 * 1024 * 1024;
     while let Some(chunk) = response.chunk().await.map_err(|_| "读取公开接口中断")? {
@@ -64,10 +71,7 @@ pub(super) async fn fetch(http: &Client, url: &str, stars: bool) -> Result<Page,
         }
         data.extend_from_slice(&chunk);
     }
-    Ok(Page {
-        data: serde_json::from_slice(&data).map_err(|_| "接口未返回 JSON")?,
-        next,
-    })
+    serde_json::from_slice(&data).map_err(|_| "接口未返回 JSON".into())
 }
 
 fn repo(json: &Value, now: i64) -> Option<Item> {
@@ -261,32 +265,31 @@ pub(super) fn releases(rows: &[Item], get: &mut Fetch<'_>) -> (BTreeMap<String, 
                 continue;
             }
         };
-        let json = &page.data;
-        let tag = limit(&field(json, &["tag_name"]), 120);
-        if tag.is_empty()
-            || json["prerelease"].as_bool() == Some(true)
-            || json["draft"].as_bool() == Some(true)
-        {
+        if let Some(rel) = release(&page.data, item.release.as_ref()) {
+            found.insert(item.key.clone(), rel);
+        } else {
             reason = "暂无正式版本".into();
-            continue;
         }
-        let unseen = item
-            .release
-            .as_ref()
-            .is_some_and(|old| old.unseen || old.tag != tag);
-        found.insert(
-            item.key.clone(),
-            Release {
-                tag,
-                label: limit(&field(json, &["name"]), 180),
-                day: date(&field(json, &["published_at"])),
-                unseen,
-            },
-        );
     }
     let mut message = format!("已核对 {} / {} 个项目", found.len(), rows.len());
     if found.len() != rows.len() {
         message.push_str(&format!("，其余保留旧结果。{reason}"));
     }
     (found, message)
+}
+
+pub(super) fn release(json: &Value, previous: Option<&Release>) -> Option<Release> {
+    let tag = limit(&field(json, &["tag_name"]), 120);
+    if tag.is_empty()
+        || json["prerelease"].as_bool() == Some(true)
+        || json["draft"].as_bool() == Some(true)
+    {
+        return None;
+    }
+    Some(Release {
+        unseen: previous.is_some_and(|old| old.unseen || old.tag != tag),
+        tag,
+        label: limit(&field(json, &["name"]), 180),
+        day: date(&field(json, &["published_at"])),
+    })
 }
