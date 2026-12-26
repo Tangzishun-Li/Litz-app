@@ -2,11 +2,13 @@
 //! and progress have separate sync identities shared with Android.
 mod catalog;
 mod content;
+mod discovery;
 pub(crate) mod markup;
 mod reader;
 mod shelf_ui;
 mod sources;
 pub(crate) mod speech;
+mod subscriptions;
 pub(crate) use content::{decode, digest, read_binary};
 pub(crate) mod runtime;
 mod state;
@@ -26,6 +28,7 @@ enum Tab {
     Shelf,
     Search,
     Sources,
+    Lists,
 }
 
 enum Event {
@@ -35,8 +38,8 @@ enum Event {
     Read(String, Document),
     Chapters(String, Vec<(usize, Vec<String>)>),
     Sources(Vec<Source>, usize),
-    Results(Vec<Hit>, usize),
-    Follow(Book),
+    Inspect(Source, Book),
+    TrialSaved,
     Updated(String, Serial),
 }
 
@@ -65,10 +68,11 @@ pub struct Books {
     selected: BTreeSet<String>,
     search_term: String,
     results: Vec<Hit>,
-    search_group: String,
+    discovery: discovery::Desk,
+    subs: subscriptions::Desk,
+    trial: Option<Book>,
     source_group: String,
     remove_source: Option<String>,
-    all_sources: bool,
     show_import: bool,
     direct: String,
     source_page: usize,
@@ -88,6 +92,7 @@ impl Books {
             }
             if let Some(data) = cx.store.get::<Shelf>("books.state.v1") {
                 self.shelf = data;
+                self.discovery.scope = self.shelf.search_scope.clone();
             } else if cx
                 .store
                 .get::<serde_json::Value>("books.state.v1")
@@ -102,6 +107,8 @@ impl Books {
             return;
         }
         self.pictures.tick(ctx);
+        self.poll_lists(ctx, cx.store.is_preview());
+        self.poll_search(ctx, cx.store.is_preview());
         for change in cx.store.take_incoming("books") {
             let id = change.id.strip_prefix("position-").map(str::to_owned);
             match self.shelf.accept(change) {
@@ -175,6 +182,10 @@ impl Books {
         self.close_book();
         self.pictures.reset();
         self.rack = Default::default();
+        self.subs = Default::default();
+        self.discovery = Default::default();
+        self.results.clear();
+        self.trial = None;
         self.save(cx);
     }
     pub fn leave_page(&mut self) {
@@ -184,6 +195,7 @@ impl Books {
     }
     fn close_book(&mut self) {
         if let Some(session) = self.reader.take() {
+            self.trial = None;
             if let Some(book) = self.shelf.book(&session.id) {
                 session.save_on_leave(book, &mut self.changes);
             }
@@ -206,6 +218,10 @@ impl Books {
             }
         } else if self.job.is_some() {
             self.stop();
+        } else if (self.tab == Tab::Lists && self.back_list())
+            || (self.tab == Tab::Search && self.back_discovery())
+        {
+            return true;
         } else if self.show_import {
             self.show_import = false;
             self.preview.clear();
@@ -259,6 +275,10 @@ impl Books {
                 self.show_import = false;
                 self.direct.clear();
                 self.rack = Default::default();
+                self.subs = Default::default();
+                self.discovery = Default::default();
+                self.results.clear();
+                self.trial = None;
                 self.message = format!(
                     "加入 {added} 本，重复或超出容量 {} 本，失败 {failed} 本",
                     total - added
@@ -294,22 +314,8 @@ impl Books {
                 self.preview = list;
                 self.show_import = true;
             }
-            Event::Results(list, n) => {
-                self.message = format!("找到 {} 本，{n} 个书源未能完成搜索", list.len());
-                self.results = list;
-            }
-            Event::Follow(book) => {
-                let id = book.id.clone();
-                self.consume_import(book);
-                if let Some(v) = self.shelf.book(&id) {
-                    if let Some(web) = &v.web {
-                        self.reader = Some(Session::open(v, web.doc()));
-                        self.shelf.last = id;
-                        self.tab = Tab::Shelf;
-                        self.changes.dirty = true;
-                    }
-                }
-            }
+            Event::Inspect(s, b) => self.inspect_book(s, b),
+            Event::TrialSaved => self.message = "已加入书架并保存试读章节".into(),
             Event::Updated(id, list) => {
                 if let Some(book) = self.shelf.book_mut(&id) {
                     let old = book.web.as_ref().map_or(0, |w| w.list.len());
@@ -422,7 +428,13 @@ impl Books {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
-        let Some(web) = self.shelf.book(&r.id).and_then(|v| v.web.as_ref()) else {
+        let trial = self.trial.is_some();
+        let Some(web) = self
+            .trial
+            .as_ref()
+            .or_else(|| self.shelf.book(&r.id))
+            .and_then(|v| v.web.as_ref())
+        else {
             return;
         };
         let (idx, id) = (r.page, r.id.clone());
@@ -433,7 +445,11 @@ impl Books {
         if self.job.is_some() || r.failed && !r.retry {
             return;
         }
-        let cache = std::mem::take(&mut r.cache_range);
+        let mut cache = std::mem::take(&mut r.cache_range);
+        if trial && cache > 0 {
+            cache = 0;
+            self.message = "请先加入书架，再选择离线缓存".into();
+        }
         if !r.retry && cache == 0 && !r.doc.chapters[idx].lines.is_empty() {
             return;
         }
@@ -482,7 +498,9 @@ impl Books {
                                 .as_ref()
                                 .ok_or("本章尚未缓存，原书源未启用")?
                                 .chapter(&url, &cancel)?;
-                            base.save(&file, text.as_bytes(), &cancel)?;
+                            if !trial {
+                                base.save(&file, text.as_bytes(), &cancel)?;
+                            }
                             text
                         }
                     };
@@ -523,11 +541,36 @@ impl Books {
                 ui.weak(&self.message);
             });
         }
+        if self.trial.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("正在试读");
+                if ui
+                    .add_enabled_ui(self.job.is_none(), |ui| action(ui, "加入并继续阅读"))
+                    .inner
+                    .clicked()
+                {
+                    self.keep_trial(&ctx);
+                }
+                ui.weak("退出试读将放弃临时进度和笔记");
+            });
+        }
         if let Some(r) = self.reader.as_mut() {
             let Shelf {
                 books, preferences, ..
             } = &mut self.shelf;
-            let leave = if let Some(book) = books.iter_mut().find(|v| v.id == r.id) {
+            let leave = if let Some(b) = self.trial.as_mut() {
+                let mut temporary = Changes::default();
+                let leave = r.ui(
+                    ui,
+                    b,
+                    preferences,
+                    &mut self.pictures,
+                    &mut temporary,
+                    cx.store.is_preview(),
+                );
+                self.changes.dirty |= temporary.dirty;
+                leave
+            } else if let Some(book) = books.iter_mut().find(|v| v.id == r.id) {
                 r.ui(
                     ui,
                     book,
@@ -559,6 +602,7 @@ impl Books {
                     ui.selectable_value(&mut self.tab, Tab::Shelf, "我的书架");
                     ui.selectable_value(&mut self.tab, Tab::Search, "找书");
                     ui.selectable_value(&mut self.tab, Tab::Sources, "书源");
+                    ui.selectable_value(&mut self.tab, Tab::Lists, "订阅");
                 });
             });
             if action(ui, "导入书籍").clicked() {
@@ -570,6 +614,7 @@ impl Books {
             Tab::Shelf => self.shelf_ui(ui, cx),
             Tab::Search => self.search_ui(ui, cx),
             Tab::Sources => self.source_ui(ui, cx.store.is_preview()),
+            Tab::Lists => self.list_ui(ui, cx.store.is_preview()),
         }
     }
 }
