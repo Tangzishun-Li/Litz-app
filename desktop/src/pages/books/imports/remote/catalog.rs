@@ -48,13 +48,16 @@ fn format(url: &Url, mime: &str) -> Option<String> {
         .as_str()
     {
         "application/epub+zip" => "epub",
+        "application/pdf" => "pdf",
+        "application/x-mobipocket-ebook" => "mobi",
+        "application/vnd.amazon.mobi8-ebook" => "azw3",
         "text/markdown" => "md",
         "text/plain" => "txt",
         "application/x-cbz" | "application/vnd.comicbook+zip" => "cbz",
         "application/x-fictionbook+xml" => "fb2",
         _ => return None,
     };
-    Some(ext.into())
+    content::EXTENSIONS.contains(&ext).then(|| ext.to_owned())
 }
 
 #[derive(Default)]
@@ -371,4 +374,21 @@ pub(super) fn parse(
             .sort_by_cached_key(|v| (v.format.is_some(), content::natural(&v.name)));
     }
     Ok((catalog.rows, catalog.skipped))
+}
+
+#[test]
+fn extensionless_acquisitions_only_offer_installed_readers() {
+    let link = Url::parse("https://library.example.invalid/item/1").unwrap();
+    for (mime, ext) in [
+        ("application/epub+zip", "epub"),
+        ("application/pdf", "pdf"),
+        ("application/x-mobipocket-ebook", "mobi"),
+        ("application/vnd.amazon.mobi8-ebook", "azw3"),
+    ] {
+        assert_eq!(
+            format(&link, mime).as_deref(),
+            content::EXTENSIONS.contains(&ext).then_some(ext)
+        );
+    }
+    assert_eq!(format(&link, "image/png"), None);
 }
