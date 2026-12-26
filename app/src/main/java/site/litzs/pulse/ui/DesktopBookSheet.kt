@@ -13,18 +13,37 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import site.litzs.pulse.data.*
 
 @Composable
-internal fun DesktopBookSheet(close: () -> Unit) {
+internal fun rememberDesktopBookOwner(): DesktopBookOwner? {
+    val c = LocalContext.current.applicationContext
+    val modules by Part.revision.collectAsState()
+    val bookOwner by produceState<DesktopBookOwner?>(null, modules) {
+        DesktopBookOwner.observe(c).collect { next ->
+            if (value?.matches(next) != true) value = next
+        }
+    }
+    return bookOwner
+}
+
+@Composable
+internal fun DesktopBookSheet(owner: DesktopBookOwner, close: () -> Unit) {
     val c = LocalContext.current.applicationContext
     val profile by ServiceProfile.revision.collectAsState()
     val modules by Part.revision.collectAsState()
-    val service = remember { ServiceProfile.routes }
+    val service = owner.service
     LaunchedEffect(profile, modules) {
-        if (ServiceProfile.routes != service || !Part.READER.enabled(c)) close()
+        if (ServiceProfile.routes !== service || !Part.READER.enabled(c)) close()
     }
-    val api = remember { DesktopBooks(c) }
+    val access = remember(owner) { DesktopBookAccess.bound(c, owner) }
+    val api = remember(access) { DesktopBooks(c, access) }
+    suspend fun <T> checked(work: suspend () -> T): T {
+        val value = withContext(Dispatchers.IO) { work() }
+        access.checkOwner()
+        return value
+    }
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
     var requests by remember { mutableStateOf(emptyList<BookRequest>()) }
@@ -49,13 +68,22 @@ internal fun DesktopBookSheet(close: () -> Unit) {
         message = label
         running = scope.launch {
             try {
-                message = work()
+                val result = work()
+                access.checkOwner()
+                message = result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 reset()
                 requests = emptyList()
-                message = libraryError(e) + "。如已提交，请刷新核对结果。"
+                try {
+                    access.checkOwner()
+                    message = libraryError(e) + "。如已提交，请刷新核对结果。"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    close()
+                }
             } finally {
                 running = null
             }
@@ -64,12 +92,12 @@ internal fun DesktopBookSheet(close: () -> Unit) {
     fun refresh() {
         reset()
         perform("核对已配对电脑的申请") {
-            requests = withContext(Dispatchers.IO) { api.requests() }
+            requests = checked { api.requests() }
             if (requests.isEmpty()) "暂无申请。请先在电脑书房点「接收手机原书」。" else ""
         }
     }
     LaunchedEffect(api) {
-        if (Part.READER.enabled(c) && service == ServiceProfile.routes) refresh()
+        if (Part.READER.enabled(c) && service === ServiceProfile.routes) refresh()
     }
     val device = target
     val book = selected
@@ -93,7 +121,7 @@ internal fun DesktopBookSheet(close: () -> Unit) {
                         OutlinedButton({
                             reset()
                             perform("撤销本次授权") {
-                                requests = withContext(Dispatchers.IO) {
+                                requests = checked {
                                     api.revoke(row)
                                     api.requests()
                                 }
@@ -121,7 +149,7 @@ internal fun DesktopBookSheet(close: () -> Unit) {
                         selected = null
                         consent = false
                         perform("正在读取加密目录") {
-                            books = withContext(Dispatchers.IO) { api.books(pass) }
+                            books = checked { api.books(pass) }
                             if (books.isEmpty()) "没有可选原件，请先上传电脑可读的公开书籍。" else "只选一本已上传的书"
                         }
                     }, enabled = !busy && password.length in 10..256) { Text("读取最新版本") }
@@ -149,8 +177,8 @@ internal fun DesktopBookSheet(close: () -> Unit) {
                             val pass = password
                             val confirmed = consent
                             consent = false
-                            perform("正在下载密文并核对版本，请保持页面打开") {
-                                requests = withContext(Dispatchers.IO) {
+                            perform("正在本机解密并核对正文、大小和版本，请保持页面打开") {
+                                requests = checked {
                                     api.allow(device, book, pass, confirmed)
                                     api.requests()
                                 }

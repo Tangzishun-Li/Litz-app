@@ -1,46 +1,22 @@
 package site.litzs.pulse.data
 
 import android.content.Context
-import java.io.File
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import okhttp3.OkHttpClient
 import org.json.JSONObject
 
 /** Used only while the owner has the single-original sheet open, on Dispatchers.IO. */
-internal class DesktopBooks(private val c: Context) {
-    private val service = ServiceProfile.routes
-    private val origin = service.edge
-    private val net = LibraryNet(origin, notice = { checkScope() })
-    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).callTimeout(20, TimeUnit.SECONDS).build()
-
-    private fun checkScope() {
-        if (service != ServiceProfile.routes || !inScope(Part.READER.enabled(c), origin, service)) {
-            throw LibraryIssue("请启用书房并核对绑定的服务器")
-        }
-    }
-
+internal class DesktopBooks(private val c: Context, private val access: DesktopBookAccess) {
     private suspend fun call(body: JSONObject): JSONObject {
-        currentCoroutineContext().ensureActive()
-        checkScope()
         val raw = body.toString().toByteArray()
-        require(raw.size in 1..4096)
-        val request = PhoneIdentity.request(origin, "/library/desktop-books", raw)
-        val reply = http.newCall(request).execute().use { response ->
-            when (response.code) {
-                200 -> Unit
+        val data = try {
+            access.command(raw)
+        } catch (e: LibraryHttp) {
+            when (e.status) {
                 404, 405 -> throw LibraryIssue("服务器尚未支持单本授权，仍可使用原有同步")
                 403, 409 -> throw LibraryIssue("申请、设备或书库版本已变化，请刷新后重新核对")
-                else -> throw LibraryHttp(response.code)
+                else -> throw e
             }
-            val data = response.peekBody(16385).bytes()
-            require(data.size in 1..16384)
-            JSONObject(data.decodeToString(throwOnInvalidSequence = true))
         }
-        currentCoroutineContext().ensureActive()
-        checkScope()
+        val reply = JSONObject(data.decodeToString(throwOnInvalidSequence = true))
         require(reply.get("v") == 1 && reply.length() == 2)
         return reply
     }
@@ -60,29 +36,33 @@ internal class DesktopBooks(private val c: Context) {
     }
 
     private suspend fun index(pass: String, expected: String? = null): Pair<String, JSONObject> {
-        checkScope()
-        val current = net.status().editions.firstOrNull() ?: throw LibraryIssue("请先上传一本书")
-        if (expected != null && current.head != expected) throw LibraryHttp(409)
-        val password = pass.toCharArray()
-        val sealed = File.createTempFile("approval-", ".index", c.cacheDir)
-        try {
-            val plain = File.createTempFile("approval-", ".clear", c.cacheDir)
+        require(pass.length in 10..256)
+        val data = access.status()
+        val status = JSONObject(data.decodeToString(throwOnInvalidSequence = true))
+        require(status.get("block") == DesktopBookAccess.BLOCK)
+        val versions = status.getJSONArray("versions")
+        if (versions.length() == 0) throw LibraryIssue("请先上传一本书")
+        require(versions.length() <= 5)
+        val current = versions.getJSONObject(0)
+        val ref = BlobId(current.get("head") as String, requireNotNull(strictInt(current.get("size"))))
+        require(ref.size <= DesktopBookFiles.INDEX_CAP && status.get("head") == ref.id)
+        if (expected != null && ref.id != expected) throw LibraryHttp(409)
+        return DesktopBookFiles.temporary(c.cacheDir, ".index") { sealed ->
+            access.download(ref, sealed)
+            check(BlobId.identify(sealed) == ref)
+            val password = pass.toCharArray()
             try {
-                checkScope()
-                net.download(BlobId(current.head, current.size), sealed, "核对目录")
-                sealed.inputStream().use { ArchiveCipher.open(it, plain, password, limit = 26L shl 20) }
-                checkScope()
-                return current.head to LibraryBooks.readIndex(plain)
-            } finally { plain.delete() }
-        } finally {
-            password.fill('\u0000')
-            sealed.delete()
+                val root = DesktopBookFiles.readIndex(sealed, password)
+                access.checkOwner()
+                ref.id to root
+            } finally { password.fill('\u0000') }
         }
     }
 
     private fun candidate(head: String, row: JSONObject, v: Volume): DesktopOriginal? {
         if (!eligible(v) || row.getString("id") != v.id || row.getString("kind") != v.kind) return null
-        val file = BlobId.read(row.optJSONObject("file") ?: return null)
+        val obj = row.optJSONObject("file") ?: return null
+        val file = BlobId(obj.get("id") as String, requireNotNull(strictInt(obj.get("size"))))
         val ext = v.kind.lowercase()
         val length = ReaderStore.file(c, v.id).length()
         val title = row.getString("title").filterNot {
@@ -105,34 +85,36 @@ internal class DesktopBooks(private val c: Context) {
         check(requests().singleOrNull { it.device == target.device } == target)
         val (head, root) = index(pass, book.head)
         val row = LibraryBooks.validate(root).single { it.getString("id") == book.id }
-        fun verifySelection() {
-            checkScope()
+        suspend fun verifySelection() {
+            access.checkOwner()
             if (candidate(head, row, ReaderStore.load(c, book.id)) != book) {
                 throw LibraryIssue("书籍已变更或停止同步，请重新选书")
             }
         }
         verifySelection()
-        val hash = BlobId.identify(ReaderStore.file(c, book.id))
-        require(hash.id.startsWith(book.id) && hash.size == book.length)
-        val file = File.createTempFile("approval-", ".blob", c.cacheDir)
-        try {
-            net.download(book.file, file, "核对原件")
-            currentCoroutineContext().ensureActive()
-            verifySelection()
-            val master = DesktopBookBox.decode(root.getString("key"))
-            val key = try { DesktopBookBox.objectKey(file, book.file, master) } finally { master.fill(0) }
-            val proposal = try {
-                DesktopBookBox.seal(target, book, hash.id, key, confirmed, System.currentTimeMillis() / 1000)
+        val source = ReaderStore.file(c, book.id)
+        val hash = DesktopBookFiles.localHash(source, book)
+        val proposal = DesktopBookFiles.temporary(c.cacheDir, ".blob") { file ->
+            access.download(book.file, file)
+            val encoded = root.get("key") as String
+            require(encoded.length == 44)
+            val master = DesktopBookBox.decode(encoded)
+            val key = try {
+                DesktopBookFiles.verifiedKey(file, book, hash, master)
+            } finally { master.fill(0) }
+            try {
+                check(DesktopBookFiles.localHash(source, book) == hash)
+                check(requests().singleOrNull { it.device == target.device } == target)
+                verifySelection()
+                DesktopBookBox.seal(target, book, hash, key, confirmed, System.currentTimeMillis() / 1000)
             } finally { key.fill(0) }
-            verifySelection()
-            check(call(proposal).get("session") == target.session)
-        } finally { file.delete() }
+        }
+        verifySelection()
+        check(call(proposal).get("session") == target.session)
     }
 
     companion object {
         const val CAP = 130L * 1024 * 1024
-        fun inScope(enabled: Boolean, origin: String, service: ServiceRoutes) =
-            enabled && service.ready && origin == service.edge
         fun limit(ext: String): Long = when (ext) {
             "txt", "md", "markdown" -> 24L shl 20
             "html", "htm", "fb2" -> 8L shl 20

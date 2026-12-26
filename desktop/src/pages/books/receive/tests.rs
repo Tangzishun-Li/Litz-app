@@ -54,6 +54,7 @@ struct Fixture {
     requests: RefCell<Vec<usize>>,
     interrupt: Cell<bool>,
     corrupt: Cell<bool>,
+    cancel_on_reply: Cell<bool>,
     deny_finish: Cell<bool>,
 }
 
@@ -69,6 +70,7 @@ impl Fixture {
             requests: RefCell::new(Vec::new()),
             interrupt: Cell::new(false),
             corrupt: Cell::new(false),
+            cancel_on_reply: Cell::new(false),
             deny_finish: Cell::new(false),
         }
     }
@@ -131,6 +133,9 @@ impl Api for Fixture {
                 result.extend_from_slice(bytes);
                 if self.corrupt.get() {
                     result[33] ^= 1;
+                }
+                if self.cancel_on_reply.get() {
+                    cancel.cancel();
                 }
                 return Ok(result);
             }
@@ -293,4 +298,77 @@ fn disabling_or_rotating_credentials_discards_even_a_queued_success() {
         assert!(shelf.shelf.books.is_empty());
         assert!(!path.exists());
     }
+}
+
+#[test]
+fn cancellation_before_append_never_writes_or_installs_the_late_chunk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = Cache::new(tmp.path().into(), [9; 32]);
+    let win = Fixture::new("1", false);
+    let mut task = launch(&win);
+    let progress = AtomicUsize::new(0);
+    win.cancel_on_reply.set(true);
+    let cancel = Cancel::default();
+    assert!(task.receive(&win, &cache, &progress, &cancel).is_err());
+    assert!(cancel.check().is_err());
+    assert_eq!(progress.load(Ordering::Acquire), 0);
+    drop(task);
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn resume_checks_receipt_expiry_and_partial_before_the_next_block() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = Cache::new(tmp.path().into(), [9; 32]);
+    for change in ["revoke", "version", "expiry", "damage"] {
+        let win = Fixture::new("1", true);
+        let mut task = launch(&win);
+        win.interrupt.set(true);
+        assert!(matches!(receive(&mut task, &win, &cache), Err(e) if e == E_OFFLINE));
+        match change {
+            "revoke" => *win.approved.borrow_mut() = None,
+            "version" => win.approved.borrow_mut().as_mut().unwrap()["blob"] = json!("b".repeat(64)),
+            "expiry" => task.registration.expires = now(),
+            _ => task.damage_partial(),
+        }
+        assert!(receive(&mut task, &win, &cache).is_err());
+        assert_eq!(&*win.requests.borrow(), &[0, 1]);
+        drop(task);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn restart_discards_the_session_and_only_reaps_unlocked_receives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = Cache::new(tmp.path().into(), [9; 32]);
+    let win = Fixture::new("1", true);
+    let mut interrupted = launch(&win);
+    win.interrupt.set(true);
+    assert!(matches!(receive(&mut interrupted, &win, &cache), Err(e) if e == E_OFFLINE));
+    drop(interrupted);
+    let fresh = Receiver::default();
+    assert!(fresh.active.is_none() && fresh.session.is_empty());
+    // A freshly generated key cannot open a prior session's approval.
+    let mut restarted = Transfer::request(&win, &Cancel::default()).unwrap();
+    assert!(restarted.refresh(&win, &Cancel::default()).is_err());
+    assert!(restarted.approved.is_none());
+    let preserved = tmp.path().join("a".repeat(64));
+    std::fs::write(&preserved, b"existing").unwrap();
+    let stale = tmp.path().join(".litz-receive-abcd1234efgh");
+    std::fs::create_dir(&stale).unwrap();
+    std::fs::write(stale.join(".receiving-v1"), b"v1").unwrap();
+    std::fs::write(stale.join("b".repeat(64)), b"unfinished").unwrap();
+    let other = tmp.path().join(".litz-receive-abcd1234ijkl");
+    std::fs::create_dir(&other).unwrap();
+    let (live, stage) = cache.staging().unwrap();
+    let id = "d".repeat(64);
+    stage.save(&id, b"in progress", &Cancel::default()).unwrap();
+    cache.reap_received();
+    assert!(!stale.exists());
+    assert!(other.is_dir());
+    assert_eq!(stage.read(&id, 1024).unwrap(), b"in progress");
+    assert_eq!(std::fs::read(preserved).unwrap(), b"existing");
+    drop(live);
+    assert!(stage.read(&id, 1024).is_err());
 }

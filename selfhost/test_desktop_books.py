@@ -6,6 +6,11 @@ import io
 import json
 import os
 import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -33,6 +38,34 @@ def public(private=None):
     key = (private or ec.generate_private_key(ec.SECP256R1())).public_key()
     return b64(key.public_bytes(serialization.Encoding.X962,
                                 serialization.PublicFormat.UncompressedPoint))
+
+
+class GatewayImage(unittest.TestCase):
+    def test_allowlisted_gateway_starts_without_a_source_mount(self):
+        source = Path(__file__).resolve().parent
+        rules = (source / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        self.assertEqual("**", rules[0])
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory)
+            for module in source.glob("*.py"):
+                if "!" + module.name in rules:
+                    shutil.copyfile(module, image / module.name)
+            # Match the Dockerfile smoke check. No development search path,
+            # real service configuration, network listener or sampling thread.
+            script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+import gateway, monitor_node, manage, desktop_books
+from unittest.mock import patch
+assert Path(desktop_books.__file__).resolve().parent == Path.cwd().resolve()
+state = Path("synthetic")
+state.mkdir()
+with patch.object(gateway.ops.Ops, "start"):
+    gateway.Gateway(state, monitor=False)
+"""
+            subprocess.run([sys.executable, "-E", "-B", "-c", script],
+                           check=True, cwd=image, timeout=30)
 
 
 class Originals(unittest.TestCase):
@@ -90,6 +123,65 @@ class Originals(unittest.TestCase):
         status, raw = self.computer("list", {"session": row["session"]}, token)
         self.assertEqual(200, status)
         return json.loads(raw)["books"]
+
+    def test_explicit_book_only_pair_has_no_other_data_and_preserves_other_desktops(self):
+        status, info = self.link(v=2, action="status")
+        self.assertEqual(200, status)
+        self.assertIs(True, info["bookRequests"])
+        self.assertNotIn("booksOnly", info["supported"] + info["extraSupported"])
+        for bad in (False, 1, "true", None):
+            self.assertEqual(400, self.link(v=2, action="issue", grants=[], booksOnly=bad)[0])
+        for grants in (["monitor"], ["netease"], ["booksOnly"], ["nodes"], ["flow"]):
+            self.assertEqual(400, self.link(v=2, action="issue", grants=grants, booksOnly=True)[0])
+        status, invite = self.link(v=2, action="issue", grants=[], booksOnly=True)
+        self.assertEqual(200, status)
+        self.assertEqual([], invite["grants"])
+        self.assertIs(True, invite["booksOnly"])
+        for grants, flag in ((["monitor"], True), (["netease"], True), ([], 1)):
+            self.assertEqual(400, self.pair(v=2, code=invite["code"], grants=grants, booksOnly=flag)[0])
+        self.assertEqual(403, self.pair(v=2, code=invite["code"], grants=["monitor"])[0])
+        status, issued = self.pair(v=2, code=invite["code"], grants=[], booksOnly=True)
+        self.assertEqual(200, status)
+        self.assertIs(True, issued["booksOnly"])
+        self.assertEqual([], issued["grants"])
+        status, snapshot = self.link(v=2, action="status")
+        self.assertEqual(200, status)
+        device = next(row for row in snapshot["devices"] if row["device"] == issued["device"])
+        self.assertFalse(device["legacy"])
+        self.assertEqual([], device["grants"])
+        self.assertEqual([], device["extraGrants"])
+        for key, value in device.items():
+            if key.endswith("Grants"):
+                self.assertEqual([], value, key)
+        token = issued["token"]
+        headers = dict(HTTP_AUTHORIZATION="Bearer " + token)
+        status, raw = self.send(**headers)
+        self.assertEqual(200, status)
+        self.assertEqual({"device", "grants", "version", "generatedAt"}, set(json.loads(raw)))
+        self.assertEqual([], json.loads(raw)["grants"])
+        for path in ("summary", "processes/seoul", "nas"):
+            self.assertEqual(403, self.send("/pulse-edge/desktop/insights/" + path, **headers)[0])
+        self.assertEqual(403, self.send(test_permissions.NETEASE, "POST", b'{"op":"lists"}', **headers)[0])
+        for path in ("status", "get/" + self.head + "/0", "get/" + self.b + "/0"):
+            status, body = self.send("/pulse-edge/library/" + path, **headers)
+            self.assertIn(status, (400, 401, 403))
+            self.assertNotIn(self.b.encode(), body)
+        row = self.request(token)
+        self.assertEqual([], self.books(token, row))
+        target = dict(session=row["session"], blob=self.a, index=0)
+        self.assertEqual((403, b""), self.computer("chunk", target, token))
+        self.assertEqual(200, self.mobile({**self.grant, **row})[0])
+        self.assertEqual(1, len(self.books(token, row)))
+        self.assertEqual(200, self.computer("chunk", target, token)[0])
+        self.assertEqual((403, b""), self.computer("chunk", dict(target, blob=self.b), token))
+        self.assertEqual(200, self.mobile(dict(action="revoke", device=row["device"],
+                                               session=row["session"]))[0])
+        self.assertEqual((403, b""), self.computer("chunk", target, token))
+        self.assertEqual([], self.books(self.mac, self.macos))
+        self.assertEqual(["monitor"], test_permissions.DesktopGrantTests.get(self, self.mac)[1]["grants"])
+        self.assertEqual(["usage"], test_permissions.DesktopGrantTests.get(self, self.win)[1]["grants"])
+        self.assertEqual(200, self.link(v=2, action="revoke", device=issued["device"])[0])
+        self.assertEqual(403, self.computer("request", {"public": public()}, token)[0])
 
     def test_only_windows_may_receive_a_then_finish_exactly_once(self):
         self.assertEqual([], self.books(self.win, self.windows))

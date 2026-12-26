@@ -61,6 +61,10 @@ impl Receiver {
     }
 
     fn start(&mut self, ctx: &egui::Context, store: &Store, cache: &Cache, action: Action) {
+        if action != Action::Close && self.offline.is_some_and(|at| at.elapsed() >= Duration::from_secs(60)) {
+            self.reset("恢复期限已过，请重新申请并由手机批准");
+            return;
+        }
         if store.is_preview() {
             self.reset("预览状态不会连接书库");
             return;
@@ -173,7 +177,8 @@ impl Receiver {
         surface(ui).show(ui, |ui| {
             ui.heading("接收手机原书");
             ui.label("每次只接收一本。请在手机「书房 → 云端书库」中核对电脑和核对码后批准。");
-            ui.weak("离开本页会停止接收。撤权不会删除已经导出的本机副本。书目和进度仍按同步设置处理。");
+            ui.weak("断网后可在本页一分钟内恢复。退出接收页或重启后，需要重新申请并由手机再次批准。");
+            ui.weak("撤权不会删除已导出的本机副本。书目和进度仍按同步设置处理。");
             if !self.message.is_empty() {
                 ui.label(&self.message);
             }
@@ -215,7 +220,7 @@ impl Receiver {
                     start = Some(Action::Close);
                 }
             } else if access(store).is_none() {
-                ui.weak("请启用「设备」，并用手机逐台配对本机。旧版令牌无法申请原书。");
+                ui.weak("请启用「设备」并逐台配对，可选择「只申请书籍」。旧版令牌无法申请原书。");
             } else if action(ui, "向手机申请接收").clicked() {
                 start = Some(Action::Request);
             }

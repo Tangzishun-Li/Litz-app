@@ -39,7 +39,8 @@ internal fun CloudLibrary(close: () -> Unit) {
     val history = revisions
     val first = history?.head?.isEmpty()==true
     val mismatch = history!=null && sync.lastHead != history.head
-    var desktopBooks by remember { mutableStateOf(false) }
+    val bookOwner = rememberDesktopBookOwner()
+    var desktopBooks by remember(bookOwner) { mutableStateOf(false) }
     var review by remember {mutableStateOf(false)}
     val pending=sync.pendingReview
     val verified = password.length in 10..256 && (!first || repeat == password)
@@ -118,7 +119,7 @@ internal fun CloudLibrary(close: () -> Unit) {
                     TextButton({running?.cancel()}) { Text("取消") }
                 }
             } else if (outcome.isNotBlank()) Notice(outcome)
-            OutlinedButton({ desktopBooks = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton({ desktopBooks = true }, enabled = !busy && bookOwner != null, modifier = Modifier.fillMaxWidth()) {
                 Text("授权电脑接收单本原书")
             }
             if (history != null) {
@@ -182,7 +183,9 @@ internal fun CloudLibrary(close: () -> Unit) {
             }
         }
     }
-    if (desktopBooks) DesktopBookSheet { desktopBooks = false }
+    if (desktopBooks) bookOwner?.let { owner ->
+        key(owner) { DesktopBookSheet(owner) { desktopBooks = false } }
+    }
     if(review && pending.isNotEmpty() && !mismatch) {
         val books by produceState<List<Volume>?>(null,pending) {
             value=ReaderStore.books(c).filter {it.id in pending && ProgressReview.enabled(it)}

@@ -1,8 +1,6 @@
 package site.litzs.pulse.data
 
 import android.util.Base64
-import java.io.DataInputStream
-import java.io.File
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -12,7 +10,6 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
-import java.util.zip.ZipInputStream
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -72,19 +69,6 @@ internal object DesktopBookBox {
             init(SecretKeySpec(key, "HmacSHA256"))
             doFinal(input)
         }
-
-    // Same per-object derivation as ArchiveCipher.choose. Only read a header
-    // after verifying the complete ciphertext against the authenticated index.
-    fun objectKey(file: File, ref: BlobId, master: ByteArray): ByteArray {
-        require(master.size == 32 && BlobId.identify(file) == ref)
-        val header = ByteArray(32)
-        ZipInputStream(file.inputStream().buffered()).use { zip ->
-            require(zip.nextEntry?.name == "litz-v1.enc")
-            DataInputStream(zip).readFully(header)
-        }
-        require(header.copyOf(8).contentEquals("LITZBAK1".toByteArray()))
-        return hmac(master, "litz-book-v1".toByteArray() + header)
-    }
 
     fun publicPoint(key: ECPublicKey): ByteArray {
         fun coordinate(n: BigInteger): ByteArray {

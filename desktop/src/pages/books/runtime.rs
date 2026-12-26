@@ -87,6 +87,10 @@ pub(crate) fn hex_id(s: &str, n: usize) -> bool {
 #[derive(Clone, Default)]
 pub(crate) struct Cancel(Arc<AtomicBool>);
 impl Cancel {
+    pub(super) fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
     pub fn check(&self) -> Result<(), String> {
         if self.0.load(Ordering::Acquire) {
             Err("操作已取消".into())
@@ -103,7 +107,7 @@ pub(crate) struct Job<T> {
 
 impl<T> Drop for Job<T> {
     fn drop(&mut self) {
-        self.cancel.0.store(true, Ordering::Release);
+        self.cancel.cancel();
     }
 }
 
@@ -530,6 +534,16 @@ pub(crate) struct Cache {
     secret: Arc<zeroize::Zeroizing<[u8; 32]>>,
 }
 
+const RECEIVE_PREFIX: &str = ".litz-receive-";
+const RECEIVE_MARKER: &str = ".receiving-v1";
+
+// Keep the advisory lock until the prepared book is either installed or
+// discarded. The lock handle drops before TempDir on both desktop platforms.
+pub(super) struct ReceivingDir {
+    _lease: std::fs::File,
+    dir: tempfile::TempDir,
+}
+
 impl Cache {
     pub fn open(store: &mut crate::shared::Store, dir: PathBuf, key: &str) -> Result<Self, String> {
         use ring::rand::{SecureRandom, SystemRandom};
@@ -608,20 +622,84 @@ impl Cache {
     }
     // A phone transfer prepares a normal encrypted cache in an isolated
     // directory on this volume. Dropping its handle removes unfinished files.
-    pub(super) fn staging(&self) -> Result<(tempfile::TempDir, Self), String> {
+    pub(super) fn staging(&self) -> Result<(ReceivingDir, Self), String> {
         let error = "无法准备书房临时目录";
         std::fs::create_dir_all(&self.dir).map_err(|_| error)?;
         if !self.dir.symlink_metadata().map_err(|_| error)?.file_type().is_dir() {
             return Err(error.into());
         }
-        let dir = tempfile::tempdir_in(&self.dir).map_err(|_| error)?;
+        let dir = tempfile::Builder::new()
+            .prefix(RECEIVE_PREFIX)
+            .rand_bytes(12)
+            .tempdir_in(&self.dir)
+            .map_err(|_| error)?;
+        let mut lease = std::fs::File::create_new(dir.path().join(RECEIVE_MARKER)).map_err(|_| error)?;
+        fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| error)?;
+        std::io::Write::write_all(&mut lease, b"v1").map_err(|_| error)?;
         let cache = Self {
             dir: dir.path().to_owned(),
             secret: self.secret.clone(),
         };
-        Ok((dir, cache))
+        Ok((ReceivingDir { _lease: lease, dir }, cache))
     }
-    pub(super) fn install(&self, dir: &tempfile::TempDir, hash: &str) -> Result<(), String> {
+
+    // Never guess ownership of an old generic temporary directory. Reap only
+    // marked, unlocked transfer directories, without following links.
+    pub(super) fn reap_received(&self) {
+        if !self.dir.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name.to_str().and_then(|s| s.strip_prefix(RECEIVE_PREFIX))
+                .is_some_and(|s| s.len() == 12 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+                || !entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                continue;
+            }
+            let marker = entry.path().join(RECEIVE_MARKER);
+            if !marker.symlink_metadata().is_ok_and(|m| m.file_type().is_file() && m.len() == 2) {
+                continue;
+            }
+            let Ok(mut lease) = std::fs::OpenOptions::new().read(true).write(true).open(&marker) else {
+                continue;
+            };
+            let mut version = [0u8; 2];
+            if fs2::FileExt::try_lock_exclusive(&lease).is_err()
+                || std::io::Read::read_exact(&mut lease, &mut version).is_err()
+                || &version != b"v1"
+            {
+                continue;
+            }
+            // A directory is created once and never reopened by a new transfer.
+            // Remove only the encrypted objects and atomic writes we created.
+            let path = entry.path();
+            let covers = path.join("covers");
+            for folder in [&covers, &path] {
+                if !folder.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+                    continue;
+                }
+                let Ok(files) = std::fs::read_dir(folder) else { continue };
+                for file in files.flatten() {
+                    let name = file.file_name();
+                    let Some(name) = name.to_str() else { continue };
+                    let pending = name.strip_prefix('.').and_then(|s| s.strip_suffix("-new"))
+                        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+                    if (pending || hex_id(name, 64)) && file.file_type().is_ok_and(|t| t.is_file()) {
+                        let _ = std::fs::remove_file(file.path());
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(covers);
+            drop(lease);
+            let _ = std::fs::remove_file(marker);
+            let _ = std::fs::remove_dir(path);
+        }
+    }
+
+    pub(super) fn install(&self, stage: &ReceivingDir, hash: &str) -> Result<(), String> {
+        let dir = &stage.dir;
         if !hex_id(hash, 64) || dir.path().parent() != Some(self.dir.as_path()) {
             return Err("原件目录无效".into());
         }

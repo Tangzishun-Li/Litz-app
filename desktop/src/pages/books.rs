@@ -82,7 +82,10 @@ impl Books {
         if !self.initialized {
             self.initialized = true;
             match Cache::open(cx.store, cx.store.dir().join("books"), "books.cache.key.v1") {
-                Ok(cache) => self.cache = Some(cache),
+                Ok(cache) => {
+                    cache.reap_received();
+                    self.cache = Some(cache);
+                }
                 Err(e) => {
                     self.invalid = true;
                     self.message = e;

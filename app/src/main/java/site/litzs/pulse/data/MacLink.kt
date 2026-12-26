@@ -61,6 +61,7 @@ internal fun macCheckTicket(held: MacStatus, latest: MacStatus): MacStatusCheck 
             unsupported = latest.unsupported,
             ticketId = held.ticketId,
             pendingIds = latest.pendingIds,
+            bookRequests = latest.bookRequests,
         ),
     )
 }
@@ -90,7 +91,11 @@ internal class MacDevice(
     val legacy: Boolean,
 ) {
     val label: String
-        get() = if (legacy) "旧绑定 · 保留原有只读范围" else grants.joinToString("、") { it.title }
+        get() = when {
+            legacy -> "旧绑定 · 保留原有只读范围"
+            grants.isEmpty() -> "已配对 · 无数据读取权限"
+            else -> grants.joinToString("、") { it.title }
+        }
 }
 
 // Deliberately no generated toString or serializable/saved state. The desktop gets
@@ -110,11 +115,13 @@ internal class MacStatus(
     val ticketId: String? = null,
     val pendingIds: Set<String>? = null,
     val cancelled: Int? = null,
+    val bookRequests: Boolean = false,
 )
 internal class MacLinkFailure(val hint: String) : Exception()
 
 internal class MacLink(
     val edge: String,
+    private val canRequestBooks: Boolean = true,
     private val send: suspend (String) -> String,
 ) {
     init { require(edge == ServiceRoutes.endpoint(edge)) }
@@ -127,7 +134,10 @@ internal class MacLink(
         device: String? = null,
         replaceId: String? = null,
         ticketId: String? = null,
+        booksOnly: Boolean = false,
     ): MacStatus {
+        require(!booksOnly || canRequestBooks && action == MacAction.ISSUE && grants.isEmpty())
+        require(action != MacAction.ISSUE || booksOnly || grants.isNotEmpty())
         require(action != MacAction.ISSUE || canIssue)
         require(replaceId == null || action == MacAction.ISSUE)
         require(ticketId == null || action == MacAction.CANCEL)
@@ -140,6 +150,7 @@ internal class MacLink(
         val body = JSONObject().put("v", 2).put("action", action.wire)
         if (action == MacAction.ISSUE) {
             body.put("grants", JSONArray(requested.map { it.wire }))
+            if (booksOnly) body.put("booksOnly", true)
             if (replaceId != null) body.put("replaceId", replaceId)
         }
         if (action == MacAction.CANCEL && ticketId != null) body.put("ticketId", ticketId)
@@ -159,7 +170,18 @@ internal class MacLink(
                     val devices = parseDevices(reply)
                     MacStatus(devices.isNotEmpty(), 0, devices = devices)
                 }
-                MacAction.ISSUE -> parseIssue(reply, requested)
+                MacAction.ISSUE -> {
+                    // Issuance has a single grants array. Extra capabilities may be
+                    // advertised, but a book-only receipt cannot grant extra categories.
+                    if (booksOnly) {
+                        if (reply.opt("booksOnly") != true || reply.opt("bookRequests") != true ||
+                            reply.keys().asSequence().any { it.endsWith("Grants") }
+                        ) throw MacLinkFailure("服务器未确认只申请书籍，未接受本次配对码。")
+                    } else if (reply.has("booksOnly")) {
+                        throw MacLinkFailure("配对码类型与选择不符，请刷新后重新核对。")
+                    }
+                    parseIssue(reply, requested)
+                }
                 MacAction.CANCEL -> parseCancel(reply)
                 MacAction.REVOKE -> parseRevoke(reply, device!!)
             }
@@ -203,7 +225,8 @@ internal class MacLink(
             throw MacLinkFailure("服务器返回的设备授权超出声明范围，未修改本机状态。")
         }
         return MacStatus(enabled, ends, devices = devices, pending = pending, legacy = legacy,
-            supported = supported, unsupported = unsupported, pendingIds = pendingIds)
+            supported = supported, unsupported = unsupported, pendingIds = pendingIds,
+            bookRequests = canRequestBooks && reply.opt("bookRequests") == true)
     }
 
     private fun parseIssue(reply: JSONObject, requested: Set<MacGrant>): MacStatus {
@@ -230,7 +253,8 @@ internal class MacLink(
         }
         val ticketId = parseIssueTicketId(reply)
         return MacStatus(false, ends, code, returned, pending = 1,
-            supported = supported, unsupported = unsupported, ticketId = ticketId)
+            supported = supported, unsupported = unsupported, ticketId = ticketId,
+            bookRequests = canRequestBooks && reply.opt("bookRequests") == true)
     }
 
     private fun parseCancel(reply: JSONObject): MacStatus {
@@ -340,13 +364,17 @@ internal class MacLink(
     }
 
     companion object {
-        fun from(settings: SettingsState): MacLink? {
+        fun from(settings: SettingsState, bookAccess: DesktopBookAccess? = null): MacLink? {
             val routes = ServiceProfile.routes
             if (!settings.servicesReady || !Seoul.supports(settings.pairing)) return null
-            return MacLink(routes.edge) { json ->
+            return MacLink(routes.edge, canRequestBooks = bookAccess != null) { json ->
                 withContext(Dispatchers.IO) {
                     check(ServiceProfile.routes == routes)
+                    val checkBooks = if (JSONObject(json).opt("booksOnly") == true)
+                        requireNotNull(bookAccess) else null
+                    checkBooks?.checkOwner()
                     val signed = PhoneIdentity.request(routes.edge, "/desktop/link", json.toByteArray())
+                    checkBooks?.checkOwner()
                     val response = suspendCancellableCoroutine<String> { wait ->
                         val call = Seoul.desktopCall(signed)
                         wait.invokeOnCancellation { call.cancel() }
@@ -361,6 +389,7 @@ internal class MacLink(
                         })
                     }
                     check(ServiceProfile.routes == routes)
+                    checkBooks?.checkOwner()
                     response
                 }
             }

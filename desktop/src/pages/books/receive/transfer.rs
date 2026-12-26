@@ -52,7 +52,7 @@ pub(super) struct Transfer {
 }
 
 pub(super) struct Ready {
-    pub dir: tempfile::TempDir,
+    pub dir: super::super::runtime::ReceivingDir,
     pub book: Book,
     pub expires: i64,
 }
@@ -60,6 +60,7 @@ pub(super) struct Ready {
 struct Partial {
     file: File,
     offset: usize,
+    checked: Sha256,
 }
 
 impl Partial {
@@ -67,6 +68,7 @@ impl Partial {
         Ok(Self {
             file: tempfile::tempfile().map_err(|_| STORAGE)?,
             offset: 0,
+            checked: Sha256::new(),
         })
     }
 
@@ -79,12 +81,17 @@ impl Partial {
         }
         cancel.check()?;
         self.file.write_all(&response[32..]).map_err(|_| STORAGE)?;
+        self.checked.update(&response[32..]);
         self.offset += expected;
         Ok(())
     }
 
     fn verify(&mut self, ticket: &Ticket, cancel: &Cancel) -> Result<(), String> {
-        if self.offset != ticket.size || self.file.metadata().map_err(|_| STORAGE)?.len() != ticket.size as u64 {
+        // Before requesting another block, recheck the interrupted file against
+        // the in-memory digest of all previously verified bytes.
+        if self.offset > ticket.size || (self.offset != ticket.size && self.offset % BLOCK != 0)
+            || self.file.metadata().map_err(|_| STORAGE)?.len() != self.offset as u64
+        {
             return Err(E_INVALID.into());
         }
         self.file.rewind().map_err(|_| STORAGE)?;
@@ -98,10 +105,16 @@ impl Partial {
             }
             hash.update(&buf[..count]);
         }
-        if hex::encode(hash.finalize()) != ticket.blob {
+        let digest = hash.finalize();
+        if digest != self.checked.clone().finalize()
+            || (self.offset == ticket.size && hex::encode(digest) != ticket.blob)
+        {
             return Err(E_INVALID.into());
         }
-        self.file.rewind().map_err(|_| STORAGE.into())
+        if self.offset == ticket.size {
+            self.file.rewind().map_err(|_| STORAGE)?;
+        }
+        Ok(())
     }
 }
 
@@ -130,10 +143,18 @@ impl Transfer {
 
     fn check(&self, cancel: &Cancel) -> Result<(), String> {
         cancel.check()?;
-        if now() >= self.registration.expires {
+        let time = now();
+        if time >= self.registration.expires || self.registration.expires > time + 1800 {
             return Err(E_DENIED.into());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn damage_partial(&mut self) {
+        let file = &mut self.partial.as_mut().unwrap().file;
+        file.rewind().unwrap();
+        file.write_all(b"bad").unwrap();
     }
 
     pub fn refresh(&mut self, api: &impl Api, cancel: &Cancel) -> Result<(), String> {
@@ -172,7 +193,10 @@ impl Transfer {
         let original = self.approved.as_ref().ok_or(E_DENIED)?;
         let ticket = &original.ticket;
         let reg = &self.registration;
-        if self.partial.is_none() {
+        if let Some(partial) = self.partial.as_mut() {
+            partial.verify(ticket, cancel)?;
+            self.check(cancel)?;
+        } else {
             self.partial = Some(Partial::new()?);
         }
         let partial = self.partial.as_mut().ok_or(STORAGE)?;

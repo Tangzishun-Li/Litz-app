@@ -21,9 +21,33 @@ import site.litzs.pulse.data.*
 /** Invoked by the registered ReadingLibraryTest, using only its sandbox volumes. */
 internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume) {
     val routes = ServiceRoutes.from("https://books.invalid")
-    assertTrue(DesktopBooks.inScope(true, routes.edge, routes))
-    assertFalse(DesktopBooks.inScope(false, routes.edge, routes))
-    assertFalse(DesktopBooks.inScope(true, "https://other.invalid", routes))
+    val scope = QuotaScope(Pairing(routes.hub, "synthetic", "", "", ""), "phone-a", 7L, 3)
+    val owner = requireNotNull(DesktopBookOwner.from(routes, scope, true, true))
+    assertNull(DesktopBookOwner.from(routes, scope, false, true))
+    assertNull(DesktopBookOwner.from(routes, scope, true, false))
+    assertNull(DesktopBookOwner.from(routes, scope.copy(pairing = null), true, true))
+    assertFalse(owner.matches(DesktopBookOwner.from(routes, scope.copy(binding = "phone-b"), true, true)))
+    assertFalse(owner.matches(DesktopBookOwner.from(routes.copy(), scope, true, true)))
+    val renewed = requireNotNull(DesktopBookOwner.from(routes, scope.copy(authEpoch = 8), true, true))
+    assertFalse(owner.matches(renewed))
+    var current: DesktopBookOwner? = null
+    var calls = 0
+    val delayed = DesktopBookAccess(owner, { current }) { _, _, _ ->
+        calls++
+        current = if (calls == 1) null else renewed
+        """{"v":1,"devices":[]}""".toByteArray()
+    }
+    val closed = DesktopBooks(c, delayed)
+    assertTrue(runCatching { closed.requests() }.exceptionOrNull() is LibraryIssue)
+    assertEquals(0, calls)
+    repeat(2) {
+        current = owner
+        assertTrue(runCatching { closed.requests() }.exceptionOrNull() is LibraryIssue)
+        assertTrue(runCatching { closed.requests() }.exceptionOrNull() is LibraryIssue)
+    }
+    assertEquals(2, calls)
+    val old = DesktopBooks(c, DesktopBookAccess(owner, { owner }) { _, _, _ -> throw LibraryHttp(404) })
+    assertTrue((runCatching { old.requests() }.exceptionOrNull() as LibraryIssue).detail.contains("原有同步"))
     assertTrue(DesktopBooks.eligible(a))
     assertFalse(DesktopBooks.eligible(a.copy(syncBook = false)))
     assertFalse(DesktopBooks.eligible(a.copy(secret = true)))
@@ -38,7 +62,8 @@ internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume)
         val source = BlobId.identify(ReaderStore.file(c, a.id))
         val ref = BlobId.identify(outer)
         val book = DesktopOriginal("a".repeat(64), ref, a.id, "txt", a.title, source.size)
-        val objectKey = box.objectKey(outer, ref, master)
+        val objectKey = DesktopBookFiles.verifiedKey(outer, book, source.id, master)
+        verifyBookPayloads(c, a, b, book, source.id, master, outer)
         assertFalse(master.contentEquals(objectKey))
         fun pair() = KeyPairGenerator.getInstance("EC").run {
             initialize(ECGenParameterSpec("secp256r1"))
@@ -112,10 +137,160 @@ internal suspend fun verifyDesktopBookApproval(c: Context, a: Volume, b: Volume)
             }
             assertArrayEquals("PK".toByteArray(), decrypted.copyOf(2))
         }
+        verifyApprovalFlow(c, a, b, win, owner, renewed, master, outer)
+        objectKey.fill(0)
         outer.appendBytes(byteArrayOf(1))
-        assertTrue(runCatching { box.objectKey(outer, ref, master) }.isFailure)
+        assertTrue(runCatching { DesktopBookFiles.verifiedKey(outer, book, source.id, master) }.isFailure)
     } finally {
         outer.delete()
         master.fill(0)
+    }
+}
+
+private suspend fun verifyBookPayloads(
+    c: Context, a: Volume, b: Volume, book: DesktopOriginal, hash: String, master: ByteArray, valid: File,
+) {
+    val cache = java.nio.file.Files.createTempDirectory(c.cacheDir.toPath(), "book-test-").toFile()
+    try {
+        val abandoned = File(cache, "approval-1234.clear").apply { writeText("合成旧目录") }
+        val unrelated = File(cache, "reader-5678.clear").apply { writeText("其他模块") }
+        DesktopBookFiles.temporary(cache, ".clear") { active ->
+            active.writeText("核对中")
+            DesktopBookFiles.reap(cache)
+            assertFalse(abandoned.exists())
+            assertTrue(active.isFile && unrelated.isFile)
+        }
+        assertEquals(listOf(unrelated), cache.listFiles()!!.toList())
+        unrelated.delete()
+        val wrong = File(cache, "fixture.blob")
+        suspend fun reject() {
+            val candidate = book.copy(file = BlobId.identify(wrong))
+            assertTrue(runCatching { DesktopBookFiles.verifiedKey(wrong, candidate, hash, master) }.isFailure)
+            assertEquals(listOf(wrong), cache.listFiles()!!.toList())
+        }
+        LibraryBooks.saveOriginal(c, b, wrong, master)
+        reject() // B is a valid authenticated object referenced by A.
+        val bytes = ReaderStore.file(c, a.id).readBytes()
+        for (variant in listOf("wrong hash", "wrong name", "too long", "extra")) {
+            wrong.outputStream().use { dst ->
+                ArchiveCipher.seal(dst, CharArray(0), master) { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry(if (variant == "wrong name") "other" else "original"))
+                    zip.write(if (variant == "wrong hash") ByteArray(bytes.size) else bytes)
+                    if (variant == "too long") zip.write(0)
+                    zip.closeEntry()
+                    if (variant == "extra") {
+                        zip.putNextEntry(java.util.zip.ZipEntry("extra"))
+                        zip.closeEntry()
+                    }
+                }
+            }
+            reject()
+        }
+        wrong.writeBytes(valid.readBytes().dropLast(8).toByteArray())
+        reject()
+        val payload = ZipInputStream(valid.inputStream()).use { zip ->
+            requireNotNull(zip.nextEntry)
+            zip.readBytes()
+        }
+        for (content in listOf(payload.copyOf(payload.size - 20),
+            payload.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() })) {
+            java.util.zip.ZipOutputStream(wrong.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("litz-v1.enc"))
+                zip.write(content)
+                zip.closeEntry()
+            }
+            reject() // Fresh outer ZIP and digest, but missing or invalid final authenticated segment.
+        }
+        wrong.delete()
+        assertTrue(runCatching {
+            DesktopBookFiles.verifiedKey(valid, book.copy(length = Long.MAX_VALUE), hash, master)
+        }.isFailure)
+        assertTrue(cache.listFiles()!!.isEmpty())
+    } finally {
+        cache.listFiles()?.forEach { it.delete() }
+        cache.delete()
+    }
+}
+
+private suspend fun verifyApprovalFlow(
+    c: Context, a: Volume, b: Volume, request: BookRequest, owner: DesktopBookOwner,
+    renewed: DesktopBookOwner, master: ByteArray, original: File,
+) {
+    val password = "synthetic-books-only"
+    val target = request.copy(expires = System.currentTimeMillis() / 1000 + 1700)
+    val index = File.createTempFile("synthetic-", ".index", c.cacheDir)
+    val swapped = File.createTempFile("synthetic-", ".blob", c.cacheDir)
+    try {
+        LibraryBooks.saveOriginal(c, b, swapped, master)
+        for (payload in listOf(swapped, original)) {
+            val ref = BlobId.identify(payload)
+            val row = JSONObject().put("id", a.id).put("kind", a.kind).put("title", a.title)
+                .put("at", 1).put("file", ref.json())
+            val root = JSONObject().put("version", 2).put("key", DesktopBookBox.encode(master))
+                .put("books", org.json.JSONArray().put(row))
+            LibraryBooks.saveIndex(index, root, password.toCharArray())
+            val head = BlobId.identify(index)
+            var current: DesktopBookOwner? = owner
+            var approvals = 0
+            var revoked = false
+            var changeDuringBlock = false
+            val access = DesktopBookAccess(owner, { current }) { path, body, _ ->
+                when (path) {
+                    "/library/status" -> JSONObject().put("head", head.id).put("block", DesktopBookAccess.BLOCK)
+                        .put("versions", org.json.JSONArray().put(JSONObject().put("head", head.id)
+                            .put("size", head.size))).toString().toByteArray()
+                    "/library/get/" + head.id + "/0" -> index.readBytes()
+                    "/library/get/" + ref.id + "/0" -> {
+                        if (changeDuringBlock) current = renewed
+                        payload.readBytes()
+                    }
+                    "/library/desktop-books" -> {
+                        val command = JSONObject(requireNotNull(body).decodeToString())
+                        val result = JSONObject().put("v", 1)
+                        when (command.getString("action")) {
+                            "list" -> {
+                                val rows = org.json.JSONArray()
+                                if (!revoked) rows.put(JSONObject().put("device", target.device)
+                                    .put("session", target.session).put("public", target.publicKey)
+                                    .put("expires", target.expires))
+                                result.put("devices", rows)
+                            }
+                            "allow" -> {
+                                approvals++
+                                check(!revoked && command.getString("blob") == ref.id)
+                                result.put("session", target.session)
+                            }
+                            "revoke" -> {
+                                revoked = true
+                                result.put("session", target.session)
+                            }
+                            else -> error("Unexpected action")
+                        }
+                        result.toString().toByteArray()
+                    }
+                    else -> error("Unexpected path")
+                }
+            }
+            val api = DesktopBooks(c, access)
+            val chosen = api.books(password).single()
+            if (payload == swapped) {
+                assertTrue(runCatching { api.allow(target, chosen, password, true) }.isFailure)
+                assertEquals(0, approvals)
+            } else {
+                changeDuringBlock = true
+                assertTrue(runCatching { api.allow(target, chosen, password, true) }.exceptionOrNull() is LibraryIssue)
+                assertEquals(0, approvals)
+                current = owner
+                changeDuringBlock = false
+                api.allow(target, chosen, password, true)
+                api.revoke(target.copy(file = ref, head = head.id))
+                assertTrue(revoked && api.requests().isEmpty())
+                assertTrue(runCatching { api.allow(target, chosen, password, true) }.isFailure)
+                assertEquals(1, approvals)
+            }
+        }
+    } finally {
+        index.delete()
+        swapped.delete()
     }
 }
