@@ -465,6 +465,14 @@ class GalleryTest {
         ui.waitUntil(10_000) {ui.onAllNodesWithText("海边三重奏").fetchSemanticsNodes().isNotEmpty()}
         capture("albums")
         ui.onNodeWithTag("music-tab-2").performClick()
+        // Wait for the paired default before selecting Phone. Only search the local fixtures.
+        ui.waitUntil(10_000) {
+            ui.onAllNodes(hasContentDescription("在全部搜索") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("手机").assertIsDisplayed().performClick()
+        ui.waitUntil(10_000) {
+            ui.onAllNodes(hasContentDescription("在手机搜索") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
         ui.onNodeWithTag("music-finder-query").performTextInput("潮汐")
         ui.onNodeWithContentDescription("在手机搜索").performClick()
         ui.waitUntil(10_000) {ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().size>=2}
