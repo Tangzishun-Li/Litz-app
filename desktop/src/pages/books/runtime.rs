@@ -614,6 +614,7 @@ impl Cache {
 #[derive(Clone)]
 pub(crate) enum Picture {
     Archive(Arc<Vec<u8>>, String),
+    Pdf(super::pdf::Pages, usize),
     Cover(Cache, String),
     Online(Url, Cache),
 }
@@ -622,6 +623,15 @@ impl Picture {
     fn load(self, cancel: Cancel, large: bool) -> Result<ColorImage, String> {
         let size = if large { 1800 } else { 240 };
         match self {
+            Picture::Pdf(pages, page) => {
+                cancel.check()?;
+                let image = pages.render(page, size)?;
+                cancel.check()?;
+                Ok(ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                ))
+            }
             Picture::Archive(bytes, member) => {
                 decode_bitmap(&content::picture(&bytes, &member)?, size)
             }

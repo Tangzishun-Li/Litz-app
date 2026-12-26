@@ -77,7 +77,7 @@ fn section(id: &str, kind: &str, d: &Document, page: usize) -> String {
             &digest(format!("{}|{}|{}|{}", id, d.chapters.len(), page, leaf.title).as_bytes())
                 [..32]
         ),
-        "EPUB" | "CBZ" if safe_section(&leaf.key) => leaf.key.clone(),
+        "EPUB" | "CBZ" | "PDF" if safe_section(&leaf.key) => leaf.key.clone(),
         _ => String::new(),
     }
 }

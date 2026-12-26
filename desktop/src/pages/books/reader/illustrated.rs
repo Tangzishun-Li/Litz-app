@@ -247,18 +247,20 @@ impl Session {
         let mut missing = None;
         self.images.options = opt;
         self.images.stride = step;
-        if let Some(archive) = self.doc.archive.as_ref() {
+        if self.doc.pdf.is_some() || self.doc.archive.is_some() {
             for i in self.page..self.page + count {
                 let Some((_, member, _)) = self.doc.chapters[i].pictures.first() else {
                     continue;
                 };
                 let key = format!("{}:{member}", self.id);
-                let tex = pictures.load(
-                    ui.ctx(),
-                    &key,
-                    true,
-                    Picture::Archive(archive.clone(), member.clone()),
-                );
+                let source = if let Some(pdf) = self.doc.pdf.as_ref() {
+                    Picture::Pdf(pdf.clone(), i)
+                } else if let Some(archive) = self.doc.archive.as_ref() {
+                    Picture::Archive(archive.clone(), member.clone())
+                } else {
+                    continue;
+                };
+                let tex = pictures.load(ui.ctx(), &key, true, source);
                 if let Some(tex) = tex {
                     let size = fit(tex.size_vec2(), slot, opt);
                     pages.push((tex, size));
@@ -280,7 +282,7 @@ impl Session {
                         {
                             pictures.retry(&key);
                         }
-                    } else if self.doc.archive.is_none() {
+                    } else if self.doc.archive.is_none() && self.doc.pdf.is_none() {
                         ui.weak("请重新打开原书。");
                     } else {
                         ui.spinner();

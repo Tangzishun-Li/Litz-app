@@ -45,6 +45,8 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 
 ## EPUB 与其他格式
 
+桌面 PDF 入口使用系统自带的 Windows.Data.Pdf 和 Core Graphics。绑定版本、来源与许可见[桌面组件清单](../desktop/docs/open-source.md)。
+
 | 组件 | 使用与修改 | 许可 |
 | --- | --- | --- |
 | [Readium Kotlin Toolkit 3.3.0](https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0) | 直接依赖 shared 和 streamer，以离线 HTTP 实现解析 EPUB 的出版物结构、元数据、目录、封面引用和阅读顺序。接入点为 [EpubLibrary.kt](../app/src/main/java/site/litzs/pulse/reader/EpubLibrary.kt) | [BSD 3-Clause](../app/src/main/assets/licenses/Readium-BSD-3-Clause.txt) |
