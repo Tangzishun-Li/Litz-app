@@ -49,7 +49,8 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale
         val compact = scale > 1.3f || maxWidth < (185 * scale + 124).dp
-        val brief = scale > 1.3f || maxWidth < (140 * scale + 103).dp
+        val brief = maxWidth < (152 * scale + 119).dp
+        val tiny = maxWidth < (143 * scale + 98).dp
         val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
         Row(Modifier.fillMaxWidth().padding(start = if (compact) 8.dp else 16.dp, end = 8.dp)
             .heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -57,7 +58,12 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
                 IconButton(back) { Glyph(Mark.BACK, Tide, 21.dp, "返回音乐首页") }
                 Strong(titles[tab], 21, modifier = Modifier.weight(1f))
             } else {
-                listOf("首页", "曲库", if (brief) "搜索" else "搜索音乐").forEachIndexed { i, title ->
+                val first = when {
+                    tiny -> "歌单"
+                    brief -> "歌单下载"
+                    else -> "歌单与下载"
+                }
+                listOf(first, "本机", "在线听").forEachIndexed { i, title ->
                     val chosen = tab == 4 + i
                     val progress by animateFloatAsState(if (chosen) 1f else 0f, label = "音乐导航")
                     Column(Modifier.clip(RoundedCornerShape(16.dp)).testTag("music-tab-" + i)
@@ -65,7 +71,7 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
                         .clickable { doors.choose(4 + i) }.widthIn(min = 48.dp)
                         .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 7.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(title, fontSize = (16 + (if (compact) 2 else 5) * progress).sp,
+                        Text(title, fontSize = ((if (tiny) 14 else 16) + (if (compact) 2 else 5) * progress).sp,
                             fontWeight = FontWeight.Bold, color = lerp(Quiet, Print, progress),
                             lineHeight = 30.sp, maxLines = 1)
                         Spacer(Modifier.height(3.dp).width((21 * progress).dp).background(Tide, CircleShape))
