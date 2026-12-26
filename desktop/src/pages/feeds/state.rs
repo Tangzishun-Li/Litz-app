@@ -291,6 +291,7 @@ pub(super) struct Preferences {
     pub font: f32,
     pub spacing: f32,
     pub width: f32,
+    pub fit_width: bool,
     pub minutes: u32,
     pub images: bool,
     pub supplement: bool,
@@ -302,7 +303,8 @@ impl Default for Preferences {
         Self {
             font: 19.,
             spacing: 1.55,
-            width: 740.,
+            width: 960.,
+            fit_width: false,
             minutes: 0,
             images: true,
             supplement: true,
