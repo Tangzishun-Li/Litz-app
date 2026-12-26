@@ -247,7 +247,7 @@ impl Music {
         self.started = false;
         self.follow = true;
         self.drag_ms = None;
-        self.db.hidden = false;
+        self.begin_playback();
         let profile = self
             .remote
             .profile

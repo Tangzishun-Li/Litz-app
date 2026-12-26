@@ -417,6 +417,7 @@ impl Music {
                 self.go(Tab::Queue);
             }
             if self.db.hidden && ui.button("显示播放条").clicked() {
+                self.player_session = true;
                 self.db.hidden = false;
                 self.dirty = true;
             }
@@ -530,7 +531,6 @@ impl Music {
                 }
             }
         });
-        self.player_page = !has_global && self.panel.is_none() && self.tab == Tab::Player;
         self.save(cx);
     }
 
