@@ -65,7 +65,7 @@ pub(super) struct Hit {
     pub source: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Serial {
     pub base: String,
     pub address: String,
@@ -344,7 +344,10 @@ impl Source {
         let mut seen = BTreeSet::new();
         let mut list = Vec::new();
         let mut budget = 2 << 20;
-        for row in html.select(&css(&self.chapters)?).take(6000) {
+        for (i, row) in html.select(&css(&self.chapters)?).enumerate() {
+            if i >= 6000 {
+                return Err("目录超过 6000 章，保留现有目录".into());
+            }
             let name: String = extract(row, &self.heading)?.chars().take(180).collect();
             let link = extract(row, &self.link)?;
             if name.is_empty() || link.is_empty() {

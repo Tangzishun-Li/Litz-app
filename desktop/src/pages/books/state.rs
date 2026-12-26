@@ -108,6 +108,7 @@ pub(super) struct Book {
     pub position: Position,
     pub marks: Vec<Bookmark>,
     pub web: Option<super::catalog::Serial>,
+    pub track: super::serial::Tracking,
 }
 
 impl Book {
@@ -193,6 +194,7 @@ pub(super) struct Shelf {
     pub last: String,
     pub rules: Vec<super::catalog::Source>,
     pub library: super::subscriptions::Library,
+    pub serial: super::serial::Options,
     pub search_scope: super::discovery::Scope,
     pub groups: Vec<super::catalog::GroupRule>,
     pub orphans: BTreeMap<String, Position>,
