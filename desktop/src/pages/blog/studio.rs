@@ -1,5 +1,6 @@
 //! Origin-bound Studio protocol. Only interactive password / one-time code login is
 //! supported here. A desktop never imports a phone signing key or session.
+use super::topics::{Submission, Topic};
 use reqwest::{header, redirect::Policy, Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -237,6 +238,7 @@ impl Session {
         payload: Option<Value>,
     ) -> Reply<(Value, Option<Zeroizing<String>>)> {
         let login = path == "/login";
+        let topics = path == "/repo-topics" || path.starts_with("/repo-topics/");
         let url = format!("{}/api/studio{path}", self.site);
         // No ambient cookies, redirects, repeated writes or cross-site login fallbacks.
         let builder = Client::builder()
@@ -276,6 +278,9 @@ impl Session {
             .map_err(|_| "站点未确认请求，请先核对站点文档和网络")?;
         match response.status().as_u16() {
             200..=299 => {}
+            400 | 422 if topics => return Err("请检查仓库名、评分、标签和链接格式。".into()),
+            404 if topics => return Err("未找到选题或站点尚未支持选题工作台。".into()),
+            409 if topics => return Err("仓库重复或版本冲突。请刷新选题，核对后再保存。".into()),
             400 => return Err("请检查标题、链接名和目录。发布后的链接不能修改".into()),
             401 if login => return Err("密码或动态码不正确".into()),
             401 => {
@@ -312,11 +317,32 @@ impl Session {
         if path == "/logout" && body.is_empty() {
             return Ok((json!({}), None));
         }
-        let data: Value = serde_json::from_slice(&body).map_err(|_| FORMAT)?;
+        let invalid = if topics {
+            "无法读取站点返回的选题，请核对工作室版本。"
+        } else {
+            FORMAT
+        };
+        let data: Value = serde_json::from_slice(&body).map_err(|_| invalid)?;
         if !data.is_object() {
-            return Err(FORMAT.into());
+            return Err(invalid.into());
         }
         Ok((data, cookie))
+    }
+
+    pub async fn topics(&self) -> Reply<Vec<Topic>> {
+        let (data, _) = self.request(Method::GET, "/repo-topics", None).await?;
+        Ok(Topic::list(data)?)
+    }
+
+    pub async fn save_topic(&self, change: Submission) -> Reply<Topic> {
+        let (method, path) = match change.target() {
+            Some(id) => (Method::PUT, format!("/repo-topics/{id}")),
+            None => (Method::POST, "/repo-topics".into()),
+        };
+        let (data, _) = self
+            .request(method, &path, Some(change.body.clone()))
+            .await?;
+        Ok(change.accepted(data)?)
     }
 
     fn path(&self, article: &Article) -> Reply<String> {
@@ -410,6 +436,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::blog::topics::tests as fixture;
     use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig, ServerConnection, StreamOwned};
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -463,6 +490,11 @@ mod tests {
                 ("PUT", "/documents/demo-7"),
                 ("GET", "/documents"),
                 ("GET", "/documents"),
+                ("POST", "/repo-topics"),
+                ("GET", "/repo-topics"),
+                ("PUT", "/repo-topics/00112233-4455-4677-8899-aabbccddeeff"),
+                ("PUT", "/repo-topics/00112233-4455-4677-8899-aabbccddeeff"),
+                ("POST", "/repo-topics"),
                 ("POST", "/logout"),
             ]
             .into_iter()
@@ -548,6 +580,24 @@ mod tests {
                         extra = "Location: /should-not-follow\r\n";
                         json!({})
                     }
+                    10 => {
+                        assert_eq!(data, json!({"repo":"Demo/Example","source":"stars"}));
+                        fixture::created()
+                    }
+                    11 => {
+                        assert!(data.is_null());
+                        json!({"schema":1,"items":[fixture::item(1)]})
+                    }
+                    12 => {
+                        assert_eq!(data, json!({"version":1,"selected":true}));
+                        let mut reply = fixture::item(2);
+                        reply["selected"] = json!(true);
+                        reply
+                    }
+                    13 | 14 => {
+                        code = "409 Conflict";
+                        json!({"error":"private value"})
+                    }
                     _ => json!({}),
                 }
                 .to_string();
@@ -596,6 +646,21 @@ mod tests {
             other.site = "https://example.invalid".into();
             assert!(session.submit(&other, true).await.is_err());
             assert!(session.read(&other).await.is_err());
+            let created = session.save_topic(fixture::create()).await.unwrap();
+            let mut list = session.topics().await.unwrap();
+            assert_eq!(list.len(), 1);
+            let selected = session
+                .save_topic(fixture::select(list.remove(0)))
+                .await
+                .unwrap();
+            assert_eq!(selected.version, 2);
+            for request in [fixture::select(created), fixture::create()] {
+                let conflict = session.save_topic(request).await.err().unwrap();
+                assert!(
+                    conflict.message.contains("冲突")
+                        && !conflict.message.contains("private value")
+                );
+            }
             session.logout().await.unwrap();
         });
         worker.join().unwrap();

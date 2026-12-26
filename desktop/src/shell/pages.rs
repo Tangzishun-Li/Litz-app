@@ -79,7 +79,7 @@ impl Page {
                 "blog",
                 "博客工作室",
                 "撰写文章，整理草稿",
-                "写作 编辑 发布 studio",
+                "写作 编辑 发布 studio 选题工作台 下期 github 雷达",
             ),
             Ledger => (
                 "ledger",
