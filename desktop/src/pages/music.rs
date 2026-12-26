@@ -3,6 +3,7 @@
 mod art;
 mod backup;
 mod bridge;
+mod catalog;
 mod controls;
 mod details;
 mod files;
@@ -198,6 +199,7 @@ pub struct Music {
     words: art::Words,
     tab: Tab,
     previous: Vec<Tab>,
+    home_lookup: Zeroizing<String>,
     search: String,
     page_queries: HashMap<Tab, String>,
     view: ViewSalt,
@@ -321,6 +323,7 @@ impl Music {
         self.panel = None;
         self.search.zeroize();
         self.search.clear();
+        self.home_lookup.zeroize();
         for query in self.page_queries.values_mut() {
             query.zeroize();
         }
@@ -337,6 +340,9 @@ impl Music {
         if self.tab == Tab::Cloud && dest != Tab::Cloud {
             self.share = Default::default();
             self.cloud.leave();
+        }
+        if dest != Tab::Home {
+            self.home_lookup.zeroize();
         }
         if self.tab == Tab::Nas && dest != Tab::Nas {
             self.remote.selected = None;
@@ -386,6 +392,15 @@ impl Music {
             return true;
         }
         if self.tab == Tab::Cloud {
+            if let Some(panel) = self.cloud.catalog.take() {
+                if !panel.from_home {
+                    return true;
+                }
+                if let Some(page) = self.previous.pop() {
+                    self.set_page(page);
+                    return true;
+                }
+            }
             if self.cloud.backup.take().is_some() {
                 return true;
             }

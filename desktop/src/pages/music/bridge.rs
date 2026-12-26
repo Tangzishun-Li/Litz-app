@@ -62,6 +62,24 @@ pub(super) struct Song {
     provider: String,
 }
 impl Song {
+    pub(super) fn station(
+        title: String,
+        artist: String,
+        album: String,
+        seconds: u64,
+        provider: String,
+    ) -> Option<Self> {
+        let song = Self {
+            kind: "station".into(),
+            title,
+            artist,
+            album,
+            seconds,
+            reference: String::new(),
+            provider,
+        };
+        song.valid().then_some(song)
+    }
     fn from_local(t: &Track) -> Outcome<Self> {
         let (kind, reference) = match &t.source {
             Source::Online => return Err(PRIVATE),

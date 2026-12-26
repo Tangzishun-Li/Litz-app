@@ -532,6 +532,9 @@ impl Music {
 
     pub(super) fn cloud_page(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         self.cloud.enter(cx.store);
+        if self.catalog_page(ui, cx.store) {
+            return;
+        }
         if self.cloud.backup_page(ui, cx.store) {
             return;
         }
@@ -573,6 +576,9 @@ impl Music {
                         .clicked()
                     {
                         refresh = true;
+                    }
+                    if !busy && link(ui, "找歌下载").clicked() {
+                        self.cloud.catalog = Some(catalog::Panel::new(false));
                     }
                 });
                 if let Some(message) = self.cloud.message {
