@@ -72,8 +72,7 @@ internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TopicStage.entries.forEach { stage ->
                 FilterChip(fields.stage == stage, {
-                    update(fields.copy(stage = stage, tried = fields.tried || stage == TopicStage.TRIED,
-                        selected = fields.selected && stage != TopicStage.ARCHIVED))
+                    update(fields.copy(stage = stage).withStageRules())
                 }, { Text(stage.label) }, enabled = enabled)
             }
         }
@@ -114,7 +113,7 @@ internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
         state.warning.isNotBlank() -> state.warning
         !needsRead && differentId -> "站点没有匹配的选题编号。本机副本会保留，请核对站点。"
         !needsRead && conflict -> "此仓库已有第 ${latest?.version} 版。请先逐项对照。"
-        else -> fields.error
+        else -> fields.forStudio().error
     }
     if (problem != null) Small(problem, Copper, lines = 4)
     else if (state.notice.isNotEmpty()) Small(state.notice, Tide, lines = 2)
@@ -132,7 +131,7 @@ internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
                     conflict -> compare = true
                     else -> send = draft
                 }
-            }, enabled = enabled && (read || conflict || fields.error == null),
+            }, enabled = enabled && (read || conflict || fields.forStudio().error == null),
                 modifier = Modifier.weight(1.25f).heightIn(min = 48.dp).testTag("topic-sync")) {
                 Text(when {
                     state.busy -> "处理中"
@@ -236,7 +235,7 @@ private fun TopicComparison(draft: TopicDraft, latest: TopicDraft, close: () -> 
         if (differences.isNotEmpty()) Button({
             val merged = latest.fields.json()
             choices.filterValues { it }.keys.forEach { merged.put(it, local.get(it)) }
-            apply(latest.copy(fields = TopicFields.parse(merged), local = draft.local))
+            apply(latest.copy(fields = TopicFields.parse(merged).withStageRules(), local = draft.local))
         }, enabled = choices.size == differences.size, modifier = Modifier.fillMaxWidth()) {
             Text("应用到本机  ·  ${choices.size} / ${differences.size}")
         }

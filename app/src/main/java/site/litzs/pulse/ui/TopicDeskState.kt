@@ -53,6 +53,8 @@ internal class TopicDeskState(
     var query by mutableStateOf("")
 
     private fun current() = BlogStudio.active === studio && Part.BLOG.enabled(app)
+    private fun visible(rows: List<TopicDraft>) =
+        if (studio?.topicPermission?.value?.denied == true) rows.filter { it.id.isEmpty() } else rows
 
     private fun work(network: Boolean = false, block: suspend () -> Unit) {
         if (busy || !current()) return
@@ -65,6 +67,7 @@ internal class TopicDeskState(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if ((e as? StudioError)?.status == 403) denyTopics()
                 if ((e as? StudioError)?.status == 409) refreshRequired = true
                 warning = (e as? StudioError)?.message ?: if (network)
                     "无法确认站点结果，请检查网络和站点版本，重新读取后再试。"
@@ -85,13 +88,28 @@ internal class TopicDeskState(
             warning = "已停止等待。操作可能已送达，请重新读取站点确认。"
         }
         val edit = editor ?: return
-        if (edit.dirty) topicDraftScope.launch { autoSave(edit) }
+        if (edit.dirty) topicDraftScope.launch { autoSave(edit, closing = true) }
+    }
+
+    fun denyTopics() {
+        refreshRequired = true
+        remote = null
+        local = local?.filter { it.id.isEmpty() }
+        val edit = editor
+        if (edit != null && edit.value.id.isNotEmpty()) {
+            editor = null
+            page = TopicPage.LIST
+            if (edit.dirty) topicDraftScope.launch { autoSave(edit, closing = true) }
+        }
+        notice = ""
+        warning = "当前会话没有选题权限，请检查站点授权后重新读取。"
     }
 
     fun load(seed: TopicDraft?) = work {
         val list = drafts.list(studio?.site)
         if (!current()) return@work
-        local = list
+        local = visible(list)
+        if (studio?.topicPermission?.value?.denied == true) denyTopics()
         if (seed != null) pick(seed.repo, seed.source)
     }
 
@@ -99,8 +117,14 @@ internal class TopicDeskState(
         val session = studio ?: return@work
         refreshRequired = true
         val list = session.topics(app)
+        val pending = drafts.list(session.site)
         currentCoroutineContext().ensureActive()
         if (!current()) return@work
+        if (session.topicPermission.value.denied) {
+            denyTopics()
+            return@work
+        }
+        local = pending
         remote = list
         refreshRequired = false
         editor?.let { open ->
@@ -123,21 +147,31 @@ internal class TopicDeskState(
         edit(pending ?: existing?.draft ?: TopicDraft(repo, source, site = studio?.site.orEmpty()))
     }
 
-    private suspend fun store(edit: TopicEdit, remove: Boolean = false) = edit.lock.withLock {
+    private suspend fun store(edit: TopicEdit, remove: Boolean = false, acknowledged: TopicDraft? = null,
+                              closing: Boolean = false) = edit.lock.withLock {
         if (edit.discarded) return@withLock
+        if (acknowledged != null) check(current() && editor === edit &&
+            edit.value == acknowledged && edit.stored == acknowledged)
+        // A user can discard before the first debounce fires. Even with no disk entry, close
+        // this editor under its lock so a queued lifecycle flush cannot resurrect the draft.
+        if (remove && edit.stored == null) {
+            edit.discarded = true
+            return@withLock
+        }
         val next = if (remove) null else edit.value
         // Never cancel between committing the atomic file and advancing our optimistic token.
         withContext(NonCancellable) {
-            drafts.replace(edit.stored, next)
+            if (closing && next != null) drafts.retainEdit(edit.stored, next, studio?.site)
+            else drafts.replace(edit.stored, next)
             edit.stored = next
             edit.discarded = remove
-            if (current()) local = listOfNotNull(next) + local.orEmpty().filterNot { it.local == edit.value.local }
+            if (current()) local = visible(listOfNotNull(next) + local.orEmpty().filterNot { it.local == edit.value.local })
         }
     }
 
-    suspend fun autoSave(edit: TopicEdit) {
+    suspend fun autoSave(edit: TopicEdit, closing: Boolean = false) {
         try {
-            if (edit.dirty && !edit.discarded) store(edit)
+            if (edit.dirty) store(edit, closing = closing)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -191,7 +225,7 @@ internal class TopicDeskState(
         remote = listOf(result) + snapshot.filterNot { it.draft.id == result.draft.id }
         refreshRequired = false
         try {
-            store(edit, remove = true)
+            store(edit, remove = true, acknowledged = upload)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

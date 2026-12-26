@@ -50,6 +50,10 @@ internal fun TopicDesk(seed: TopicDraft? = null, close: () -> Unit) {
     val list = rememberLazyListState()
     val editing = state.editor
     LaunchedEffect(state) { state.load(seed) }
+    if (studio != null) {
+        val access by studio.topicPermission.collectAsStateWithLifecycle()
+        LaunchedEffect(access) { if (access.denied) state.denyTopics() }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.stop() }
     DisposableEffect(state) { onDispose { state.stop() } }
     fun back() {

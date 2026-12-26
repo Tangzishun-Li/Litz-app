@@ -263,7 +263,7 @@ private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
     val github = item.origin == Origin.GITHUB
     val repo = if (github && saved && !item.key.startsWith("past:") && Part.BLOG in LocalParts.current)
         TopicSources.repo(item.url) else null
-    var planning by remember(item) { mutableStateOf(false) }
+    var planning by remember(item, repo) { mutableStateOf(false) }
     if (planning && repo != null) TopicDesk(remember(repo) { TopicDraft(repo, TopicSource.STARS) }) { planning = false }
     fun open(suffix: String = "") {
         val normal = ShareLinks.parse(item.url, item.imported)

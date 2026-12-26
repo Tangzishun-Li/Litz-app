@@ -69,7 +69,7 @@ class RepoTopicTest {
             requests += r
             val value = when (r.method) {
                 "GET" -> JSONObject().put("schema", schema).put("items", JSONArray().put(topic(1)))
-                "PUT" -> topic(2)
+                "PUT" -> topic(2).put("score", JSONObject.NULL)
                 else -> topic(1)
             }
             reply(r, value, code)
@@ -86,6 +86,7 @@ class RepoTopicTest {
         val saved = studio.saveTopic(ctx, fresh).draft
         val updated = studio.saveTopic(ctx, saved.copy(fields = fields.copy(score = null))).draft
         assertEquals(2, updated.version)
+        assertNull(updated.fields.score)
         assertEquals(listOf("GET", "POST", "PUT"), requests.map { it.method })
         assertTrue(requests.all { it.header("Cookie") == "studio_session=fixture" && it.header("Origin") == site &&
             it.header("X-Studio") == "1" && it.url.host == "studio.example.invalid" })
@@ -171,6 +172,7 @@ class RepoTopicTest {
         }.build()
         val first = BlogStudio.create(site, engine)
         val second = BlogStudio.create("https://second.example.invalid", engine)
+        val closing = TopicDraft("Demo/BeforeStop", TopicSource.STARS, site = second.site)
         try {
             store.replace(null, initial)
             store.replace(initial, next)
@@ -184,16 +186,77 @@ class RepoTopicTest {
             release.countDown()
             assertTrue(pending.await().isFailure)
             assertSame(second, BlogStudio.active)
+            val state = TopicDeskState(ctx, this, second)
+            state.edit(closing)
+            val edit = checkNotNull(state.editor)
+            edit.value = closing.copy(fields = fields)
+            assertNull(edit.stored)
             Part.BLOG.change(ctx, false)
+            state.stop()
+            withTimeout(8_000) { while (edit.stored == null) delay(10) }
+            assertFalse(Part.BLOG.enabled(ctx))
             assertNull(BlogStudio.active)
             assertTrue(runCatching { second.topics(ctx) }.isFailure)
             assertTrue(runCatching { store.replace(next, null) }.isFailure)
             Part.BLOG.change(ctx, true)
             assertEquals(next, store.list(site).single { it.local == next.local })
+            assertTrue(store.list(site).none { it.local == closing.local })
+            assertEquals(edit.value, store.list(second.site).single { it.local == closing.local })
         } finally {
             release.countDown()
             if (!Part.BLOG.enabled(ctx)) Part.BLOG.change(ctx, true)
             store.list(site).firstOrNull { it.local == initial.local }?.let { store.replace(it, null) }
+            store.list(second.site).firstOrNull { it.local == closing.local }?.let { store.replace(it, null) }
+        }
+    }
+
+    @Test fun forbiddenHidesRemoteTopicsAndDetailsButKeepsSessionAndSealedEdit(): Unit = runBlocking {
+        val store = TopicDrafts(ctx)
+        val requests = CopyOnWriteArrayList<Request>()
+        val engine = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            requests += r
+            val data = when {
+                r.url.encodedPath.endsWith("/documents") -> JSONObject().put("items", JSONArray())
+                r.method == "GET" -> JSONObject().put("schema", 1).put("items", JSONArray().put(topic(1)))
+                else -> JSONObject()
+            }
+            reply(r, data, if (r.method == "PUT") 403 else 200)
+        }.build()
+        val studio = BlogStudio.create(site, engine)
+        studio.login("fixture", "")
+        val state = TopicDeskState(ctx, this, studio)
+        suspend fun settle() = withTimeout(10_000) { while (state.busy) delay(10) }
+        state.load(null)
+        settle()
+        state.refresh()
+        settle()
+        val prior = checkNotNull(state.remote).single().draft
+        val revised = prior.copy(fields = fields.copy(note = "权限撤回前的修改"))
+        try {
+            state.edit(prior)
+            val edit = checkNotNull(state.editor)
+            edit.value = revised
+            state.sync(edit, revised)
+            settle()
+            assertNull(state.remote)
+            assertNull(state.editor)
+            assertTrue(state.refreshRequired && studio.topicPermission.value.denied)
+            assertTrue(state.local.orEmpty().none { it.id == prior.id })
+            assertSame(studio, BlogStudio.active)
+            assertTrue(studio.articles().isEmpty())
+            assertEquals(revised, store.list(site).single { it.local == prior.local })
+            state.load(null)
+            settle()
+            assertTrue(state.local.orEmpty().none { it.id == prior.id })
+            assertTrue(runCatching { studio.saveTopic(ctx, revised) }.isFailure)
+            assertEquals(1, requests.count { it.method == "PUT" })
+            state.refresh()
+            settle()
+            assertFalse(studio.topicPermission.value.denied)
+            assertEquals(revised, state.local.orEmpty().single { it.local == prior.local })
+        } finally {
+            store.list(site).firstOrNull { it.local == prior.local }?.let { store.replace(it, null) }
         }
     }
 
@@ -241,11 +304,122 @@ class RepoTopicTest {
             settle()
             assertEquals(listOf("GET", "PUT", "GET"), requests.map { it.method })
             assertEquals(revised, store.list(site).single { it.local == prior.local })
-            val archived = TopicFields.parse(fields.copy(stage = TopicStage.ARCHIVED).json())
+            val archived = TopicFields.parse(fields.copy(stage = TopicStage.ARCHIVED).forStudio().json())
             assertFalse(archived.selected)
-            assertTrue(TopicFields.parse(fields.copy(tried = false).json()).tried)
+            assertTrue(TopicFields.parse(fields.copy(tried = false).forStudio().json()).tried)
         } finally {
             store.list(site).firstOrNull { it.local == prior.local }?.let { store.replace(it, null) }
+        }
+    }
+
+    @Test fun receiptChecksEveryEditableValueAndIdentityWithoutNormalizingTheResponse() {
+        val prior = RepoTopic.parse(topic(1), site).draft
+        val changed = mapOf<String, Any>(
+            "repo" to "Example/Other", "source" to "manual",
+            "id" to "00000000-0000-4000-8000-000000000002", "version" to 1,
+            "stage" to "writing", "tried" to false, "selected" to false, "score" to JSONObject.NULL,
+            "tag" to "其他", "note" to "", "summary" to "新摘要",
+            "referenceUrl" to "https://example.invalid/Link", "imageUrl" to "https://example.invalid/Image.png",
+        )
+        for ((key, value) in changed) {
+            assertTrue(key, runCatching { RepoTopic.receipt(topic(2).put(key, value), prior) }.exceptionOrNull() is StudioError)
+            assertTrue(key, runCatching { RepoTopic.receipt(topic(2).apply { remove(key) }, prior) }.exceptionOrNull() is StudioError)
+        }
+        val fresh = TopicDraft("Demo/Example", TopicSource.RADAR, fields.copy(
+            tried = false, summary = "  ${fields.summary}\n", tag = "  工具 ", note = "\n${fields.note} ",
+        ), site)
+        assertEquals(uid, RepoTopic.receipt(topic(1), fresh).draft.id)
+        assertEquals(fields, TopicFields.parse(fresh.request(site)))
+        assertTrue(runCatching { RepoTopic.receipt(topic(1).put("source", "stars"), fresh) }.isFailure)
+        assertTrue(runCatching { RepoTopic.receipt(topic(1).put("note", ""), fresh) }.isFailure)
+    }
+
+    @Test fun wrongOrIncompletePutReceiptRetainsExactDraftUntilAcknowledged(): Unit = runBlocking {
+        val store = TopicDrafts(ctx)
+        var puts = 0
+        val engine = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            val response = when (r.method) {
+                "GET" -> JSONObject().put("schema", 1).put("items", JSONArray().put(topic(1)))
+                "PUT" -> when (++puts) {
+                    1 -> topic(2) // Old score 8 instead of the explicitly requested null.
+                    2 -> topic(2).apply { remove("score") }
+                    else -> topic(2).put("score", JSONObject.NULL)
+                }
+                else -> JSONObject()
+            }
+            reply(r, response)
+        }.build()
+        val studio = BlogStudio.create(site, engine)
+        studio.login("fixture", "")
+        val state = TopicDeskState(ctx, this, studio)
+        suspend fun settle() = withTimeout(10_000) { while (state.busy) delay(10) }
+        state.load(null)
+        settle()
+        state.refresh()
+        settle()
+        val prior = checkNotNull(state.remote).single().draft
+        val revised = prior.copy(fields = fields.copy(score = null, note = "  ${fields.note}\n"))
+        try {
+            state.edit(prior)
+            val edit = checkNotNull(state.editor)
+            edit.value = revised
+            repeat(2) {
+                state.sync(edit, revised)
+                settle()
+                assertTrue(state.refreshRequired)
+                assertTrue(state.warning.contains("重新读取"))
+                assertSame(edit, state.editor)
+                assertEquals(revised, store.list(site).single { it.local == revised.local })
+                assertEquals(1, checkNotNull(state.remote).single().draft.version)
+                state.refresh()
+                settle()
+            }
+            state.sync(edit, revised)
+            settle()
+            assertEquals(3, puts)
+            assertNull(state.editor)
+            assertTrue(store.list(site).none { it.local == revised.local })
+            assertEquals(revised.fields.forStudio(), checkNotNull(state.remote).single().draft.fields)
+        } finally {
+            store.list(site).firstOrNull { it.local == revised.local }?.let { store.replace(it, null) }
+        }
+    }
+
+    @Test fun discardWinsAgainstBothQueuedAndAlreadyStartedFirstAutosave(): Unit = runBlocking {
+        val store = TopicDrafts(ctx)
+        val state = TopicDeskState(ctx, this, null)
+        suspend fun settle() = withTimeout(10_000) { while (state.busy) delay(10) }
+        state.load(null)
+        settle()
+        for (discardFirst in listOf(true, false)) {
+            val initial = TopicDraft("Demo/Discard", TopicSource.MANUAL)
+            state.edit(initial)
+            val edit = checkNotNull(state.editor)
+            edit.value = initial.copy(fields = fields)
+            assertNull(edit.stored)
+            try {
+                // Queue both orderings behind the same editor mutex, without timing sleeps.
+                val flush: Job
+                edit.lock.lock()
+                try {
+                    if (discardFirst) { state.discard(); yield() }
+                    flush = launch(start = CoroutineStart.UNDISPATCHED) { state.autoSave(edit) }
+                    if (!discardFirst) { state.discard(); yield() }
+                } finally {
+                    edit.lock.unlock()
+                }
+                flush.join()
+                settle()
+                assertTrue(state.warning.isEmpty())
+                assertNull(state.editor)
+                assertTrue(edit.discarded)
+                state.autoSave(edit) // Late lifecycle flush from the dismissed screen.
+                assertTrue(store.list(null).none { it.local == initial.local })
+                assertTrue(state.local.orEmpty().none { it.local == initial.local })
+            } finally {
+                store.list(null).firstOrNull { it.local == initial.local }?.let { store.replace(it, null) }
+            }
         }
     }
 
