@@ -94,6 +94,26 @@ fn safe_link(raw: &str) -> bool {
 }
 
 impl Fields {
+    fn overlay(&self, patch: &Value) -> Result<Self, &'static str> {
+        let mut result = json!(self);
+        for (key, value) in patch.as_object().ok_or(INVALID)? {
+            result[key] = value.clone();
+        }
+        serde_json::from_value(result).map_err(|_| INVALID)
+    }
+
+    fn rule(&self) -> Option<&'static str> {
+        match self.stage {
+            Stage::Archived if self.selected => {
+                Some("归档会取消「加入下期」。若要加入下期，请先改为其他阶段再勾选。")
+            }
+            Stage::Tried if !self.tried => {
+                Some("已试用阶段会强制勾选「试用过」。若要取消，请先改为其他阶段。")
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn normalized(&self) -> Self {
         let mut fields = self.clone();
         for value in [
@@ -177,7 +197,9 @@ pub(in crate::pages::blog) struct Topic {
 
 impl Topic {
     fn validate(&self) -> Result<(), &'static str> {
-        if self.version == 0
+        if self.id.get_version_num() != 4
+            || self.id.get_variant() != uuid::Variant::RFC4122
+            || self.version == 0
             || input::repo(&self.repo) != Some(&self.repo)
             || self.url != format!("https://github.com/{}", self.repo)
             || self.fields.validate().is_err()
@@ -238,6 +260,38 @@ impl Submission {
     }
 }
 
+// An authorization failure must discard the entire snapshot, including both
+// sides of a comparison. Keep only fields actually changed on this device.
+pub(super) struct Recovery {
+    pub site: String,
+    repo: String,
+    target: Option<Uuid>,
+    source: Source,
+    pub(super) patch: Value,
+    pub discard: bool,
+}
+
+impl Recovery {
+    pub(super) fn restore(&self, site: &str, rows: &[Topic]) -> Result<Edit, &'static str> {
+        if site != self.site {
+            return Err("请重新登录原工作室。");
+        }
+        let latest = rows
+            .iter()
+            .find(|row| row.repo.eq_ignore_ascii_case(&self.repo));
+        if self
+            .target
+            .is_some_and(|id| latest.is_none_or(|row| row.id != id))
+        {
+            return Err("当前授权未找到原选题。请检查原站点权限，暂存输入仍被隔离。");
+        }
+        let mut edit = Edit::new(self.repo.clone(), self.source, latest.cloned());
+        edit.fields = edit.fields.overlay(&self.patch)?;
+        edit.compare = latest.cloned();
+        Ok(edit)
+    }
+}
+
 pub(super) struct Edit {
     pub key: Uuid,
     pub repo: String,
@@ -248,6 +302,8 @@ pub(super) struct Edit {
     pub must_refresh: bool,
     pub discard: bool,
     pub confirm: bool,
+    pub rule_notice: Option<&'static str>,
+    pub inputs: super::view::Inputs,
 }
 
 impl Edit {
@@ -265,6 +321,8 @@ impl Edit {
             must_refresh: false,
             discard: false,
             confirm: false,
+            rule_notice: None,
+            inputs: Default::default(),
         }
     }
 
@@ -286,6 +344,26 @@ impl Edit {
             obj.retain(|key, value| *value != base[key]);
         }
         patch
+    }
+
+    pub(super) fn isolate(&self, site: &str) -> Option<Recovery> {
+        (self.dirty() || self.original.is_none()).then(|| Recovery {
+            site: site.to_owned(),
+            repo: self.repo.clone(),
+            target: self.original.as_ref().map(|row| row.id),
+            source: self.source,
+            patch: self.changes(&self.fields),
+            discard: false,
+        })
+    }
+
+    pub(super) fn merge_warning(&self) -> Option<&'static str> {
+        self.compare
+            .as_ref()?
+            .fields
+            .overlay(&self.changes(&self.fields))
+            .ok()?
+            .rule()
     }
 
     pub(super) fn submission(&self) -> Result<Submission, &'static str> {
@@ -320,11 +398,19 @@ impl Edit {
 
     pub(super) fn refreshed(&mut self, latest: Option<&Topic>) {
         self.confirm = false;
-        self.compare = None;
+        let comparing = self.compare.take().is_some();
         self.must_refresh = false;
         match (&self.original, latest) {
             (None, None) => {}
-            (Some(old), Some(new)) if old.id == new.id && old.version == new.version => {}
+            (Some(old), Some(new)) if old.id == new.id && old.version == new.version => {
+                // Re-reading the same revision must not dismiss a pending
+                // comparison after recovering unsaved input.
+                if comparing || new.fields != old.fields {
+                    self.compare = Some(new.clone());
+                } else {
+                    self.original = Some(new.clone());
+                }
+            }
             (Some(old), Some(new)) if old.id == new.id && old.version < new.version => {
                 self.compare = Some(new.clone());
             }
@@ -338,17 +424,12 @@ impl Edit {
     /// version. Apply only locally changed fields and still require a new save.
     pub(super) fn resolve(&mut self, keep_edits: bool) -> Result<(), &'static str> {
         let row = self.compare.as_ref().ok_or(INVALID)?;
-        let mut fields = json!(row.fields);
-        if keep_edits {
-            if let Value::Object(changes) = self.changes(&self.fields) {
-                for (key, value) in changes {
-                    fields[key] = value;
-                }
-            }
-        }
         let mut next = Self::new(row.repo.clone(), row.source, Some(row.clone()));
-        next.fields = serde_json::from_value(fields).map_err(|_| INVALID)?;
-        next.fields.apply_stage();
+        if keep_edits {
+            next.fields = row.fields.overlay(&self.changes(&self.fields))?;
+            next.rule_notice = next.fields.rule();
+            next.fields.apply_stage();
+        }
         *self = next;
         Ok(())
     }

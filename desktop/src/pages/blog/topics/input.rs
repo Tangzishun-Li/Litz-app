@@ -22,7 +22,7 @@ pub(super) fn repo(raw: &str) -> Option<&str> {
         raw
     };
     let name = name.strip_suffix(".git").unwrap_or(name);
-    repo_valid(name).then_some(name)
+    (repo_valid(name) && !name.ends_with(".git")).then_some(name)
 }
 
 pub(super) fn radar(text: &str) -> Vec<String> {
@@ -78,6 +78,8 @@ mod tests {
             "a//name",
             "a--b/c",
             "a/b?extra=1",
+            "a/b.git.git",
+            "https://github.com/Demo/Repo.git.git/?from=ignored",
         ] {
             assert!(repo(raw).is_none(), "{raw}");
         }

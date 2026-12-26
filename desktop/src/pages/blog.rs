@@ -125,6 +125,7 @@ pub struct Blog {
     password: Zeroizing<String>,
     otp: Zeroizing<String>,
     remote: Vec<Article>,
+    documents_loaded: bool,
     query: String,
     pending: Option<Pending>,
     topics: Workbench,
@@ -248,12 +249,13 @@ impl Blog {
     }
 
     fn logout(&mut self) -> Result<(), String> {
-        if self.pending.is_some() || self.topics.unsaved() {
+        if self.pending.is_some() || self.topics.open && self.topics.unsaved() {
             return Err("请先完成当前请求并保存或放弃选题修改。".into());
         }
         let session = self.session.take().ok_or("请先登录工作室")?;
         self.topics = Workbench::default();
         self.remote.clear();
+        self.documents_loaded = false;
         self.begin(Job::Logout(session))
     }
 
@@ -282,9 +284,11 @@ impl Blog {
     fn finish(&mut self, store: &mut Store, done: Done) -> Result<(), String> {
         match done {
             Done::Login(session) => {
+                self.topics.check_site(&session.site);
                 self.site = session.site.clone();
                 self.session = Some(session.clone());
                 self.remote.clear();
+                self.documents_loaded = false;
                 self.login = false;
                 store.put(SITE, &self.site)?;
                 if self.topics.open {
@@ -299,7 +303,10 @@ impl Blog {
                 self.topics.saved(*row);
             }
             Done::Logout => self.message = "已退出工作室".into(),
-            Done::List(rows) => self.remote = rows,
+            Done::List(rows) => {
+                self.remote = rows;
+                self.documents_loaded = true;
+            }
             Done::Edit(remote) => {
                 // Avoid overwriting local edits when opening a new copy from the site.
                 let draft = self
@@ -363,19 +370,19 @@ impl Blog {
                         }
                     }
                     Err(error) => {
-                        if error.expired {
-                            self.remote.clear();
-                            self.session = None;
-                            if self.topics.open {
+                        if error.topics_denied {
+                            if let Some(session) = &self.session {
+                                self.topics.restrict(&session.site);
+                            } else {
                                 self.topics = Workbench::default();
-                                self.message =
-                                    "登录已过期，已清除本次工作室选题，请重新登录并核对站点。"
-                                        .into();
-                                ctx.request_repaint();
-                                return;
                             }
                         } else if write {
                             self.topics.interrupted();
+                        }
+                        if error.expired {
+                            self.remote.clear();
+                            self.documents_loaded = false;
+                            self.session = None;
                         }
                         self.message = error.message;
                     }
@@ -430,6 +437,13 @@ impl Blog {
         }
         if self.topics.open {
             self.topics.back();
+            if !self.topics.open && self.editor.is_none() && !self.documents_loaded {
+                if let Some(session) = self.session.clone() {
+                    if let Err(error) = self.begin(Job::List(session)) {
+                        self.message = error;
+                    }
+                }
+            }
             return true;
         }
         if let Some(editor) = self.editor.as_mut() {
@@ -516,7 +530,13 @@ impl Blog {
                 && self.editor.is_none()
                 && !self.login
                 && !self.topics.open
-                && ui.button("选题工作台").clicked()
+                && ui
+                    .button(if self.topics.recovery_site().is_some() {
+                        "选题工作台 · 待核对"
+                    } else {
+                        "选题工作台"
+                    })
+                    .clicked()
             {
                 if let Err(error) = self.open_topics(TopicEntry::Board) {
                     self.message = error;

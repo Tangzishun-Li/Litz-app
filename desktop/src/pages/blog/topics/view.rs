@@ -4,6 +4,26 @@ use super::{input, Action, Tab, Workbench};
 use chrono::Local;
 use egui::{Button, RichText, TextEdit, Ui};
 
+// egui keeps text undo history separately from the input strings. Remove it
+// when retiring an editor, including after a permission change.
+#[derive(Default)]
+pub(super) struct Inputs {
+    ctx: Option<egui::Context>,
+    pub(super) ids: Vec<egui::Id>,
+}
+
+impl Drop for Inputs {
+    fn drop(&mut self) {
+        if let Some(ctx) = &self.ctx {
+            ctx.data_mut(|data| {
+                for &id in &self.ids {
+                    data.remove::<egui::text_edit::TextEditState>(id);
+                }
+            });
+        }
+    }
+}
+
 fn page_range(ui: &mut Ui, page: &mut usize, len: usize) -> std::ops::Range<usize> {
     const PER_PAGE: usize = 16;
     let pages = len.div_ceil(PER_PAGE).max(1);
@@ -58,6 +78,35 @@ impl Workbench {
                     .id_salt(("repo-topics", self.tab, self.page, key))
                     .show(ui, |ui| -> Result<(), String> {
                         ui.spacing_mut().item_spacing.y = 9.;
+                        if let Some(hold) = self.recovery.as_mut() {
+                            let mut restore = false;
+                            let mut forget = false;
+                            card(ui, |ui| {
+                                heading(ui, "本次选题输入已暂存");
+                                ui.label("只在本次运行中保留改过的字段。退出登录、登录其他站点或停用博客会清除这些输入。");
+                                if loaded && site == Some(hold.site.as_str()) {
+                                    ui.label("已重新取得权限。请核对输入和最新选题，恢复操作不会保存到站点。");
+                                } else {
+                                    ui.label("请用原站点的授权刷新选题，核对后再恢复。");
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if hold.discard {
+                                        forget = ui.button("确认清除暂存输入").clicked();
+                                        if ui.button("取消").clicked() { hold.discard = false; }
+                                    } else {
+                                        restore = primary(ui, "恢复并核对", loaded && site == Some(hold.site.as_str()));
+                                        hold.discard = ui.button("放弃暂存输入").clicked();
+                                    }
+                                });
+                            });
+                            if restore {
+                                self.restore(site.ok_or("请先登录原工作室。")?)?;
+                            } else if forget {
+                                self.recovery = None;
+                            }
+                            changed = restore || forget;
+                            return Ok(());
+                        }
                         if let Some(edit) = self.edit.as_mut() {
                             let mut discard = false;
                             let edit_action = ui
@@ -335,15 +384,28 @@ fn mentions(ui: &mut Ui, row: &Topic) {
     }
 }
 
-fn field(ui: &mut Ui, title: &str, value: &mut String, max: usize, lines: usize) {
+fn field(
+    ui: &mut Ui,
+    inputs: &mut Inputs,
+    title: &str,
+    value: &mut String,
+    max: usize,
+    lines: usize,
+) {
     let label = ui.label(format!("{title}  ·  {} / {max}", value.chars().count()));
     let widget = if lines > 1 {
         TextEdit::multiline(value).desired_rows(lines)
     } else {
         TextEdit::singleline(value)
     };
-    ui.add(widget.id_salt(title).desired_width(f32::INFINITY))
-        .labelled_by(label.id);
+    let id = ui
+        .add(widget.id_salt(title).desired_width(f32::INFINITY))
+        .labelled_by(label.id)
+        .id;
+    if !inputs.ids.contains(&id) {
+        inputs.ctx = Some(ui.ctx().clone());
+        inputs.ids.push(id);
+    }
 }
 
 fn editor(
@@ -388,6 +450,7 @@ fn editor(
     }
     if let Some(latest) = &edit.compare {
         let mut resolve = None;
+        let rule = edit.merge_warning();
         card(ui, |ui| {
             heading(ui, &format!("站点已有第 {} 版", latest.version));
             status(ui, &latest.fields);
@@ -404,8 +467,18 @@ fn editor(
             }
             mentions(ui, latest);
             ui.label("请和下方的本次修改对照。可沿用改过的字段，其他字段以站点为准。选择后仍需确认保存。");
+            if let Some(warning) = rule {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("保留我的改动").clicked() {
+                if ui
+                    .button(if rule.is_some() {
+                        "按阶段规则合并其余改动"
+                    } else {
+                        "保留我的改动"
+                    })
+                    .clicked()
+                {
                     resolve = Some(true);
                 }
                 if ui.button("放弃改动，用站点版").clicked() {
@@ -416,6 +489,9 @@ fn editor(
         if let Some(keep) = resolve {
             edit.resolve(keep)?;
         }
+    }
+    if let Some(warning) = edit.rule_notice {
+        ui.colored_label(ui.visuals().warn_fg_color, warning);
     }
     if edit.must_refresh {
         ui.label(
@@ -432,6 +508,7 @@ fn editor(
                         .clicked()
                     {
                         f.apply_stage();
+                        edit.rule_notice = None;
                     }
                 }
             });
@@ -453,12 +530,26 @@ fn editor(
                     ui.selectable_value(&mut f.score, Some(n), n.to_string());
                 }
             });
-            field(ui, "标签（一个关键词）", &mut f.tag, 30, 1);
-            field(ui, "公开推荐语", &mut f.summary, 600, 3);
-            field(ui, "私密笔记", &mut f.note, 2_000, 4);
+            field(
+                ui,
+                &mut edit.inputs,
+                "标签（一个关键词）",
+                &mut f.tag,
+                30,
+                1,
+            );
+            field(ui, &mut edit.inputs, "公开推荐语", &mut f.summary, 600, 3);
+            field(ui, &mut edit.inputs, "私密笔记", &mut f.note, 2_000, 4);
             ui.small("私密笔记会保存到当前工作室，组装文章时不进入正文。");
-            field(ui, "参考链接", &mut f.reference_url, 500, 1);
-            field(ui, "配图链接", &mut f.image_url, 500, 1);
+            field(
+                ui,
+                &mut edit.inputs,
+                "参考链接",
+                &mut f.reference_url,
+                500,
+                1,
+            );
+            field(ui, &mut edit.inputs, "配图链接", &mut f.image_url, 500, 1);
             ui.small("仅填写公开的 HTTPS 地址。桌面端不会访问这些链接。");
         });
         let normalized = edit.fields.normalized();

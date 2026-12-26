@@ -147,6 +147,11 @@ impl Blog {
                     ui.label("动态码（若启用）");
                     password(ui, &mut self.otp, "studio-code");
                     ui.small("密码与动态码只发给你填写的站点。会话仅存在内存，停用博客后清除。");
+                    if let Some(origin) = self.topics.recovery_site() {
+                        ui.label(format!(
+                            "本次暂存的选题输入只可在 {origin} 恢复。登录其他站点将清除这些输入。"
+                        ));
+                    }
                     let valid =
                         !self.preview && !self.site.trim().is_empty() && !self.password.is_empty();
                     login = primary(ui, "登录站点", valid);
@@ -185,8 +190,17 @@ impl Blog {
                         ui.horizontal_wrapped(|ui| {
                             ui.label("工作室已连接");
                             refresh = ui.button("刷新站点文档").clicked();
-                            logout = ui.button("退出登录").clicked();
+                            logout = ui
+                                .button(if self.topics.recovery_site().is_some() {
+                                    "退出登录并清除暂存选题"
+                                } else {
+                                    "退出登录"
+                                })
+                                .clicked();
                         });
+                        if !self.documents_loaded {
+                            ui.small("尚未读取站点文档。可点「刷新站点文档」重试。");
+                        }
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             heading(ui, "本机写作");
@@ -214,14 +228,16 @@ impl Blog {
                 let mut drafts = self.local.values().filter(matched).collect::<Vec<_>>();
                 drafts.sort_by_key(|a| std::cmp::Reverse(a.updated));
                 let site = self.remote.iter().filter(matched).collect::<Vec<_>>();
-                if self.session.is_some() && ui.available_width() >= 720. {
+                let show_remote =
+                    self.session.is_some() && (self.documents_loaded || !self.remote.is_empty());
+                if show_remote && ui.available_width() >= 720. {
                     ui.columns(2, |columns| {
                         local = document_rows(&mut columns[0], &drafts, false);
                         remote = document_rows(&mut columns[1], &site, true);
                     });
                 } else {
                     local = document_rows(ui, &drafts, false);
-                    if self.session.is_some() {
+                    if show_remote {
                         remote = document_rows(ui, &site, true);
                     }
                 }
