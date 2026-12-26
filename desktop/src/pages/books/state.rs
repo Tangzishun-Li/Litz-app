@@ -109,6 +109,8 @@ pub(super) struct Book {
     pub cover: String,
     pub added: i64,
     pub seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Style>,
     pub position: Position,
     pub marks: Vec<Bookmark>,
     pub web: Option<super::catalog::Serial>,
@@ -162,9 +164,19 @@ impl Book {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    // Keep the original preference keys at their existing level in books.state.v1.
+    #[serde(flatten)]
+    pub common: Style,
+    pub formats: BTreeMap<String, Style>,
+    pub presets: BTreeMap<String, Style>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub(super) struct Style {
     pub font: f32,
     pub leading: f32,
     pub width: f32,
@@ -178,9 +190,21 @@ pub(super) struct Preferences {
     pub tracking: f32,
     pub justify: bool,
     pub wheel: bool,
+    pub independent: bool,
+    pub right: f32,
+    pub above: f32,
+    pub below: f32,
+    pub title_size: f32,
+    pub title_gap: f32,
+    pub header: u8,
+    pub page_number: bool,
+    pub clock: bool,
+    pub progress: bool,
+    pub ruler: bool,
+    pub ruler_lines: u8,
 }
 
-impl Default for Preferences {
+impl Default for Style {
     fn default() -> Self {
         Self {
             font: 21.,
@@ -196,6 +220,18 @@ impl Default for Preferences {
             tracking: 0.,
             justify: false,
             wheel: true,
+            independent: false,
+            right: 30.,
+            above: 16.,
+            below: 9.,
+            title_size: 17.,
+            title_gap: 16.,
+            header: 0,
+            page_number: true,
+            clock: false,
+            progress: false,
+            ruler: false,
+            ruler_lines: 1,
         }
     }
 }

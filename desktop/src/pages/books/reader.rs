@@ -1,9 +1,10 @@
 mod flow;
+mod formatting;
 mod notes;
 use super::{
     content::Document,
     runtime::{accent, action, surface, tabs, Picture, Pictures},
-    state::{Book, Bookmark, Changes, Position, Preferences},
+    state::{Book, Bookmark, Changes, Position, Preferences as Settings, Style as Preferences},
 };
 use crate::shared::now_ms;
 use egui::{Align, Color32, Key, Layout, RichText, Vec2};
@@ -36,6 +37,8 @@ pub(super) struct Session {
     last_tick: i64,
     notes: notes::Notes,
     flow: flow::Flow,
+    style: formatting::Editor,
+    search_options: formatting::Query,
     jump_byte: usize,
     excerpt: Option<flow::Anchor>,
     deferred_turn: i32,
@@ -78,6 +81,8 @@ impl Session {
             last_tick: now_ms(),
             notes: Default::default(),
             flow: Default::default(),
+            style: Default::default(),
+            search_options: Default::default(),
             jump_byte: book.position.anchor.map_or(0, |a| a.1),
             excerpt: None,
             deferred_turn: 0,
@@ -111,6 +116,11 @@ impl Session {
         self.last_saved = 0;
     }
     pub fn back(&mut self) -> bool {
+        if self.style.preview {
+            self.style.preview = false;
+            return true;
+        }
+        self.style.cancel();
         if self.panel != Panel::Closed {
             self.panel = Panel::Closed;
             true
@@ -129,6 +139,11 @@ impl Session {
     fn show_page(&mut self, page: usize, fraction: f32) {
         if page >= self.doc.chapters.len() {
             return;
+        }
+        if self.search_options.here && self.page != page {
+            self.find = None;
+            self.hits.clear();
+            self.searched = false;
         }
         self.speech.stop();
         self.visible_line = 0;
@@ -187,13 +202,15 @@ impl Session {
         self.searched = true;
         self.hits.clear();
         self.find = None;
-        let needle = self.query.trim().to_lowercase();
-        if needle.is_empty() {
+        let Some(needle) = self.search_options.compile(&self.query) else {
             return;
-        }
+        };
         'chapters: for (n, chapter) in self.doc.chapters.iter().enumerate() {
+            if self.search_options.here && self.page != n {
+                continue;
+            }
             for (k, line) in chapter.lines.iter().enumerate() {
-                if line.to_lowercase().contains(&needle) {
+                if needle.is_match(line) {
                     self.hits.push((n, k));
                 }
                 if self.hits.len() >= 2000 {
@@ -208,6 +225,7 @@ impl Session {
         ui: &mut egui::Ui,
         book: &mut Book,
         prefs: &mut Preferences,
+        settings: &mut Settings,
         changes: &mut Changes,
     ) {
         ui.horizontal(|ui| {
@@ -292,6 +310,8 @@ impl Session {
                 crate::scroll::vertical()
                     .id_salt("book_preferences")
                     .show(ui, |ui| {
+                        self.style.controls(ui, book, prefs, settings);
+                        self.style.presets(ui, prefs, settings, changes);
                         ui.strong("阅读方式");
                         ui.horizontal_wrapped(|ui| {
                             for (i, name) in ["自动", "滚动", "单页", "双页"].iter().enumerate()
@@ -307,8 +327,7 @@ impl Session {
                         ui.add(egui::Slider::new(&mut prefs.leading, 1.1..=2.4).step_by(0.05));
                         ui.label("行宽");
                         ui.add(egui::Slider::new(&mut prefs.width, 360.0..=1160.0).step_by(10.));
-                        ui.label("左右留白");
-                        ui.add(egui::Slider::new(&mut prefs.margin, 12.0..=88.).step_by(2.));
+                        prefs.page_controls(ui);
                         ui.label("段距");
                         ui.add(egui::Slider::new(&mut prefs.paragraph, 0.0..=2.4).step_by(0.1));
                         ui.label("字距");
@@ -339,30 +358,14 @@ impl Session {
                             *prefs = Preferences::default();
                         }
                     });
-                if prefs.font != old.font
-                    || prefs.leading != old.leading
-                    || prefs.width != old.width
-                    || prefs.indent != old.indent
-                    || prefs.margin != old.margin
-                    || prefs.paragraph != old.paragraph
-                    || prefs.tracking != old.tracking
-                    || prefs.justify != old.justify
-                    || prefs.mode != old.mode
-                {
+                if *prefs != old {
                     if !self.flow.active() && self.pending.is_none() && self.fraction > 0. {
                         self.jump = Some(self.visible_line);
                     }
                     self.pending = Some(self.fraction);
                     self.extent = 0.;
-                    changes.dirty = true;
-                }
-                if prefs.paper != old.paper
-                    || prefs.keys != old.keys
-                    || prefs.wheel != old.wheel
-                    || prefs.auto_turn != old.auto_turn
-                {
                     self.next_turn = 0;
-                    changes.dirty = true;
+                    ui.ctx().request_repaint();
                 }
             }
             Panel::Search => {
@@ -376,7 +379,8 @@ impl Session {
                     field.request_focus();
                     self.focus_find = false;
                 }
-                if field.changed() {
+                if self.search_options.controls(ui) || field.changed() {
+                    self.search_options.problem = None;
                     self.hits.clear();
                     self.find = None;
                     self.searched = false;
@@ -409,6 +413,8 @@ impl Session {
                             self.find((self.find.unwrap_or(0) + 1) % self.hits.len());
                         }
                     });
+                } else if let Some(error) = self.search_options.problem {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 } else if self.searched && !self.query.trim().is_empty() {
                     ui.weak("没有查到结果");
                 }
@@ -444,11 +450,13 @@ impl Session {
         &mut self,
         ui: &mut egui::Ui,
         book: &mut Book,
-        prefs: &mut Preferences,
+        settings: &mut Settings,
         pictures: &mut Pictures,
         changes: &mut Changes,
         preview: bool,
     ) -> bool {
+        let mut current = self.style.active(book, settings).clone();
+        let prefs = &mut current;
         let now = now_ms();
         let initial = (self.page, self.fraction);
         self.reflowed = false;
@@ -457,6 +465,9 @@ impl Session {
             self.turn(dir, ui.available_height() - 112.);
         }
         if !ui.ctx().wants_keyboard_input() && !ui.ctx().memory(|m| m.any_popup_open()) {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F8)) {
+                prefs.ruler = !prefs.ruler;
+            }
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11)) {
                 self.focus = !self.focus;
                 self.panel = Panel::Closed;
@@ -512,12 +523,7 @@ impl Session {
                     .show_ui(ui, |ui| {
                         for (i, name) in ["自动排版", "滚动", "单页", "双页"].iter().enumerate()
                         {
-                            if ui
-                                .selectable_value(&mut prefs.mode, i as u8, *name)
-                                .changed()
-                            {
-                                changes.dirty = true;
-                            }
+                            ui.selectable_value(&mut prefs.mode, i as u8, *name);
                         }
                     });
             }
@@ -537,9 +543,11 @@ impl Session {
             }
             if prefs.auto_turn > 0 && ui.button("暂停翻页").clicked() {
                 prefs.auto_turn = 0;
-                changes.dirty = true;
             }
         });
+        if self.style.preview && self.panel == Panel::Display {
+            self.style.preview_bar(ui);
+        }
         self.speech.feedback(ui);
         ui.add_space(8.);
         if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
@@ -586,7 +594,6 @@ impl Session {
             {
                 if !self.turn(1, ui.available_height() - 96.) {
                     prefs.auto_turn = 0;
-                    changes.dirty = true;
                 }
                 self.next_turn = 0;
             }
@@ -602,7 +609,7 @@ impl Session {
             })
         .max(100.);
         let narrow = ui.available_width() < 620.;
-        let panel_open = self.panel != Panel::Closed;
+        let panel_open = self.panel != Panel::Closed && !self.style.preview;
         ui.horizontal_top(|ui| {
             if panel_open {
                 let width = if narrow {
@@ -617,7 +624,7 @@ impl Session {
                         surface(ui).show(ui, |ui| {
                             ui.set_width((width - 28.).max(120.));
                             ui.set_max_height(height - 28.);
-                            self.side_panel(ui, book, prefs, changes);
+                            self.side_panel(ui, book, prefs, settings, changes);
                         });
                     },
                 );
@@ -768,6 +775,17 @@ impl Session {
             }
             self.last_tick = now;
         }
+        if self.style.finish(
+            book,
+            settings,
+            current,
+            self.panel == Panel::Display && !leave,
+            changes,
+        ) {
+            self.next_turn = 0;
+            self.pending = Some(self.fraction);
+            ui.ctx().request_repaint();
+        }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         leave
     }
@@ -801,7 +819,8 @@ impl Session {
             return;
         }
         let w = ui.available_width();
-        let measure = (w - 2. * prefs.margin).max(80.).min(prefs.width);
+        let (left, right) = prefs.sides();
+        let measure = (w - left - right).max(80.).min(prefs.width);
         if self.body_width != measure || self.body_height != height {
             if self.pending.is_none() && self.jump.is_none() && self.fraction > 0. {
                 self.jump = Some(self.visible_line);
@@ -832,113 +851,133 @@ impl Session {
                     if self.delta != 0. {
                         ui.scroll_with_delta(Vec2::new(0., -self.delta));
                     }
-                    ui.vertical_centered(|ui| {
-                        ui.set_width(measure.min(ui.available_width()));
-                        ui.add_space(20.);
-                        if book.kind != "CBZ" {
-                            ui.label(
-                                RichText::new(&page.title)
-                                    .size(prefs.font + 6.)
-                                    .color(ink)
-                                    .strong(),
-                            );
-                        }
-                        ui.add_space(18.);
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.;
-                            let mut figures = page.pictures.iter().peekable();
-                            for (i, line) in page
-                                .lines
-                                .iter()
-                                .map(Some)
-                                .chain(std::iter::once(None))
-                                .enumerate()
-                            {
-                                while figures.peek().is_some_and(|p| p.0 == i) {
-                                    let (_, key, alt) = figures.next().unwrap();
-                                    if let Some(archive) = self.doc.archive.as_ref() {
-                                        let width = ui.available_width().max(1.);
-                                        let former = self
-                                            .shapes
-                                            .get(key)
-                                            .copied()
-                                            .unwrap_or(Vec2::new(width, 202.));
-                                        let measured = former * (width / former.x.max(1.)).min(1.);
-                                        let visible = ui.clip_rect().expand(100.).intersects(
-                                            egui::Rect::from_min_size(
-                                                ui.next_widget_position(),
-                                                measured,
-                                            ),
-                                        );
-                                        let tex = if visible {
-                                            pictures.load(
-                                                ui.ctx(),
-                                                &format!("{}:{key}", book.id),
-                                                true,
-                                                Picture::Archive(archive.clone(), key.clone()),
-                                            )
-                                        } else {
-                                            None
-                                        };
-                                        if let Some(tex) = tex {
-                                            let size = tex.size_vec2();
-                                            self.shapes.insert(key.clone(), size);
-                                            let scale = (ui.available_width() / size.x).min(1.);
-                                            ui.image((tex.id(), size * scale));
-                                        } else {
-                                            ui.add_sized(
-                                                measured,
-                                                egui::Label::new(if alt.is_empty() {
-                                                    "插图"
-                                                } else {
-                                                    alt.as_str()
-                                                }),
+                    let width = measure.min(ui.available_width());
+                    let space = ui.available_width() - width;
+                    let offset = ((space + left - right) * 0.5).clamp(0., space.max(0.));
+                    let region = egui::Rect::from_min_size(
+                        ui.cursor().min + egui::vec2(offset, 0.),
+                        egui::vec2(width, ui.available_height()),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(region)
+                            .layout(Layout::top_down(Align::Center)),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.add_space(prefs.above);
+                            if book.kind != "CBZ" {
+                                ui.label(
+                                    RichText::new(&page.title)
+                                        .size((prefs.font + prefs.title_size - 11.).max(14.))
+                                        .color(ink)
+                                        .strong(),
+                                );
+                            }
+                            ui.add_space(prefs.title_gap);
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                let mut figures = page.pictures.iter().peekable();
+                                for (i, line) in page
+                                    .lines
+                                    .iter()
+                                    .map(Some)
+                                    .chain(std::iter::once(None))
+                                    .enumerate()
+                                {
+                                    while figures.peek().is_some_and(|p| p.0 == i) {
+                                        let (_, key, alt) = figures.next().unwrap();
+                                        if let Some(archive) = self.doc.archive.as_ref() {
+                                            let width = ui.available_width().max(1.);
+                                            let former = self
+                                                .shapes
+                                                .get(key)
+                                                .copied()
+                                                .unwrap_or(Vec2::new(width, 202.));
+                                            let measured =
+                                                former * (width / former.x.max(1.)).min(1.);
+                                            let visible = ui.clip_rect().expand(100.).intersects(
+                                                egui::Rect::from_min_size(
+                                                    ui.next_widget_position(),
+                                                    measured,
+                                                ),
                                             );
+                                            let tex = if visible {
+                                                pictures.load(
+                                                    ui.ctx(),
+                                                    &format!("{}:{key}", book.id),
+                                                    true,
+                                                    Picture::Archive(archive.clone(), key.clone()),
+                                                )
+                                            } else {
+                                                None
+                                            };
+                                            if let Some(tex) = tex {
+                                                let size = tex.size_vec2();
+                                                self.shapes.insert(key.clone(), size);
+                                                let scale = (ui.available_width() / size.x).min(1.);
+                                                ui.image((tex.id(), size * scale));
+                                            } else {
+                                                ui.add_sized(
+                                                    measured,
+                                                    egui::Label::new(if alt.is_empty() {
+                                                        "插图"
+                                                    } else {
+                                                        alt.as_str()
+                                                    }),
+                                                );
+                                            }
                                         }
                                     }
-                                }
-                                let Some(line) = line else {
-                                    break;
-                                };
-                                let mark = self.notes.marker(
-                                    i,
-                                    self.speech.paragraph() == Some(i)
-                                        || self.find.and_then(|n| self.hits.get(n))
-                                            == Some(&(self.page, i)),
-                                    dark,
-                                );
-                                let job =
-                                    flow::paragraph(line, prefs, ui.available_width(), ink, mark);
-                                let r = ui.add(egui::Label::new(job).wrap().selectable(true));
-                                if notes::paragraph_menu(&r, line) {
-                                    self.excerpt = Some((i, 0));
-                                }
-                                if first.is_none() && ui.is_rect_visible(r.rect) {
-                                    first = Some(i);
-                                }
-                                if self.jump == Some(i) || jumping == Some(i) {
-                                    r.scroll_to_me(Some(Align::Center));
-                                }
-                                ui.add_space(prefs.font * prefs.paragraph);
-                            }
-                            if book.web.is_some() && page.lines.is_empty() {
-                                if self.failed {
-                                    ui.weak("这一节暂时无法读取。已有缓存仍可用。");
-                                    if ui.button("重新读取").clicked() {
-                                        self.failed = false;
-                                        self.retry = true;
+                                    let Some(line) = line else {
+                                        break;
+                                    };
+                                    let mark = self.notes.marker(
+                                        i,
+                                        self.speech.paragraph() == Some(i)
+                                            || self.find.and_then(|n| self.hits.get(n))
+                                                == Some(&(self.page, i)),
+                                        dark,
+                                    );
+                                    let job = flow::measure(
+                                        ui,
+                                        line,
+                                        prefs,
+                                        ui.available_width(),
+                                        ink,
+                                        mark,
+                                    );
+                                    let r = ui.add(egui::Label::new(job).wrap().selectable(true));
+                                    if notes::paragraph_menu(&r, line) {
+                                        self.excerpt = Some((i, 0));
                                     }
-                                } else {
-                                    ui.spinner();
-                                    ui.weak("正在读取正文");
+                                    if first.is_none() && ui.is_rect_visible(r.rect) {
+                                        first = Some(i);
+                                    }
+                                    if self.jump == Some(i) || jumping == Some(i) {
+                                        r.scroll_to_me(Some(Align::Center));
+                                    }
+                                    ui.add_space(prefs.font * prefs.paragraph);
                                 }
-                            }
-                        });
-                        ui.add_space(28.);
-                    });
+                                if book.web.is_some() && page.lines.is_empty() {
+                                    if self.failed {
+                                        ui.weak("这一节暂时无法读取。已有缓存仍可用。");
+                                        if ui.button("重新读取").clicked() {
+                                            self.failed = false;
+                                            self.retry = true;
+                                        }
+                                    } else {
+                                        ui.spinner();
+                                        ui.weak("正在读取正文");
+                                    }
+                                }
+                            });
+                            ui.add_space(prefs.below + 14.);
+                        },
+                    );
                 })
             })
             .inner;
+        prefs.ruler_at(ui, scroll.inner_rect, dark);
         self.delta = 0.;
         if let Some(i) = first {
             self.visible_line = i;
