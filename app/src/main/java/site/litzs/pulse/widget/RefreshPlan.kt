@@ -186,7 +186,7 @@ internal suspend fun runFleetRefreshWorker(
         hookBetweenRevisionAndScope()
         val scope = repo.quotaScope()
         val p = repo.networkPairing() ?: return FleetWorkerOutcome.SKIPPED
-        val raw = fetch(p)
+        val raw = repo.readFleet(p, scope, fetch)
         if (!Part.DEVICES.enabled(context) || Part.revision.value != revision)
             return FleetWorkerOutcome.SKIPPED
         Fleet.parse(raw)

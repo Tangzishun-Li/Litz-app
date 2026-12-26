@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.glance.appwidget.updateAll
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.widget.PcSampleWorker
+import site.litzs.pulse.widget.RemoteWidget
 import site.litzs.pulse.widget.WidgetRefresh
 
 private val Context.settingsDataStore: DataStore<Preferences> by
@@ -120,7 +122,10 @@ internal fun mergeFleet(previousRaw: String?, incoming: JSONObject): FleetMerge 
     fun keepNewer(key: String) {
         val old = prior?.optJSONObject(key) ?: return
         val fresh = nodes.optJSONObject(key)
-        if (fresh == null || nodeTime(old) > nodeTime(fresh)) nodes.put(key, old)
+        // An explicit offline event can arrive without a new resource sample.
+        val offline = fresh != null && (fresh.optString("status") == "offline" ||
+            (fresh.opt("online") == false && !fresh.has("status")))
+        if (!offline && (fresh == null || nodeTime(old) > nodeTime(fresh))) nodes.put(key, old)
     }
     // linked belongs to the local /node source. Only an explicit linked object
     // from that successful response (including {}) is authoritative; source
@@ -218,6 +223,15 @@ class SettingsRepository(context: Context) {
     private val keyPairing = stringPreferencesKey("pulse_pairing")
     private val keyLegacyEnabled = booleanPreferencesKey("enable_legacy_relay")
     private val keyFleet = stringPreferencesKey("pulse_fleet")
+    // Odd revisions suspend automatic reads until an explicit signed refresh succeeds.
+    private val keyFleetRevision =
+        androidx.datastore.preferences.core.longPreferencesKey("pulse_fleet_revision")
+
+    private fun Preferences.fleetRevision() = this[keyFleetRevision] ?: 0L
+
+    private fun Preferences.fleetBlocked(scope: QuotaScope?): Boolean =
+        fleetRevision() % 2L != 0L || (scope != null && scope.fleetRevision != fleetRevision())
+
     private val keyToken = stringPreferencesKey("token")
     private val keyDeviceId = stringPreferencesKey("device_id")
     private val keyDefaultCommand = stringPreferencesKey("default_command")
@@ -359,6 +373,7 @@ class SettingsRepository(context: Context) {
             binding = prefs[keyPhone].orEmpty(),
             authEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
             moduleRevision = Part.revision.value,
+            fleetRevision = prefs.fleetRevision(),
         )
 
     internal suspend fun quotaScope(): QuotaScope = quotaScopeOf(safeData.first())
@@ -407,6 +422,8 @@ class SettingsRepository(context: Context) {
             it.remove(keyLocal)
             it.remove(keyPhone)
             it.remove(keyPairing)
+            it.remove(keyFleet)
+            it.remove(keyFleetRevision)
             bumpQuotaAuth(it)
         }
         // A binding change can dismiss the screen and cancel its coroutine.
@@ -442,7 +459,11 @@ class SettingsRepository(context: Context) {
     internal suspend fun authorizePhone(fingerprint: String) {
         if (safeData.first()[keyPhone] != fingerprint) CloudCache.unpair(app)
         store.edit { prefs ->
-            if (prefs[keyPhone] != fingerprint) prefs[keyLegacyEnabled] = false
+            if (prefs[keyPhone] != fingerprint) {
+                prefs[keyLegacyEnabled] = false
+                prefs.remove(keyFleet)
+            }
+            prefs.remove(keyFleetRevision)
             val known = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() }
             val custom=localDesktop(prefs)
             prefs.remove(keyLocalRust)
@@ -523,14 +544,46 @@ class SettingsRepository(context: Context) {
         return current().pairing?.takeIf { it == pair }
     }
 
+    // All signed monitor reads share this gate, including background widget reads.
+    // The denial belongs to this phone binding, never to a desktop it manages.
+    internal suspend fun readFleet(
+        profile: Pairing,
+        scope: QuotaScope,
+        fetch: suspend (Pairing) -> String = { PulseService.nodes(it) },
+        manual: Boolean = false,
+    ): String {
+        val prefs = safeData.first()
+        if (!manual && prefs.fleetBlocked(scope)) {
+            throw PulseServiceError("监控授权未通过，请检查时间和绑定后手动刷新", fleetDenied = true)
+        }
+        check(Part.DEVICES.enabled(app) && scope == quotaScopeOf(prefs) && scope.pairing == profile)
+        return try {
+            fetch(profile)
+        } catch (e: PulseServiceError) {
+            if (e.fleetDenied) withContext(NonCancellable) {
+                var invalidated = false
+                store.edit {
+                    if (scope == quotaScopeOf(it) && Part.DEVICES.enabled(app) && !it.fleetBlocked(scope)) {
+                        it.remove(keyFleet)
+                        it[keyFleetRevision] = scope.fleetRevision + 1
+                        invalidated = true
+                    }
+                }
+                if (invalidated) RemoteWidget().updateAll(app)
+            }
+            throw e
+        }
+    }
+
     internal suspend fun saveFleet(
         profile: Pairing,
         raw: String,
         scope: QuotaScope? = null,
         revision: Int? = null,
         attempt: Long? = null,
+        manual: Boolean = false,
     ): FleetSaveResult =
-        saveFleetInternal(profile, raw, scope, null, revision, attempt)
+        saveFleetInternal(profile, raw, scope, null, revision, attempt, manual)
 
     /**
      * Commits the fleet snapshot and, only when the merge advanced the server
@@ -548,12 +601,13 @@ class SettingsRepository(context: Context) {
     ): FleetSaveResult =
         saveFleetInternal(profile, raw, scope, widgetMessage, revision, attempt)
 
-    internal suspend fun fleetStateRawForTest(): Pair<String?, String?> =
-        safeData.first().let { it[keyFleet] to it[keyWidgetState] }
+    internal suspend fun fleetStateRawForTest(): Triple<String?, String?, Long?> =
+        safeData.first().let { Triple(it[keyFleet], it[keyWidgetState], it[keyFleetRevision]) }
 
-    internal suspend fun restoreFleetStateRawForTest(state: Pair<String?, String?>) {
+    internal suspend fun restoreFleetStateRawForTest(state: Triple<String?, String?, Long?>) {
         store.edit { prefs ->
-            val (fleet, widget) = state
+            val (fleet, widget, revision) = state
+            if (revision == null) prefs.remove(keyFleetRevision) else prefs[keyFleetRevision] = revision
             if (fleet == null) prefs.remove(keyFleet) else prefs[keyFleet] = fleet
             if (widget == null) prefs.remove(keyWidgetState) else prefs[keyWidgetState] = widget
         }
@@ -566,9 +620,13 @@ class SettingsRepository(context: Context) {
         widgetMessage: String?,
         revision: Int?,
         attempt: Long?,
+        manual: Boolean = false,
     ): FleetSaveResult {
         var result = FleetSaveResult.Rejected
         store.edit {
+            val retry = manual && scope != null && scope.fleetRevision == it.fleetRevision() &&
+                it.fleetRevision() % 2L != 0L
+            if (it.fleetBlocked(scope) && !retry) return@edit
             val currentProfile =
                 it[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
             val expectedRevision = revision ?: scope?.moduleRevision
@@ -588,6 +646,8 @@ class SettingsRepository(context: Context) {
             ) return@edit
             if (scope == null && it[keyPhone] != PhoneIdentity.fingerprint()) return@edit
             val incoming = JSONObject(raw)
+            if (retry && (incoming.optBoolean("hub_missing") || incoming.optBoolean("local_missing") ||
+                    incoming.optJSONObject("nodes") == null || incoming.optLong("now") <= 0L)) return@edit
             val labels =
                 if (profile.url == PhoneIdentity.HUB)
                     incoming.remove("labels") as? JSONObject
@@ -597,6 +657,7 @@ class SettingsRepository(context: Context) {
             val stored = merge.json ?: return@edit
             if (profile.url == PhoneIdentity.HUB)
                 ServiceProfile.updateLabels(RecoveredProfile.labels(labels))
+            if (retry) it[keyFleetRevision] = it.fleetRevision() + 1
             it[keyFleet] = stored.toString()
             if (merge.result == FleetSaveResult.Advanced && widgetMessage != null) {
                 val base =
@@ -617,6 +678,9 @@ class SettingsRepository(context: Context) {
             val latest = quotaScope()
             val expectedRevision = revision ?: scope?.moduleRevision
             if (
+                latest.fleetRevision % 2L == 0L &&
+                (scope == null || scope.fleetRevision == latest.fleetRevision ||
+                    (manual && scope.fleetRevision + 1 == latest.fleetRevision)) &&
                 fleetSaveCommitAllowed(
                     moduleEnabled = Part.DEVICES.enabled(app),
                     expectedProfile = profile,
@@ -652,6 +716,7 @@ class SettingsRepository(context: Context) {
     ): Boolean {
         if (!Part.DEVICES.enabled(app)) return false
         val prefs = safeData.first()
+        if (prefs.fleetBlocked(scope)) return false
         val currentProfile =
             prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
         val expectedRevision = revision ?: scope?.moduleRevision
@@ -678,6 +743,7 @@ class SettingsRepository(context: Context) {
     ): Boolean {
         var stored = false
         store.edit { prefs ->
+            if (prefs.fleetBlocked(scope)) return@edit
             val currentProfile =
                 prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
             val expectedRevision = revision ?: scope?.moduleRevision
@@ -715,6 +781,7 @@ class SettingsRepository(context: Context) {
     ): Boolean {
         var stored = false
         store.edit { prefs ->
+            if (prefs.fleetBlocked(scope)) return@edit
             val currentProfile =
                 prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
             val expectedRevision = revision ?: scope?.moduleRevision

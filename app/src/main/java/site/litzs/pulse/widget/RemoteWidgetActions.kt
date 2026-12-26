@@ -374,7 +374,7 @@ internal suspend fun runFleetWidgetRefresh(
     if (!stillCurrent()) return canceled()
     val raw =
         try {
-            fetch(profile)
+            repository.readFleet(profile, fleetScope, fetch)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

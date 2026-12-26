@@ -15,7 +15,7 @@ fn device(cx: &mut Context<'_>) -> Devices {
     let mut d = Devices::default();
     let t = now();
     let report: Report=serde_json::from_value(json!({
-        "version":1, "generatedAt":t, "grants":["monitor","details","processes","ops","nas"],
+        "version":1, "generatedAt":t, "device":"aaaaaaaaaaaaaaaa", "grants":["monitor","details","processes","ops","nas"],
         "nodes":[{"id":"seoul","name":"合成主机","online":true,"measuredAt":t,"cpuPercent":37.5,"memoryPercent":46.5,
         "disk":53,"cores":4,"rx":124.2,"tx":6.3,"memory_gb":8,"history":[[t-65,15.0],[t,37.5]]}]
     })).unwrap();
@@ -209,4 +209,145 @@ fn cache_isolated_by_connection_and_erased_on_revoke() {
     assert!(d.insights.cache.samples["seoul"][0].values[2].is_none());
     d.disconnect(cx.store, false).unwrap();
     assert!(cx.store.get::<Cache>(KEY).is_none());
+}
+
+fn monitor_sample() -> serde_json::Value {
+    let phone: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../app/src/androidTest/assets/monitor-sample.json"
+    ))
+    .unwrap();
+    // The isolated gateway suite only mounts selfhost.
+    let server: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../selfhost/qa/monitor-sample.fixture"
+    ))
+    .unwrap();
+    assert_eq!(phone, server);
+    phone
+}
+
+#[test]
+fn shared_sample_preserves_zero_missing_stale_and_scope_boundaries() {
+    let source = monitor_sample();
+    let mut report: Report = serde_json::from_value(source["desktop"].clone()).unwrap();
+    report.checked().unwrap();
+    let t = report.generated_at;
+    let h = &report.nodes[0];
+    assert_eq!(h.measured_at, Some(t - 5));
+    assert_eq!(h.cpu_percent, Some(0.));
+    assert_eq!(h.resources.history, [(t - 15, 40.), (t - 5, 0.)]);
+    assert_eq!(h.resources.memory_gb, Some(16.));
+    assert_eq!(h.resources.rx, Some(1024.5));
+    assert_eq!(h.resources.tx, Some(0.));
+    assert_eq!(h.state(t + 30, false), "在线");
+    assert_eq!(h.state(t + 31, false), "已过期");
+    assert_eq!(h.state(t, true), "缓存已过期");
+    let c = h.traffic.as_ref().unwrap();
+    assert!(c.current(t - 5, t) && !c.current(t - 5, t + 86400));
+    assert_eq!(c.rx_today, Some(2147483648));
+    assert_eq!(c.tx_today, Some(0));
+    assert_eq!(c.rx_bytes, Some(8589934592));
+    assert_eq!(flow_stamp(c.since.unwrap()), "01-01 00:00:00");
+    for denied in ["usage", "monitor", "details", "flow"] {
+        let mut wrong = report.clone();
+        wrong.grants.as_mut().unwrap().retain(|g| g != denied);
+        assert_eq!(wrong.checked(), Err(net::REVOKED));
+    }
+    report.nodes[0].status = Some("offline".into());
+    assert_eq!(report.nodes[0].state(t, false), "已离线");
+    let mut old: Report = serde_json::from_value(source["legacy"].clone()).unwrap();
+    old.checked().unwrap();
+    let node = &mut old.nodes[0];
+    assert!(node.traffic.is_none() && node.resources.disk.is_none());
+    node.online = false;
+    assert_eq!(node.state(t, false), "未知");
+    node.traffic = report.nodes[0].traffic.clone();
+    assert_eq!(old.checked(), Err(net::REVOKED));
+
+    let nas: Nas = serde_json::from_value(source["nas"].clone()).unwrap();
+    assert!(!nas.expired(0) && nas.expired(1));
+    let snap = nas.snapshot.unwrap();
+    assert!(snap.partial);
+    assert_eq!(snap.containers[0].cpu, Some(105.5));
+    assert_eq!(snap.containers[0].tx, Some(0));
+    let hosts = sample().latest.unwrap().hosts;
+    let mut ca = hosts.iter().find(|h| h.id == "ca").unwrap().clone();
+    assert_eq!(ca.available(), "Web");
+    ca.reachable = false;
+    assert_eq!(ca.available(), "未知");
+    let linux = hosts.iter().find(|h| h.id == "seoul").unwrap();
+    assert_eq!(linux.available(), "未知");
+    assert_eq!(linux.load, Some(0.57));
+}
+
+#[test]
+fn two_desktops_keep_independent_receipts_and_discard_late_replies() {
+    let source = monitor_sample();
+    let ctx = ui_context();
+    let mut win = Store::memory();
+    let mut mac = Store::memory();
+    let mut windows = context(&mut win);
+    let mut macos = context(&mut mac);
+    let mut left = Devices::default();
+    let mut right = Devices::default();
+    let report: Report = serde_json::from_value(source["desktop"].clone()).unwrap();
+    let mut other = report.clone();
+    other.device = Some("b".repeat(16));
+    for (d, cx, sample, seed) in [
+        (&mut left, &mut windows, &report, "A"),
+        (&mut right, &mut macos, &other, "B"),
+    ] {
+        d.tick(&ctx, cx);
+        let read = Credentials::Read {
+            origin: "https://example.invalid".into(),
+            token: seed.repeat(43),
+        };
+        let receipt = gateway::Access {
+            device: sample.device.clone().unwrap(),
+            grants: sample.grants.clone().unwrap(),
+        };
+        let connected = Outcome::Connected(read, Some(sample.clone()), Some(receipt));
+        d.complete(&ctx, cx, Ok(connected)).unwrap();
+        let mut restored = Insights::default();
+        restored.restore(cx.store, d.read.as_ref());
+        assert!(restored.accepts(sample));
+        let mut wider = sample.clone();
+        wider.grants.as_mut().unwrap().push("nas".into());
+        assert!(!restored.accepts(&wider));
+        let legacy = serde_json::from_value(source["legacy"].clone()).unwrap();
+        assert!(!restored.accepts(&legacy));
+        for width in [330., 1008.] {
+            d.insights.go(View::Device("seoul".into()));
+            layout(&ctx, width, |ui| d.ui(ui, cx));
+        }
+    }
+    assert!(!left.insights.accepts(&other));
+    assert!(left.complete(&ctx, &mut windows, Err("测试断网")).is_err());
+    assert!(left.report.as_ref().unwrap().cached);
+    assert!(windows.store.get::<RemoteQuota>(CODEX_CACHE).unwrap().cached);
+    let mut late = report.clone();
+    late.generated_at += 1;
+    late.nodes[0].measured_at = Some(report.generated_at - 10);
+    late.nodes[0].cpu_percent = Some(90.);
+    late.nodes[0].resources.history.clear();
+    left.complete(&ctx, &mut windows, Ok(Outcome::Updated(late))).unwrap();
+    let live = left.report.as_ref().unwrap();
+    assert!(!live.cached);
+    assert_eq!(live.nodes[0].cpu_percent, Some(0.));
+    assert_eq!(live.nodes[0].measured_at, report.nodes[0].measured_at);
+    assert!(left.apply(windows.store, report.clone()).is_err());
+    left.auto_read = true;
+    left.next_read = Some(Instant::now());
+    assert!(left.complete(&ctx, &mut windows, Err(net::REVOKED)).is_err());
+    assert!(left.revoked && !left.auto_read && left.next_read.is_none());
+    assert!(left.complete(&ctx, &mut windows, Ok(Outcome::Updated(report))).is_err());
+    assert!(left.report.is_none() && left.work.is_none());
+    assert!(windows.store.get::<RemoteQuota>(CODEX_CACHE).is_none());
+    assert!(windows.store.get::<Cache>(KEY).is_none());
+    assert!(windows.store.secret(READ_KEY).is_none());
+    assert!(right.report.is_some() && macos.store.secret(READ_KEY).is_some());
+    assert!(macos.store.get::<RemoteQuota>(CODEX_CACHE).is_some());
+    right.deactivate(&mut macos);
+    assert!(right.complete(&ctx, &mut macos, Ok(Outcome::Updated(other))).is_err());
+    assert!(right.report.is_none() && macos.store.get::<RemoteQuota>(CODEX_CACHE).is_none());
+    assert!(macos.store.secret(READ_KEY).is_some());
 }

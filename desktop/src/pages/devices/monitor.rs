@@ -1,6 +1,6 @@
 //! Layout of the desktop monitoring page. Only display measurements supplied by the gateway.
 use super::{
-    accent, gateway::Host, mark_icon, matched, now, primary, stamp, sub, title, Context, Mark,
+    accent, gateway::Host, mark_icon, matched, primary, stamp, sub, title, Context, Mark,
     Report,
 };
 use egui::{vec2, Align, Color32, Frame, Layout, RichText, Ui};
@@ -109,7 +109,7 @@ pub(super) fn dashboard(
     insights: &super::Insights,
 ) -> Option<String> {
     let mut opened = None;
-    let time = now();
+    let time = report.reference();
     let visible: Vec<_> = report
         .nodes
         .iter()
@@ -135,7 +135,9 @@ pub(super) fn dashboard(
     };
     ui.horizontal_wrapped(|ui| {
         sub(ui, "设备详情");
-        if !visible.is_empty() {
+        if report.cached {
+            detail(ui, "断网或刷新失败 · 缓存已过期");
+        } else if !visible.is_empty() {
             let color = if online == 0 {
                 secondary(ui)
             } else {
@@ -182,7 +184,7 @@ pub(super) fn dashboard(
                 for (col, host) in cols.iter_mut().zip(row) {
                     if col
                         .push_id(&host.id, |ui| {
-                            host_card(ui, host, time, insights.host_status(&host.id))
+                            host_card(ui, host, time, report.cached, insights.host_status(&host.id))
                         })
                         .inner
                     {
@@ -196,8 +198,8 @@ pub(super) fn dashboard(
     opened
 }
 
-fn host_card(ui: &mut Ui, host: &Host, time: i64, inspection: Option<&str>) -> bool {
-    let live = host.live(time);
+fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Option<&str>) -> bool {
+    let live = !cached && host.live(time);
     let quiet = secondary(ui);
     let ink = if live { accent(ui) } else { quiet };
     let memory = if ui.visuals().dark_mode {
@@ -216,7 +218,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, inspection: Option<&str>) -> b
             ui.style_mut().interaction.selectable_labels = false;
             ui.horizontal(|ui| {
                 mark_icon(ui, Mark::Server, ink);
-                let name_width = (ui.available_width() - 61.).max(1.);
+                let name_width = (ui.available_width() - 98.).max(1.);
                 ui.allocate_ui(vec2(name_width, 24.), |ui| {
                     ui.add(
                         egui::Label::new(RichText::new(&host.name).size(17.).strong()).truncate(),
@@ -225,7 +227,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, inspection: Option<&str>) -> b
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.;
                     ui.label(
-                        RichText::new(if live { "在线" } else { "离线" })
+                        RichText::new(host.state(time, cached))
                             .size(14.)
                             .color(ink),
                     );

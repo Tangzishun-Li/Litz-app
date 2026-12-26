@@ -226,6 +226,49 @@ def _node(key, item, now):
     return row
 
 
+def include_monitor(data, nodes, principal):
+    """One projection of the same samples, after v2 authentication only."""
+    if principal.legacy or not principal.allows("monitor"):
+        raise ValueError("monitor")
+    if principal.allows("details"):
+        include_resources(data["nodes"], nodes)
+    for row in data["nodes"]:
+        sample = nodes[row["id"]].get("sample")
+        sample = sample if isinstance(sample, dict) else {}
+        declared = sample.get("status")
+        at = row.get("measuredAt")
+        if declared == "offline" or sample.get("online") is False:
+            state = "offline"
+        elif not at or declared == "missing" or not ("cpuPercent" in row or "memoryPercent" in row):
+            state = "missing"
+        elif declared == "stale" or data["generatedAt"] - at > 35:
+            state = "stale"
+        else:
+            state = "valid"
+        row.update(status=state, online=state == "valid")
+        if at and principal.allows("flow"):
+            counters = traffic_fields(sample.get("traffic"), at, data["generatedAt"])
+            if counters:
+                row["traffic"] = counters
+
+
+def traffic_fields(raw, at, now):
+    """Allow only measured byte counters. A partial day always has an anchor."""
+    if not isinstance(raw, dict):
+        return {}
+    fields = {k: raw[k] for k in ("rxBytes", "txBytes")
+              if type(raw.get(k)) is int and 0 <= raw[k] < 2**63}
+    since = raw.get("since")
+    day = (now + 28800) // 86400
+    if (type(since) is int and 0 < since < at <= now
+            and (since + 28800) // 86400 == day):
+        for key, total in (("rxToday", "rxBytes"), ("txToday", "txBytes")):
+            if type(raw.get(key)) is int and 0 <= raw[key] <= fields.get(total, -1):
+                fields.update(since=since)
+                fields[key] = raw[key]
+    return fields
+
+
 def include_resources(rows, nodes):
     """Additional opt-in metrics only. No raw dictionaries, account or relay data."""
     budget = 3600  # keep the combined desktop snapshot within its 256 KiB budget
@@ -237,13 +280,18 @@ def include_resources(rows, nodes):
                              ("rx", 1e12), ("tx", 1e12), ("cores", 100000), ("uptime", 1e12)):
             value = sample.get(key)
             if type(value) in (int, float) and 0 <= value <= maximum:
-                row[key] = int(value) if key in ("cores", "uptime") else value
+                if key in ("cores", "uptime"):
+                    if value == int(value):
+                        row[key] = int(value)
+                else:
+                    row[key] = value
         history = sample.get("history")
         if isinstance(history, list) and budget:
-            points = [[p[0], p[1]] for p in history[-min(budget, 72):]
-                      if isinstance(p, list) and len(p) == 2 and type(p[0]) is int
-                      and row["measuredAt"] - 900 <= p[0] <= row["measuredAt"]
-                      and p[0] > 0 and _percent(p[1])]
+            samples = {p[0]: p[1] for p in history[-72:]
+                       if isinstance(p, list) and len(p) == 2 and type(p[0]) is int
+                       and row["measuredAt"] - 900 <= p[0] <= row["measuredAt"]
+                       and p[0] > 0 and _percent(p[1])}
+            points = [[t, samples[t]] for t in sorted(samples)[-budget:]]
             if points:
                 row["history"] = points
                 budget -= len(points)

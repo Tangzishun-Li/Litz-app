@@ -367,6 +367,48 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun signedFleetDenialDropsLateDataAndPausesOnlyAutomaticMonitorReads() = runBlocking {
+        withFleetState { _, repo, before, profile ->
+            val now = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60
+            val active = repo.quotaScope()
+            val raw = fleetRaw(now)
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, raw, active))
+            val offline = runCatching {
+                repo.readFleet(profile, active, fetch = { throw IOException("synthetic") })
+            }.exceptionOrNull()
+            assertTrue(offline is IOException)
+            assertEquals(now, repo.current().fleet?.now)
+            val denial = runCatching {
+                repo.readFleet(profile, active, fetch = {
+                    PulseService.nodesFrom(true,
+                        fetchLocal = { throw PulseServiceError("denied", fleetDenied = true) },
+                        fetchNodes = { raw })
+                })
+            }.exceptionOrNull()
+            assertTrue(denial is PulseServiceError && denial.fleetDenied)
+            assertNull(repo.current().fleet)
+            val blocked = repo.quotaScope()
+            assertEquals(active.authEpoch, blocked.authEpoch)
+            assertFalse(repo.fleetCommitAllowed(profile, active))
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, fleetRaw(now + 50), active))
+            var calls = 0
+            val refused = runCatching {
+                repo.readFleet(profile, blocked, fetch = { calls++; raw })
+            }.exceptionOrNull()
+            assertTrue(refused is PulseServiceError && refused.fleetDenied)
+            assertEquals(0, calls)
+            val partial = org.json.JSONObject(raw).put("local_missing", true).toString()
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, partial, blocked, manual = true))
+            assertNull(repo.current().fleet)
+            val fresh = repo.readFleet(profile, blocked, fetch = { calls++; raw }, manual = true)
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, fresh, blocked, manual = true))
+            assertEquals(1, calls)
+            assertTrue(repo.fleetCommitAllowed(profile, repo.quotaScope()))
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, fleetRaw(now + 90), active))
+            assertEquals(now, repo.current().fleet?.now)
+        }
+    }
+
     @Test fun fleetWidgetActionRejectedKeepsSnapshotUpdatedAtAndRefresh() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L

@@ -144,6 +144,12 @@ fn stamp(time: i64) -> String {
         .unwrap_or_else(|| "时间未知".into())
 }
 
+fn flow_stamp(time: i64) -> String {
+    DateTime::from_timestamp(time + 28800, 0)
+        .map(|time| time.format("%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| "时间未知".into())
+}
+
 fn matched(query: &str, text: &str) -> bool {
     text.to_lowercase().contains(&query.trim().to_lowercase())
 }
@@ -601,7 +607,7 @@ impl Form {
 }
 
 enum Outcome {
-    Connected(Credentials, Option<Report>),
+    Connected(Credentials, Option<Report>, Option<gateway::Access>),
     Updated(Report),
     Uploaded,
 }
@@ -624,6 +630,7 @@ pub struct Devices {
     auto_read: bool,
     next_read: Option<Instant>,
     auto_upload: bool,
+    share_counters: bool,
     next_upload: Option<Instant>,
     last_upload: Option<i64>,
     meter: Meter,
@@ -663,6 +670,9 @@ impl Devices {
     }
 
     fn refresh(&mut self, store: &Store, ctx: &egui::Context) {
+        if self.revoked || self.blocked {
+            return;
+        }
         let Some(keys) = self.read.clone() else {
             return;
         };
@@ -684,6 +694,7 @@ impl Devices {
         if self.work.is_some() {
             return;
         }
+        let sample = sample.for_report(self.share_counters);
         self.uploading = true;
         self.next_upload = Some(Instant::now() + Duration::from_secs(10));
         self.problem = None;
@@ -693,7 +704,40 @@ impl Devices {
         }));
     }
 
-    fn apply(&mut self, store: &mut Store, report: Report) -> Result<()> {
+    fn apply(&mut self, store: &mut Store, mut report: Report) -> Result<()> {
+        report.checked()?;
+        if self.revoked || !self.insights.accepts(&report) {
+            return Err(net::REVOKED);
+        }
+        report.received = Some(Instant::now());
+        if let Some(old) = self.report.as_ref() {
+            if old.grants == report.grants {
+                if report.generated_at < old.generated_at {
+                    return Err("忽略较早的监控报告，保留上次采样");
+                }
+                if report.generated_at == old.generated_at {
+                    report.received = old.received;
+                }
+                // Never merge across authorization changes, missing hosts or
+                // different metric timestamps. An explicit offline event wins.
+                for h in &mut report.nodes {
+                    if let Some(previous) = old.nodes.iter().find(|p| p.id == h.id) {
+                        if h.measured_at.is_some() && h.measured_at < previous.measured_at
+                            && h.status.as_deref() != Some("offline")
+                        {
+                            *h = previous.clone();
+                        }
+                    }
+                }
+                for q in &mut report.subscriptions {
+                    if let Some(previous) = old.subscriptions.iter().find(|p| p.id == q.id) {
+                        if q.measured_at < previous.measured_at {
+                            *q = previous.clone();
+                        }
+                    }
+                }
+            }
+        }
         self.insights.record(store, self.read.as_ref(), &report);
         store.remove(CODEX_CACHE);
         let codex = report
@@ -701,19 +745,29 @@ impl Devices {
             .iter()
             .find(|s| s.id == "codex-local")
             .cloned();
-        self.report = Some(report);
         if let Some(sub) = codex {
-            store.put(CODEX_CACHE, &sub).map_err(|_| SAVE_ERROR)?;
+            ai::cache_remote(store, &sub, report.reference(), false)?;
         }
+        self.report = Some(report);
         Ok(())
     }
 
     fn revoke_read(&mut self, store: &mut Store) {
         self.auto_read = false;
+        self.next_read = None;
+        if !self.uploading {
+            self.work = None;
+        }
         self.report = None;
         self.insights.clear(store);
         self.revoked = true;
+        self.read = None;
+        store.remove(ON_OPEN);
         store.remove(CODEX_CACHE);
+        // Forget just this denied bearer. Keep the separate collector binding.
+        if store.set_secret(READ_KEY, None).and_then(|_| store.flush()).is_err() {
+            self.blocked = true;
+        }
     }
 
     fn complete(
@@ -724,18 +778,19 @@ impl Devices {
     ) -> Result<()> {
         let pairing = std::mem::take(&mut self.pairing);
         let uploading = std::mem::take(&mut self.uploading);
-        if outcome.is_err() && !pairing {
-            if uploading {
-                self.auto_upload = false;
-            } else {
-                self.auto_read = false;
+        let result = match outcome {
+            Ok(Outcome::Updated(report)) => {
+                if self.revoked || !self.loaded || self.read.is_none() {
+                    return Err(net::REVOKED);
+                }
+                self.apply(cx.store, report)
             }
-            if matches!(outcome, Err(net::REVOKED)) && !uploading {
-                self.revoke_read(cx.store);
+            Err(error) => Err(error),
+            Ok(Outcome::Uploaded) => {
+                self.last_upload = Some(now());
+                Ok(())
             }
-        }
-        match outcome? {
-            Outcome::Connected(keys, report) => {
+            Ok(Outcome::Connected(keys, report, access)) => {
                 let agent = matches!(keys, Credentials::Agent { .. });
                 if !agent {
                     self.report = None;
@@ -751,6 +806,7 @@ impl Devices {
                 self.form = None;
                 if agent {
                     self.agent = Some(keys);
+                    self.share_counters = false;
                     self.auto_upload = false;
                     self.last_upload = None;
                     cx.notice = Some("已登记，尚未上传本机负载".into());
@@ -758,6 +814,9 @@ impl Devices {
                     self.insights.clear(cx.store);
                     self.read = Some(keys);
                     self.insights.restore(cx.store, self.read.as_ref());
+                    if let Some(access) = access {
+                        self.insights.pin(cx.store, access);
+                    }
                     self.revoked = false;
                     cx.notice = Some("只读连接已保存".into());
                     if let Some(report) = report {
@@ -766,14 +825,27 @@ impl Devices {
                         self.refresh(cx.store, ctx);
                     }
                 }
+                Ok(())
             }
-            Outcome::Updated(report) => {
-                self.revoked = false;
-                self.apply(cx.store, report)?;
+        };
+        if let Err(error) = result {
+            if !pairing {
+                if uploading {
+                    self.auto_upload = false;
+                } else if error == net::REVOKED {
+                    self.revoke_read(cx.store);
+                } else {
+                    self.auto_read = false;
+                    if let Some(r) = &mut self.report {
+                        r.cached = true;
+                        if let Some(q) = r.subscriptions.iter().find(|q| q.id == "codex-local") {
+                            ai::cache_remote(cx.store, q, r.reference(), true)?;
+                        }
+                    }
+                }
             }
-            Outcome::Uploaded => self.last_upload = Some(now()),
         }
-        Ok(())
+        result
     }
 
     pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
@@ -786,6 +858,9 @@ impl Devices {
             }
         }
         self.meter.tick(ctx);
+        if let Some(done) = Job::poll(&mut self.work) {
+            self.problem = self.complete(ctx, cx, done).err();
+        }
         if !self.blocked && !self.revoked && !self.pairing {
             if let Err(e) = self.insights.tick(ctx, cx, self.read.as_ref()) {
                 if !self.uploading {
@@ -796,10 +871,8 @@ impl Devices {
             }
         }
         if !self.meter.running() {
+            self.share_counters = false;
             self.auto_upload = false;
-        }
-        if let Some(done) = Job::poll(&mut self.work) {
-            self.problem = self.complete(ctx, cx, done).err();
         }
         if self.work.is_none() && self.form.is_none() && self.forget.is_none() {
             let due = |when: Option<Instant>| when.is_none_or(|at| Instant::now() >= at);
@@ -813,14 +886,16 @@ impl Devices {
         if self.auto_read || self.auto_upload || self.work.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        let time = now();
         let (heading, detail) = if let Some(report) = &self.report {
+            let time = report.reference();
             let count = report.nodes.iter().filter(|n| n.live(time)).count();
             if count > 0 {
                 ctx.request_repaint_after(Duration::from_secs(2));
             }
             (
-                if report.nodes.is_empty() {
+                if report.cached {
+                    "上次采样 · 缓存已过期".into()
+                } else if report.nodes.is_empty() {
                     "网关已连接".into()
                 } else {
                     format!("{count} / {} 台在线", report.nodes.len())
@@ -832,7 +907,7 @@ impl Devices {
                 format!("本机 CPU  {:.0}%", sample.cpu),
                 format!("内存 {:.0}%", sample.memory),
             )
-        } else if self.read.is_some() {
+        } else if self.read.is_some() || self.revoked {
             (
                 "只读监控".into(),
                 if self.revoked {
@@ -875,6 +950,10 @@ impl Devices {
 
     fn disconnect(&mut self, store: &mut Store, agent: bool) -> Result<()> {
         if !agent {
+            if !self.uploading {
+                self.work = None;
+            }
+            self.next_read = None;
             store.remove(CODEX_CACHE);
             store.remove(ON_OPEN);
         }
@@ -882,6 +961,7 @@ impl Devices {
         self.forget = None;
         if agent {
             self.agent = None;
+            self.share_counters = false;
             self.last_upload = None;
             self.auto_upload = false;
         } else {
@@ -904,8 +984,8 @@ impl Devices {
                     self.pairing = true;
                     self.problem = None;
                     self.work = Some(Job::network(cx.store, ui.ctx(), async move {
-                        let (keys, report) = pair.redeem().await?;
-                        Ok(Outcome::Connected(keys, report))
+                        let (keys, report, access) = pair.redeem().await?;
+                        Ok(Outcome::Connected(keys, report, access))
                     }));
                 }
             }
@@ -981,9 +1061,12 @@ impl Devices {
             ui.label(keys.address());
             muted(
                 ui,
-                "仅上报 CPU、核心数、内存和磁盘用量、收发速率与运行时间。不会传送文件或程序名称。",
+                "默认只上报 CPU、核心数、内存和磁盘用量、收发速率与运行时间。不会传送文件或程序名称。",
             );
             let ready = self.meter.latest().is_some_and(meter::Sample::complete);
+            ui.add_enabled_ui(ready && !self.uploading, |ui| {
+                ui.checkbox(&mut self.share_counters, "本次上报附带累计收发字节，用于计算今日流量");
+            });
             if !ready {
                 muted(ui, "请先开始本地采样，等待读数齐全。");
             }

@@ -3,8 +3,8 @@ use super::{
     gateway::Window,
     grid, json_box, load, matched, muted, now, page, primary,
     providers::{Provider, Reading},
-    save, stamp, sub, summary, tile, title, valid_text, Context, Job, RemoteQuota, Result, Store,
-    CODEX_CACHE,
+    save, stamp, sub, summary, tile, title, valid_text, valid_time, Context, Job, RemoteQuota,
+    Result, Store, CODEX_CACHE,
 };
 use chrono::{Local, NaiveDate};
 use egui::{RichText, Ui};
@@ -299,6 +299,8 @@ impl Ai {
                 id: "codex-local".into(),
                 name: "Codex".into(),
                 measured_at: sampled,
+                clock: None,
+                cached: false,
                 windows: vec![Window {
                     label: "7d".into(),
                     remaining: 62.5,
@@ -384,6 +386,10 @@ impl Ai {
             }
         }
         let remote = remote(cx.store);
+        if let Some(q) = &remote {
+            let expires = q.measured_at + 7201 - reference(q, now());
+            ctx.request_repaint_after(Duration::from_secs(expires.clamp(1, 60) as u64));
+        }
         let visible =
             self.items.iter().filter(|a| !a.hidden).count() + usize::from(remote.is_some());
         let due = self.items.iter().filter(|a| !a.hidden && a.due()).count();
@@ -578,6 +584,13 @@ impl Ai {
                     self.problem = None;
                 }
             }
+            if quota.is_none()
+                && cx.store.enabled("devices")
+                && matched(cx.query, "Codex")
+                && cx.store.get::<RemoteQuota>(CODEX_CACHE).is_some()
+            {
+                muted(ui, "Codex 采样已过期或时间异常，请在设备页刷新。");
+            }
             let codex = quota.as_ref().filter(|r| matched(cx.query, &r.name));
             if let Some(r) = codex {
                 tile(ui, |ui| {
@@ -601,11 +614,10 @@ impl Ai {
                         },
                     );
                     ui.separator();
-                    if r.windows.is_empty() {
-                        muted(ui, "本次采样未返回额度");
-                    } else {
-                        show_windows(ui, &r.windows);
+                    if r.cached {
+                        error(ui, "刷新失败 · 缓存已过期，以下为上次采样");
                     }
+                    show_windows(ui, &r.windows, reference(r, now()));
                     muted(ui, format!("最近采样  {}", stamp(r.measured_at)));
                 });
             }
@@ -636,15 +648,24 @@ impl Ai {
                     muted(ui, "已隐藏 · 不参与自动刷新");
                 }
                 let r = &a.reading;
+                let time = now();
+                let fresh = quota_fresh(&a.id, r.measured_at, time);
                 if !r.balance.is_empty() {
+                    let prefix = if fresh { "" } else { "上次余额  " };
                     ui.label(
-                        RichText::new(format!("{}  {}", r.balance, r.currency))
+                        RichText::new(format!("{prefix}{}  {}", r.balance, r.currency))
                             .size(23.)
                             .strong()
                             .color(accent(ui)),
                     );
                 }
-                show_windows(ui, &r.windows);
+                if !r.windows.is_empty() {
+                    if fresh {
+                        show_windows(ui, &r.windows, time);
+                    } else {
+                        muted(ui, "采样已过期或时间未知，请更新读数");
+                    }
+                }
                 if !r.detail.is_empty() {
                     ui.label(&r.detail);
                 }
@@ -707,13 +728,39 @@ impl Ai {
     }
 }
 
+pub(super) fn cache_remote(store: &mut Store, q: &RemoteQuota, time: i64, cached: bool) -> Result<()> {
+    let mut local = q.clone();
+    local.clock = Some((time, now()));
+    local.cached = cached;
+    store.put(CODEX_CACHE, &local).map_err(|_| super::SAVE_ERROR)
+}
+
+fn reference(q: &RemoteQuota, local: i64) -> i64 {
+    match q.clock {
+        Some((server, received)) if valid_time(server) && valid_time(received) && local >= received => {
+            server.saturating_add(local - received)
+        }
+        Some(_) => 0,
+        None => local,
+    }
+}
+
+fn quota_fresh(id: &str, measured: Option<i64>, time: i64) -> bool {
+    let age = if matches!(id, "codex-local" | "import/codex-local") {
+        7200
+    } else {
+        86400
+    };
+    measured.is_some_and(|t| valid_time(t) && (time - age..=time).contains(&t))
+}
+
 fn remote(store: &Store) -> Option<RemoteQuota> {
     if !store.enabled("devices") {
         return None;
     }
     let r = store.get::<RemoteQuota>(CODEX_CACHE)?;
-    let time = now();
-    (r.id == "codex-local" && (time - 7200..=time + 60).contains(&r.measured_at)).then_some(r)
+    let time = reference(&r, now());
+    (r.id == "codex-local" && quota_fresh(&r.id, Some(r.measured_at), time)).then_some(r)
 }
 
 fn header(ui: &mut Ui, heading: impl FnOnce(&mut Ui), action: impl FnOnce(&mut Ui)) {
@@ -728,8 +775,22 @@ fn header(ui: &mut Ui, heading: impl FnOnce(&mut Ui), action: impl FnOnce(&mut U
     });
 }
 
-fn show_windows(ui: &mut Ui, windows: &[Window]) {
-    let now = now();
+fn current_windows(windows: &[Window], now: i64) -> Vec<&Window> {
+    windows
+        .iter()
+        .filter(|w| w.valid() && w.resets_at.is_none_or(|t| t > now))
+        .collect()
+}
+
+fn show_windows(ui: &mut Ui, windows: &[Window], now: i64) {
+    let windows = current_windows(windows, now);
+    if windows.is_empty() {
+        muted(ui, "暂无有效读数，请刷新确认新周期");
+        return;
+    }
+    if let Some(reset) = windows.iter().filter_map(|w| w.resets_at).min() {
+        ui.ctx().request_repaint_after(Duration::from_secs((reset - now).clamp(1, 60) as u64));
+    }
     if windows.len() > 1 && ui.available_width() >= 600. {
         for pair in windows.chunks(2) {
             ui.columns(2, |cols| {
@@ -747,9 +808,16 @@ fn show_windows(ui: &mut Ui, windows: &[Window]) {
 
 fn quota_window(ui: &mut Ui, w: &Window, now: i64) {
     let label = match w.label.as_str() {
-        "5h" => "5 小时",
-        "7d" => "7 天",
-        other => other,
+        "7d" => "每周额度（7 天）".to_owned(),
+        "月度" => "每月额度".to_owned(),
+        "周期" => "本期积分".to_owned(),
+        other => [("min", "分钟"), ("h", "小时"), ("d", "天"), ("w", "周")]
+            .into_iter()
+            .find_map(|(suffix, unit)| {
+                let n = other.strip_suffix(suffix)?.parse::<u32>().ok()?;
+                Some(format!("{n} {unit}额度"))
+            })
+            .unwrap_or_else(|| other.to_owned()),
     };
     let ink = accent(ui);
     let remaining = |ui: &mut Ui| {
@@ -775,6 +843,7 @@ fn quota_window(ui: &mut Ui, w: &Window, now: i64) {
     };
     let Some(at) = w.resets_at else {
         remaining(ui);
+        muted(ui, "重置时间未知");
         return;
     };
     let reset = |ui: &mut Ui| {
@@ -787,7 +856,7 @@ fn quota_window(ui: &mut Ui, w: &Window, now: i64) {
                     .strong(),
             );
         }
-        muted(ui, format!("重置时间  {}", stamp(at)));
+        muted(ui, format!("预计重置  {} · 本地时间", stamp(at)));
     };
     if ui.available_width() >= 560. {
         ui.columns(2, |cols| {
@@ -822,6 +891,30 @@ mod tests {
     use super::super::tests::{context, layout, ui_context};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_windows_expire_individually_on_the_server_clock() {
+        let input: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../app/src/androidTest/assets/monitor-sample.json"
+        ))
+        .unwrap();
+        let mut quota: RemoteQuota = serde_json::from_value(input["quota"].clone()).unwrap();
+        let t = input["phone"]["now"].as_i64().unwrap();
+        assert!(quota_fresh("import/codex-local", Some(t), t + 7200));
+        assert!(!quota_fresh("codex-local", Some(t), t + 7201));
+        assert!(quota_fresh("other", Some(t), t + 86400));
+        assert!(!quota_fresh("other", Some(t), t + 86401));
+        assert!(!quota_fresh("other", None, t));
+        assert!(!quota_fresh("other", Some(t + 1), t));
+        quota.clock = Some((t, 1000));
+        assert_eq!(reference(&quota, 999), 0);
+        let windows = current_windows(&quota.windows, reference(&quota, 1000));
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].remaining, 0.);
+        assert_eq!(windows[1].remaining, 75.5);
+        assert_eq!(current_windows(&quota.windows, reference(&quota, 1060))[0].label, "7d");
+        assert!(current_windows(&quota.windows, t + 86400).is_empty());
+    }
 
     #[test]
     fn quota_cards_fit_empty_single_and_multiple_windows() {

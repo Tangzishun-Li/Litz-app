@@ -256,7 +256,7 @@ class GatewayStatusTest {
         assertTrue(
             ui.onAllNodesWithText("20.0% · 总量未提供").fetchSemanticsNodes().size == 1
         )
-        for (fake in listOf("0 核", "0.00 / 0.00 GB", "0.0 / 0.0 GB", "0 天 0 小时 0 分钟")) {
+        for (fake in listOf("0 核", "0.00 / 0.00 GiB", "0.0 / 0.0 GiB", "0 天 0 小时 0 分钟")) {
             ui.onNodeWithText(fake).assertDoesNotExist()
         }
 
@@ -265,8 +265,8 @@ class GatewayStatusTest {
             ui.onAllNodesWithText("0 核").fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithText("0 核").assertExists()
-        ui.onNodeWithText("0.00 / 0.00 GB").assertExists()
-        ui.onNodeWithText("0.0 / 0.0 GB").assertExists()
+        ui.onNodeWithText("0.00 / 0.00 GiB").assertExists()
+        ui.onNodeWithText("0.0 / 0.0 GiB").assertExists()
         ui.onNodeWithText("0 天 0 小时 0 分钟").assertExists()
         assertTrue(
             ui.onAllNodesWithText("未提供").fetchSemanticsNodes().isEmpty()
@@ -274,6 +274,28 @@ class GatewayStatusTest {
         assertTrue(
             ui.onAllNodesWithText("总量未提供", substring = true).fetchSemanticsNodes().isEmpty()
         )
+    }
+
+    @Test fun deviceDetailDistinguishesMeasuredTotalsFromExpiredCache() {
+        val shared = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("monitor-sample.json").bufferedReader().use { JSONObject(it.readText()) }
+        val fleet = Fleet.parse(shared.getJSONObject("phone").toString())
+        val uiState = mutableStateOf(PulseUi(fresh = true))
+        ui.setContent {
+            ChajianTheme {
+                DeviceDetail(SettingsState(fleet = fleet, loaded = true), "seoul", {}, ui = uiState.value)
+            }
+        }
+        val detail = ui.onNodeWithTag("device-detail")
+        for (text in listOf("37.5%", "主机流量", "北京时间自 01-01 00:00:00 起统计",
+                "2.0 GiB", "0.0 B", "8.0 GiB", "1.0 MiB")) {
+            detail.performScrollToNode(hasText(text))
+            ui.onNodeWithText(text).assertIsDisplayed()
+        }
+        ui.runOnIdle { uiState.value = PulseUi(fleetError = "测试断网", fresh = false) }
+        val warning = "刷新失败，缓存已过期。以下为上次采样。"
+        detail.performScrollToNode(hasText(warning))
+        ui.onNodeWithText(warning).assertIsDisplayed()
     }
 
     @Test fun monitorsAndWorkspaceUseServerClockInsteadOfDeviceWallClock() {

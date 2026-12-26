@@ -1,6 +1,6 @@
 # 状态判定合成样本表（A1）
 
-手机端与桌面参考使用同一组脱敏合成输入，时间均为 Unix 秒。手机端规则集中在 [StatusRules.kt](../app/src/main/java/site/litzs/pulse/data/StatusRules.kt)，设备解析在 [PulseService.kt](../app/src/main/java/site/litzs/pulse/data/PulseService.kt)，显示入口在 [Monitors.kt](../app/src/main/java/site/litzs/pulse/ui/Monitors.kt)、[Workspace.kt](../app/src/main/java/site/litzs/pulse/ui/Workspace.kt) 和 [SubscriptionDesk.kt](../app/src/main/java/site/litzs/pulse/ui/SubscriptionDesk.kt)。桌面只读参考为 `eca01a5e6896ed3c290349c4beacce335702369b` 的 `Freshness`（有效/过期/未采/确证离线）与 35 秒主机新鲜度、Codex 2 小时展示阈值；本批未改桌面详情树或 C2。
+手机端与桌面参考使用同一组脱敏合成输入，时间均为 Unix 秒。手机端规则集中在 [StatusRules.kt](../app/src/main/java/site/litzs/pulse/data/StatusRules.kt)，设备解析在 [PulseService.kt](../app/src/main/java/site/litzs/pulse/data/PulseService.kt)，显示入口在 [Monitors.kt](../app/src/main/java/site/litzs/pulse/ui/Monitors.kt)、[Workspace.kt](../app/src/main/java/site/litzs/pulse/ui/Workspace.kt) 和 [SubscriptionDesk.kt](../app/src/main/java/site/litzs/pulse/ui/SubscriptionDesk.kt)。Windows、macOS 与 Android 的合成样本、字段和授权边界见[三端采样约定](contracts/monitor-samples.md)。
 
 ## 设备监控与工作台
 
@@ -11,14 +11,14 @@
 | 采样过期 | `{"seen":964,"cpu":10,"memory":40}`（年龄 36 秒） | `过期`，显示 `采样已过期` 与上次时间；**不叫离线** | `Stale`；超过 35 秒只降为过期 | 模糊的旧样本不能被推断为确证离线 |
 | 明确主机离线 | `{"seen":990,"online":false}` 或 `{"status":"offline"}` | `确证离线`，显示 `已离线`；保留最后采样时刻 | 详情 `status=offline` → `Offline`（`确证离线`） | 只有明确状态才显示离线 |
 | 网络失败看缓存 | `fleetError != null` + 已有 `fleet` | 提示“显示已缓存的数据”；总览在线/待确认显示 `—`，卡片标 `上次记录`；不把全部主机写成未在线 | 整次刷新失败保留上次报告并标“断网”；`REVOKED` 清除本次只读结果 | 断网不能把七台主机一起误报离线 |
-| 失去授权 | `/nodes` 返回 401/403，或签名/绑定失效 | 保留错误原因横幅，明确“暂时无法确认”；不进入正常在线状态 | 只读授权撤销后清除只读结果并提示重新授权 | 授权错误与服务离线分开 |
+| 失去授权 | `/nodes` 返回 401/403，或签名/绑定失效 | 清除监控快照并暂停自动读取，检查时间和绑定后手动刷新 | 只读授权撤销后清除只读结果并提示重新授权 | 授权错误与服务离线分开 |
 | 个别服务异常 | `hub_missing:true` 或 `local_missing:true`，其余节点仍新鲜 | 仅提示“部分服务暂无法连接”；可确认节点仍有效，旧样本只标过期，来源失败节点标 `服务暂不可用` | 详情失败保留摘要；节点按逐项状态处理 | 单侧断网不能把整组设备标离线 |
 | 设备端桌面通道 | `desktop.checked=100, online=true` | 35 秒内 `Online`；36 秒 `Stale`（状态已过期）；`online=false` 为 `Offline`（已离线）；缺 `online/checked` 为 `Missing`（待确认） | `Host::live` 要求 `online`、采样时间在 35 秒内且有读数 | 未知、离线、过期四态独立 |
-| 旧接口缺资源明细字段 | `{"seen":995,"cpu":10,"memory":20}`（缺 `cores`、`memory_gb`、`disk`、`disk_gb`、`uptime`） | 资源明细显示 `未提供` 或 `20.0% · 总量未提供`；不显示 `0 核`、`0.00 / 0.00 GB`、`0.0 / 0.0 GB`、`0 天 0 小时 0 分钟` | 缺字段保持未知，不伪造零值 | 缺省解析零值不得直接展示 |
-| 真实零资源明细 | `{"seen":995,"cpu":0,"memory":0,"cores":0,"memory_gb":0,"disk":0,"disk_gb":0,"uptime":0}` | 明确采样为零时显示 `0 核`、`0.00 / 0.00 GB`、`0.0 / 0.0 GB`、`0 天 0 小时 0 分钟` | 已知零值保留，不与未知混淆 | 零值不能被“未提供”吞掉 |
+| 旧接口缺资源明细字段 | `{"seen":995,"cpu":10,"memory":20}`（缺 `cores`、`memory_gb`、`disk`、`disk_gb`、`uptime`） | 资源明细显示 `未提供` 或 `20.0% · 总量未提供`；不显示 `0 核`、`0.00 / 0.00 GiB`、`0.0 / 0.0 GiB`、`0 天 0 小时 0 分钟` | 缺字段保持未知，不伪造零值 | 缺省解析零值不得直接展示 |
+| 真实零资源明细 | `{"seen":995,"cpu":0,"memory":0,"cores":0,"memory_gb":0,"disk":0,"disk_gb":0,"uptime":0}` | 明确采样为零时显示 `0 核`、`0.00 / 0.00 GiB`、`0.0 / 0.0 GiB`、`0 天 0 小时 0 分钟` | 已知零值保留，不与未知混淆 | 零值不能被“未提供”吞掉 |
 | 旧接口/部分回退缺服务器时间 | `/nodes` 暂时中断、仅本地 `/node` 可用，响应缺 `Date` 或服务端 `now` 缺失 | `now` 标为 `0`/未知，本地样本显示为待确认/上次记录而非新鲜或过期；不写入手机墙钟，也不拿样本 `seen` 当 `now` | 来源可保留，时间未知不得当作有效采样 | 写缓存高水位仍保留，后续落后旧报告拒收 |
 
-手机端总览/工作台主机卡状态对应：在线 `Valid`、待确认/已过期 `Stale/Missing`、已离线 `Offline`；`hub_missing/local_missing` 是来源状态，不改变单个主机是否有效。
+手机端总览/工作台主机卡状态对应：在线 `Valid`、待确认/已过期 `Stale/Missing`、已离线 `Offline`；`hub_missing/local_missing` 是来源状态，来源不可用时该组旧记录不计在线。
 
 **时钟偏差与缓存年龄口径**：样本新鲜度只使用服务端时钟。`fleet.now` 与 `seen`、`desktop.checked`、`linked.expires` 比较；页面把当前时间表示为 `fleet.now + 本地单调流逝`，本机 `System.currentTimeMillis()` 不参与服务器样本判定，因此手机与服务器相差数分钟也不会把有效样本误判为过期或反向续命。`/nodes` 失败回退到本地 `/node` 时，部分快照只用该响应的服务器 HTTP `Date` 头作为 `now`；缺少/非法时写 `now=0` 表示未知，绝不使用手机墙钟或样本自身 `seen` 自证新鲜。快照保存保留服务器时间高水位（`_server_now`）并对落后旧报告拒收；`PulseViewModel.loadNodes` 仅在保存结果真正推进了服务器时间（`Advanced`）时记录新的 `PulseUi.fleetReceivedElapsed`（`elapsedRealtime`）并置 `fresh=true`，落后/拒收快照不刷新旧 receipt，未知时间部分快照清除 `fresh`（保留旧 receipt）。离开再返回页面仍按原接收时刻继续计时，快照或页面缓存超过 60 秒一律降为“上次记录/待刷新”，不会永久显示在线。缓存加载阶段 `fresh=false` 直接使用上次记录，不重新计为新鲜。
 

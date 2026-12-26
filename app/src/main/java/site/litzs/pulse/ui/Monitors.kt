@@ -44,14 +44,14 @@ internal data class HostView(
     val entry = settings.fleet?.linked?.get(d.node)
     val options = settings.nodeOptions[d.node] ?: NodeOptions()
     val host = settings.fleet?.nodes?.get(d.node)
-    val reading = settings.savedPcMetrics.takeIf { pc }
+    val reading = settings.savedPcMetrics.takeIf { pc && (host == null || host.seen == it?.at) }
     val at = host?.seen?.takeIf { it > 0L } ?: reading?.at
     val cpu = host?.takeIf { it.cpuKnown }?.cpu ?: reading?.cpu
     val ram = host?.takeIf { it.memoryKnown }?.memory ?: reading?.memoryPercent?.toDouble()
     val disk = host?.takeIf { it.diskKnown }?.disk
     val clockKnown = settings.fleet?.let { it.now > 0L } ?: false
     val declaredOffline =
-        host?.online == false || host?.status?.trim()?.lowercase() == "offline"
+        host?.freshness(0L) == Freshness.Offline
     val hostStatus =
         if (pc) {
             when (settings.desktopRoute?.freshness(now)) {
@@ -66,8 +66,7 @@ internal data class HostView(
             host?.freshness(now) ?: Freshness.Missing
         }
     val sourceMissing =
-        !pc && d.node == "seoul" && settings.fleet?.localMissing == true &&
-            hostStatus != Freshness.Offline
+        hostStatus != Freshness.Offline && settings.fleet?.sourceMissing(d.node) == true
     val live = !stale && hostStatus == Freshness.Valid && !sourceMissing
     val warnings = if (live) host?.issues(options).orEmpty() else emptyList()
     val state =
@@ -149,11 +148,14 @@ internal fun rememberFleetClock(fleet: Fleet?, ui: PulseUi): FleetClock {
     return FleetClock(sample ?: 0L, elapsed)
 }
 
+internal fun monitorPercent(value: Double): String =
+    String.format(java.util.Locale.ROOT, "%.1f", value).removeSuffix(".0") + "%"
+
 @Composable
 private fun MiniMetric(title: String, v: Double?, tint: Color, modifier: Modifier) {
     Column(modifier) {
         Small(title)
-        Strong(value(v), 19)
+        Strong(v?.let(::monitorPercent) ?: "—", 17, lines = 2)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Line)) {
             if (v != null) {
@@ -227,7 +229,7 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
             val resources =
                 buildList {
                     if (n.coresKnown) add(n.cores.toString() + " 核")
-                    if (n.memoryGbKnown) add("%.1f".format(n.memoryGb) + " GB")
+                    if (n.memoryGbKnown) add("%.1f".format(n.memoryGb) + " GiB")
                 }.joinToString("  ·  ")
             val traffic =
                 buildList {
@@ -239,7 +241,7 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
                     resources.ifBlank { "资源信息未提供" },
                     modifier = Modifier.weight(1f),
                 )
-                Small(traffic.ifBlank { "速率未提供" })
+                Small(traffic.ifBlank { "速率未提供" }, modifier = Modifier.weight(1.5f), lines = 4)
             }
         }
         OpsDeviceInline(row.d.node)
@@ -338,7 +340,7 @@ internal fun Monitors(
             item {
                 Notice(
                     ui.fleetError +
-                        if (s.fleet == null) "，暂无缓存读数。" else "，显示已缓存的数据。",
+                        if (s.fleet == null) "，暂无缓存读数。" else "，显示已缓存的数据。缓存已过期。",
                     true,
                 )
             }
@@ -381,8 +383,14 @@ internal fun Monitors(
                             }
                         }
                 }
-                val up = hosts.filter { it.live }.sumOf { it.host?.tx ?: 0.0 }
-                val down = hosts.filter { it.live }.sumOf { it.host?.rx ?: 0.0 }
+                val online = hosts.filter { it.live && !it.pc }
+                fun total(read: (NodeSample) -> Double?): String {
+                    val rates = online.mapNotNull { it.host?.let(read) }
+                    return if (rates.isEmpty() || rates.size != online.size) "未知"
+                    else formatTraffic(rates.sum())
+                }
+                val up = total { sample -> sample.tx.takeIf { sample.txKnown } }
+                val down = total { sample -> sample.rx.takeIf { sample.rxKnown } }
                 Spacer(Modifier.height(13.dp))
                 HorizontalDivider(color = Color.White.copy(alpha = .15f))
                 Row(
@@ -390,9 +398,9 @@ internal fun Monitors(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Small(if (stale) "网络速率待更新" else "总下行  " + formatTraffic(down), Foam,
+                    Small(if (stale) "网络速率待更新" else "总下行  " + down, Foam,
                         modifier = Modifier.weight(1f), lines = 2)
-                    Small(if (stale) minuteTime(sample) else "总上行  " + formatTraffic(up), Lilac,
+                    Small(if (stale) minuteTime(sample) else "总上行  " + up, Lilac,
                         modifier = Modifier.weight(1f), lines = 2)
                     IconButton({
                         if (!refreshing) {
@@ -847,7 +855,7 @@ internal fun DeviceDetail(
     val row = HostView(target, s, now, stale)
     val n = row.host
     var details by remember(id) { mutableStateOf(false) }
-    val allowCosts = !row.pc && row.entry?.pending!=true && Part.DEVICES in activeParts
+    val allowCosts = !row.pc && row.entry?.pending != true && s.fleet != null && Part.DEVICES in activeParts
     if (details && allowCosts) ProcessDesk(target.title, {
         ProcessCosts.read(s.pairing,id) { Part.DEVICES.enabled(c) }
     }) { details=false }
@@ -856,8 +864,9 @@ internal fun DeviceDetail(
     val intervals = listOf(900, 3600, 86400, 604800)
     val metrics = if (row.pc) listOf("CPU", "内存") else listOf("CPU", "内存", "磁盘", "下行", "上行")
     val points by
-        produceState(emptyList<Reading>(), id, row.at, range) {
-            value = Trends.get(c).history(id, intervals[range], now)
+        produceState(emptyList<Reading>(), id, row.at, range, s.fleet != null) {
+            value = if (s.fleet == null || row.at == null) emptyList()
+            else Trends.get(c).history(id, intervals[range], now)
         }
     val raw =
         points.map { p ->
@@ -894,6 +903,9 @@ internal fun DeviceDetail(
             Box(Modifier.fillMaxWidth().testTag("device-detail-summary")) {
                 ServerCard(row) { open(Destination.MANAGE) }
             }
+        }
+        if (ui.fleetError != null && n != null) item {
+            Notice("刷新失败，缓存已过期。以下为上次采样。", true)
         }
         if (row.warnings.isNotEmpty())
             item { Notice(row.warnings.joinToString("   ") + "，已达到提醒阈值。", true) }
@@ -965,11 +977,30 @@ internal fun DeviceDetail(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Small(k)
-                                Strong(v, 14)
+                                Strong(v, 14, modifier = Modifier.weight(1f, fill = false), lines = 3)
                             }
                         }
                 }
             }
+        if (!row.pc && n != null) item {
+            PanelBox {
+                Strong("主机流量", 18)
+                val start = n.traffic?.takeIf { it.current(n.seen, now) }?.since
+                if (start != null) Small("北京时间自 ${flowStart(start)} 起统计", lines = 3)
+                n.trafficDetails(now).forEach { (label, amount) ->
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Small(label)
+                        Strong(amount, 14, modifier = Modifier.weight(1f, fill = false), lines = 2)
+                    }
+                }
+                Small(
+                    if (n.traffic == null) "流量未知，采集器尚未提供累计读数。"
+                    else "累计值来自系统网络计数器，重启或网卡变化可能重置。",
+                    lines = 4,
+                )
+            }
+        }
         if (row.pc && Part.TOOLS in activeParts)
             item {
                 PanelBox {

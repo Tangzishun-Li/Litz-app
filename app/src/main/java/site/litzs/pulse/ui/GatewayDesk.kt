@@ -55,13 +55,16 @@ internal fun GatewayPanel(
 @Composable
 private fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: GatewayIssue) {
     var response by remember { mutableStateOf<GatewayResult?>(if (source == null) missing else null) }
+    var rejected by remember { mutableStateOf(false) }
     var request by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(source != null) }
     LaunchedEffect(request) {
         if (source != null) {
             val result = source.read()
             ensureActive()
-            response = result
+            val previous = response as? GatewayStatus
+            rejected = result is GatewayStatus && previous != null && result.olderThan(previous)
+            if (!rejected) response = result
             loading = false
         }
     }
@@ -82,7 +85,10 @@ private fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: Ga
         val issue = response as? GatewayIssue
         when {
             issue != null -> GatewayError(issue, connect)
-            status != null -> GatewayReport(status)
+            status != null -> {
+                if (rejected) Notice("收到较早的快照，保留上次记录。")
+                GatewayReport(status, rejected)
+            }
             else -> Box(Modifier.padding(screenPadding)) { Notice("正在读取线路和容器快照…") }
         }
     }
@@ -114,17 +120,19 @@ private fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
 }
 
 @Composable
-private fun GatewayReport(status: GatewayStatus) {
+private fun GatewayReport(status: GatewayStatus, rejected: Boolean) {
     val snap = status.snapshot
-    var stale by remember(status) { mutableStateOf(status.remainingSeconds == 0L) }
-    var oldRoutes by remember(status) { mutableStateOf(false) }
-    LaunchedEffect(status) {
+    // Equal server time must not renew the snapshot's local lifetime.
+    val receipt = remember(status.now) { android.os.SystemClock.elapsedRealtime() }
+    var elapsed by remember(status.now) { mutableLongStateOf(0L) }
+    val stale = rejected || elapsed >= status.remainingSeconds
+    val oldRoutes = rejected || elapsed > 90L
+    LaunchedEffect(status.now) {
         // Only invalidate labels. Keeping the page open never polls the gateway.
-        val remaining = status.remainingSeconds
-        delay(remaining * 1000L)
-        stale = true
-        delay((91 - remaining) * 1000L)
-        oldRoutes = true
+        while (elapsed <= 90L) {
+            delay(1000L)
+            elapsed = maxOf(elapsed + 1, (android.os.SystemClock.elapsedRealtime() - receipt) / 1000L)
+        }
     }
     var allRoutes by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }

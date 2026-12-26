@@ -212,6 +212,34 @@ class MacPairingTest {
         }
     }
 
+    @Test fun flowNeedsAnExplicitCapabilityAndAMonitorGrant() {
+        runBlocking {
+            val old = MacLink(edge) { statusJson().toString() }.request(MacAction.STATUS)
+            assertFalse(MacGrant.FLOW in old.supported)
+            val flow = strings(listOf("flow"))
+            fun status(row: JSONObject) = MacLink(edge) {
+                statusJson(listOf(row.put("sampleGrants", flow))).put("sampleSupported", flow).toString()
+            }
+            val valid = status(deviceJson(grants = listOf("monitor"))).request(MacAction.STATUS)
+            assertEquals(setOf(MacGrant.MONITOR, MacGrant.FLOW), valid.devices.single().grants)
+            assertTrue("nodes" in valid.unsupported)
+            for (row in listOf(deviceJson(grants = listOf("usage")), deviceJson(legacy = true))) {
+                assertTrue(runCatching { status(row).request(MacAction.STATUS) }
+                    .exceptionOrNull() is MacLinkFailure)
+            }
+            val endpoint = MacLink(edge) { raw ->
+                val requested = JSONObject(raw).getJSONArray("grants")
+                assertEquals(listOf("monitor", "flow"), List(requested.length()) { requested.getString(it) })
+                statusJson().put("code", code).put("expiresAt", expiry).put("grants", requested)
+                    .put("sampleSupported", flow).toString()
+            }
+            assertTrue(runCatching { endpoint.request(MacAction.ISSUE, setOf(MacGrant.FLOW)) }
+                .exceptionOrNull() is IllegalArgumentException)
+            val grants = setOf(MacGrant.MONITOR, MacGrant.FLOW)
+            assertEquals(grants, endpoint.request(MacAction.ISSUE, grants).grants)
+        }
+    }
+
     @Test fun grantSelectionIsExplicitAndServerMismatchIsRejected() {
         val bodies = mutableListOf<JSONObject>()
         val endpoint = MacLink(edge) { raw ->

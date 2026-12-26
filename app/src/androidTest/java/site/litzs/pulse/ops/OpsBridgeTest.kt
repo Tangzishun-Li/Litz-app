@@ -23,6 +23,12 @@ class OpsBridgeTest {
         assertEquals(6, hosts.size)
         val server = hosts.single { it.id == "ca" }
         assertEquals(mapOf("web" to "up", "api" to "down"), server.services)
+        assertEquals("CPU 31.0%", opsLoadLabel(server))
+        assertEquals("Web", opsAvailable(server))
+        assertEquals("未知", opsAvailable(server.copy(reachable = false)))
+        val linux = hosts.single { it.id == "seoul" }
+        assertEquals("负载 0.57×/核", opsLoadLabel(linux))
+        assertEquals("未知", opsAvailable(linux))
         assertEquals(51.5, requireNotNull(server.defender?.working), 0.001)
         assertEquals("api", summary.events.single().service)
         assertEquals("issue", summary.state)

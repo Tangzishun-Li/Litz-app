@@ -125,6 +125,36 @@ data class PcMetrics(
     }
 }
 
+/** Byte counters from one host, unrelated to subscription / owned-node usage. */
+data class HostTraffic(
+    val rxBytes: Long?,
+    val txBytes: Long?,
+    val since: Long?,
+    val rxToday: Long?,
+    val txToday: Long?,
+) {
+    fun current(seen: Long, now: Long): Boolean =
+        since != null && since in 1 until seen && seen <= now &&
+            (since + 28800L) / 86400L == (now + 28800L) / 86400L
+
+    companion object {
+        fun parse(obj: JSONObject): HostTraffic {
+            fun count(name: String): Long? = when (val value = obj.opt(name)) {
+                is Int -> value.toLong().takeIf { it >= 0 }
+                is Long -> value.takeIf { it >= 0 }
+                else -> null
+            }
+            val rx = count("rxBytes")
+            val tx = count("txBytes")
+            return HostTraffic(
+                rx, tx, count("since")?.takeIf { it in 1L..253402300799L },
+                count("rxToday")?.takeIf { rx != null && it <= rx },
+                count("txToday")?.takeIf { tx != null && it <= tx },
+            )
+        }
+    }
+}
+
 data class NodeSample(
     val seen: Long,
     val cpu: Double,
@@ -148,6 +178,7 @@ data class NodeSample(
     val rxKnown: Boolean = true,
     val txKnown: Boolean = true,
     val uptimeKnown: Boolean = true,
+    val traffic: HostTraffic? = null,
 ) {
     val hasObservation: Boolean
         get() = seen > 0L || online != null || status != null ||
@@ -157,43 +188,43 @@ data class NodeSample(
     companion object {
         private fun number(j: JSONObject, vararg keys: String): Double? =
             keys.firstNotNullOfOrNull { key ->
-                if (!j.has(key) || j.isNull(key)) null
-                else runCatching { j.getDouble(key) }.getOrNull()?.takeIf { it.isFinite() }
+                (j.opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
             }
 
         private fun whole(j: JSONObject, vararg keys: String): Long? =
             keys.firstNotNullOfOrNull { key ->
-                if (!j.has(key) || j.isNull(key)) null
-                else runCatching { j.getLong(key) }.getOrNull()
+                val value = j.opt(key) as? Number ?: return@firstNotNullOfOrNull null
+                value.toLong().takeIf { it >= 0L && value.toDouble() == it.toDouble() }
             }
 
         fun parse(j: JSONObject): NodeSample {
-            val cpu = number(j, "cpu", "cpu_percent", "cpuPercent")
-            val memory = number(j, "memory", "memory_percent", "memoryPercent")
-            val disk = number(j, "disk", "disk_percent", "diskPercent")
-            val cores = whole(j, "cores", "cpu_count", "cpuCount")
-            val memoryGb = number(j, "memory_gb", "memoryGb")
-            val diskGb = number(j, "disk_gb", "diskGb")
-            val rx = number(j, "rx", "rx_kibps", "rxKiBps")
-            val tx = number(j, "tx", "tx_kibps", "txKiBps")
-            val uptime = whole(j, "uptime", "uptime_seconds", "uptimeSeconds")
+            // Linux inspection load is a five-minute factor, never a CPU percentage.
+            val cpu = number(j, "cpu", "cpu_percent", "cpuPercent")?.takeIf { it <= 100.0 }
+            val memory = number(j, "memory", "memory_percent", "memoryPercent")?.takeIf { it <= 100.0 }
+            val disk = number(j, "disk", "disk_percent", "diskPercent")?.takeIf { it <= 100.0 }
+            val cores = whole(j, "cores", "cpu_count", "cpuCount")?.takeIf { it <= 100000L }
+            val memoryGb = number(j, "memory_gb", "memoryGb")?.takeIf { it <= 1e7 }
+            val diskGb = number(j, "disk_gb", "diskGb")?.takeIf { it <= 1e10 }
+            val rx = number(j, "rx", "rx_kibps", "rxKiBps")?.takeIf { it <= 1e12 }
+            val tx = number(j, "tx", "tx_kibps", "txKiBps")?.takeIf { it <= 1e12 }
+            val uptime = whole(j, "uptime", "uptime_seconds", "uptimeSeconds")?.takeIf { it <= 1_000_000_000_000L }
             val seen = whole(
                 j, "seen", "measured_at", "measuredAt", "collected_at", "collectedAt"
-            )?.takeIf { it > 0L } ?: 0L
+            )?.takeIf { it in 1..253402300799L } ?: 0L
             val h = j.optJSONArray("history")
-            val history: List<Float> =
-                if (h == null) emptyList()
-                else (0 until h.length()).mapNotNull { i ->
-                    runCatching {
-                        h.optJSONArray(i)?.let { row ->
-                            row.optDouble(1).takeIf { it.isFinite() }?.toFloat()
-                        }
-                    }.getOrNull()
+            val history = sortedMapOf<Long, Float>()
+            if (h != null) {
+                for (i in (h.length() - 72).coerceAtLeast(0) until h.length()) {
+                    val point = h.optJSONArray(i) ?: continue
+                    if (point.length() != 2) continue
+                    val stamp = point.opt(0)
+                    if (stamp !is Int && stamp !is Long) continue
+                    val at = (stamp as Number).toLong()
+                    val pct = (point.opt(1) as? Number)?.toDouble() ?: continue
+                    if (at > 0 && at in (seen - 900)..seen && pct in 0.0..100.0) history[at] = pct.toFloat()
                 }
-            val online =
-                if (j.has("online") && !j.isNull("online")) {
-                    runCatching { j.getBoolean("online") }.getOrNull()
-                } else null
+            }
+            val online = j.opt("online") as? Boolean
             val status =
                 j.optString("status", "").trim().lowercase()
                     .takeIf { it in setOf("valid", "stale", "missing", "offline") }
@@ -208,7 +239,8 @@ data class NodeSample(
                 rx = rx ?: 0.0,
                 tx = tx ?: 0.0,
                 uptime = uptime ?: 0L,
-                history = history,
+                history = history.values.toList(),
+                traffic = j.optJSONObject("traffic")?.takeIf { seen > 0L }?.let { HostTraffic.parse(it) },
                 online = online,
                 status = status,
                 cpuKnown = cpu != null,
@@ -375,7 +407,11 @@ data class FeedAction(
     val selected: List<Long> = emptyList(),
 )
 
-class PulseServiceError(message: String, val transient: Boolean = false) : IOException(message)
+class PulseServiceError(
+    message: String,
+    val transient: Boolean = false,
+    val fleetDenied: Boolean = false,
+) : IOException(message)
 
 internal fun connectionMessage(e: Exception): String =
     when (e) {
@@ -436,7 +472,8 @@ object PulseService {
                                     else -> "服务返回 HTTP ${it.code}"
                                 }
                         },
-                        transient = it.code in 500..599 || it.code == 408 || it.code == 429
+                        transient = it.code in 500..599 || it.code == 408 || it.code == 429,
+                        fleetDenied = path == "/nodes" && (it.code == 401 || it.code == 403),
                     )
                 }
                 it.body?.string().orEmpty()
@@ -482,6 +519,9 @@ object PulseService {
                     read.serverNow?.takeIf { it > 0L } to sample
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: PulseServiceError) {
+                    if (e.fleetDenied) throw e
+                    null
                 } catch (_: Exception) {
                     null
                 }

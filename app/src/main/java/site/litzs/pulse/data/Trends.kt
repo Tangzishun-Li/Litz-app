@@ -41,7 +41,8 @@ internal class Trends private constructor(c: Context) : SQLiteOpenHelper(c, "tre
                         settings.nodeOptions[key]?.hidden != true &&
                         node.seen > 0L &&
                         f.now > 0L &&
-                        node.seen >= f.now - 604800 &&
+                        node.seen in (f.now - 604800)..f.now &&
+                        !f.sourceMissing(key) &&
                         node.cpuKnown && node.memoryKnown && node.diskKnown &&
                         node.rxKnown && node.txKnown
                 ) {
@@ -60,7 +61,8 @@ internal class Trends private constructor(c: Context) : SQLiteOpenHelper(c, "tre
                 }
             }
             settings.savedPcMetrics
-                ?.takeIf { it.at >= f.now - 604800 && settings.nodeOptions["pc"]?.hidden != true }
+                ?.takeIf { !f.hubMissing && it.at in (f.now - 604800)..f.now &&
+                    settings.nodeOptions["pc"]?.hidden != true }
                 ?.let {
                     db.execSQL(
                         "INSERT OR IGNORE INTO points VALUES('pc',?,?,?,0,0,0)",
@@ -79,8 +81,8 @@ internal class Trends private constructor(c: Context) : SQLiteOpenHelper(c, "tre
             val step = (seconds / 170).coerceAtLeast(1)
             readableDatabase
                 .rawQuery(
-                    "SELECT MAX(at), AVG(cpu), AVG(ram), AVG(disk), AVG(rx), AVG(tx) FROM points WHERE id=? AND at>=? GROUP BY at / ? ORDER BY 1",
-                    arrayOf(id, (now - seconds).toString(), step.toString()),
+                    "SELECT MAX(at), AVG(cpu), AVG(ram), AVG(disk), AVG(rx), AVG(tx) FROM points WHERE id=? AND at>=? AND at<=? GROUP BY at / ? ORDER BY 1",
+                    arrayOf(id, (now - seconds).toString(), now.toString(), step.toString()),
                 )
                 .use { r ->
                     buildList {
@@ -143,7 +145,7 @@ internal suspend fun logSamples(c: Context, settings: SettingsState, f: Fleet) =
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         Device.visible(settings).forEach { d ->
-            if (d.node == "pc") return@forEach
+            if (d.node == "pc" || f.sourceMissing(d.node)) return@forEach
             val node = f.nodes[d.node] ?: return@forEach
             val options = settings.nodeOptions[d.node] ?: NodeOptions()
             val problem =

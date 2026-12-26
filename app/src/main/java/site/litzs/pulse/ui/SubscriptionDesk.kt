@@ -32,7 +32,10 @@ internal fun quotaDisplayTime(subscriptions: List<Subscription>, countdown: Bool
             while (true) {
                 val millis = System.currentTimeMillis()
                 time = millis / 1000
-                val reset = subscriptions.nextQuotaReset(time) ?: break
+                val expires = subscriptions.mapNotNull { sub ->
+                    sub.measuredAt?.let { it + sub.quotaMaxAgeSeconds() + 1L }?.takeIf { it > time }
+                }.minOrNull()
+                val reset = listOfNotNull(subscriptions.nextQuotaReset(time), expires).minOrNull() ?: break
                 val wait = reset * 1000 - millis
                 delay(if (countdown) minOf(wait, 60_000L) else wait)
             }
@@ -249,15 +252,16 @@ internal fun SubscriptionDesk(
                             trackColor = Color(0xffcbd3c8),
                             drawStopIndicator = {},
                         )
+                        if (win.resetsAt == null) Small("重置时间未知")
                         win.resetsAt?.let { reset ->
                             Text(
-                                resetHint(reset, now),
+                                "约 " + resetHint(reset, now),
                                 color = tone,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                             Text(
-                                "重置时间  " + quotaTime(reset),
+                                "预计重置  " + quotaTime(reset) + " · 本地时间",
                                 color = Quiet,
                                 style = MaterialTheme.typography.bodySmall,
                             )

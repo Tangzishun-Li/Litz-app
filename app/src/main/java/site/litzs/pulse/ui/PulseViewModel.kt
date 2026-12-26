@@ -104,18 +104,18 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
         state.update { it.copy(fresh = false) }
     }
 
-    suspend fun loadNodes(profile: Pairing) =
+    suspend fun loadNodes(profile: Pairing, manual: Boolean = false) =
         fleetLock.withLock {
             try {
                 if (!Part.DEVICES.enabled(getApplication())) return@withLock
                 val revision = Part.revision.value
                 val scope = repo.quotaScope()
-                val raw = PulseService.nodes(profile)
+                val raw = repo.readFleet(profile, scope, manual = manual)
                 if (!Part.DEVICES.enabled(getApplication()) ||
                     Part.revision.value != revision
                 ) return@withLock
                 val fleet = Fleet.parse(raw)
-                val saved = repo.saveFleet(profile, raw, scope, revision)
+                val saved = repo.saveFleet(profile, raw, scope, revision, manual = manual)
                 when (saved.receiptEffect(fleet.now)) {
                     FleetReceiptEffect.RefreshFresh ->
                         state.update {

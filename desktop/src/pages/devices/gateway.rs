@@ -18,12 +18,13 @@ const COLLECTOR: &str = "/pulse-edge/agent";
 const SCOPED_UNSUPPORTED: &str =
     "服务器不支持按设备选择只读范围，请先更新服务器；不会降级为全量授权";
 const SCOPED_MISMATCH: &str = "服务器返回的授权范围与所选不一致，未保存连接";
-pub(super) const GRANTS: [(&str, &str); 8] = [
+pub(super) const GRANTS: [(&str, &str); 9] = [
     ("monitor", "设备监控"),
     ("usage", "AI 用量"),
     ("unread", "RSS 未读"),
     ("netease", "网易云歌单"),
     ("details", "设备资源与趋势"),
+    ("flow", "主机今日与累计流量"),
     ("processes", "进程占用"),
     ("ops", "巡检与备份"),
     ("nas", "NAS 线路与容器"),
@@ -81,10 +82,10 @@ impl Pairing {
         }
         if selected
             .iter()
-            .any(|g| matches!(g.as_str(), "details" | "processes"))
+            .any(|g| matches!(g.as_str(), "details" | "processes" | "flow"))
             && !selected.iter().any(|g| g == "monitor")
         {
-            return Err("设备资源和进程占用需要同时勾选设备监控");
+            return Err("资源、流量和进程占用需要同时勾选设备监控");
         }
         selected.sort();
         Self::parse(address, raw, mode, true, selected)
@@ -155,14 +156,14 @@ impl Pairing {
         Ok(client.post(format!("{}{path}", self.origin)).json(&payload))
     }
 
-    pub async fn redeem(self) -> Result<(Credentials, Option<Report>)> {
+    pub async fn redeem(self) -> Result<(Credentials, Option<Report>, Option<Access>)> {
         if self.mode == Mode::Token {
             let keys = Credentials::Read {
                 origin: self.origin,
                 token: self.code,
             };
             let report = keys.fetch().await?;
-            return Ok((keys, Some(report)));
+            return Ok((keys, Some(report), None));
         }
         #[derive(Deserialize)]
         struct Receipt {
@@ -221,7 +222,11 @@ impl Pairing {
             }
         };
         keys.checked().map_err(|_| LOST)?;
-        Ok((keys, None))
+        let access = receipt.device.map(|device| Access {
+            device,
+            grants: self.grants,
+        });
+        Ok((keys, None, access))
     }
 }
 
@@ -230,6 +235,11 @@ fn valid_read(token: &str) -> bool {
         && token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub(super) struct Access {
+    pub device: String,
+    pub grants: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -317,10 +327,13 @@ impl Credentials {
 pub(super) struct Host {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub online: bool,
+    pub status: Option<String>,
     pub measured_at: Option<i64>,
     pub cpu_percent: Option<f64>,
     pub memory_percent: Option<f64>,
+    pub traffic: Option<Traffic>,
     #[serde(flatten)]
     pub resources: Resources,
 }
@@ -338,11 +351,64 @@ pub(super) struct Resources {
     pub history: Vec<(i64, f64)>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Traffic {
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    pub since: Option<i64>,
+    pub rx_today: Option<u64>,
+    pub tx_today: Option<u64>,
+}
+
+impl Traffic {
+    pub fn current(&self, at: i64, now: i64) -> bool {
+        self.since.is_some_and(|start| {
+            valid_time(start)
+                && start < at
+                && at <= now
+                && (start + 28800) / 86400 == (now + 28800) / 86400
+        })
+    }
+
+    fn valid(&self, at: i64, now: i64) -> bool {
+        [self.rx_bytes, self.tx_bytes]
+            .into_iter()
+            .flatten()
+            .all(|n| n <= i64::MAX as u64)
+            && self.rx_today.is_none_or(|v| self.rx_bytes.is_some_and(|total| v <= total))
+            && self.tx_today.is_none_or(|v| self.tx_bytes.is_some_and(|total| v <= total))
+            && (self.rx_today.is_none() && self.tx_today.is_none() || self.current(at, now))
+    }
+}
+
 impl Host {
+    // Legacy "online": false also meant stale or incomplete. Only an explicit
+    // offline status is evidence that a host is down.
+    pub fn state(&self, now: i64, cached: bool) -> &'static str {
+        if cached {
+            return "缓存已过期";
+        }
+        if self.status.as_deref() == Some("offline") {
+            return "已离线";
+        }
+        let Some(at) = self.measured_at else { return "未知" };
+        if self.status.as_deref() == Some("missing")
+            || self.cpu_percent.is_none() && self.memory_percent.is_none()
+            || at > now
+        {
+            "未知"
+        } else if now - at > 35 || self.status.as_deref() == Some("stale") {
+            "已过期"
+        } else if self.online {
+            "在线"
+        } else {
+            "未知"
+        }
+    }
+
     pub fn live(&self, now: i64) -> bool {
-        self.online
-            && self.measured_at.is_some_and(|at| at.abs_diff(now) <= 35)
-            && (self.cpu_percent.is_some() || self.memory_percent.is_some())
+        self.state(now, false) == "在线"
     }
 }
 
@@ -369,11 +435,20 @@ pub(super) struct RemoteQuota {
     pub name: String,
     pub measured_at: i64,
     pub windows: Vec<Window>,
+    // Set locally on receipt, never trust a clock or cache flag from the wire.
+    #[serde(default)]
+    pub clock: Option<(i64, i64)>,
+    #[serde(default)]
+    pub cached: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Report {
+    #[serde(skip)]
+    pub received: Option<std::time::Instant>,
+    #[serde(skip)]
+    pub cached: bool,
     version: u32,
     pub generated_at: i64,
     #[serde(default)]
@@ -389,12 +464,28 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub fn reference(&self) -> i64 {
+        self.generated_at + self.received.map_or(0, |at| at.elapsed().as_secs() as i64)
+    }
+
     pub fn allows(&self, scope: &str) -> bool {
         self.grants
             .as_ref()
             .is_some_and(|g| g.iter().any(|s| s == scope))
     }
     pub fn checked(&self) -> Result<()> {
+        if self.device.is_some() != self.grants.is_some()
+            || self.grants.is_some()
+                && ((!self.allows("monitor")
+                    && (!self.nodes.is_empty()
+                        || self.allows("details")
+                        || self.allows("processes")
+                        || self.allows("flow")))
+                    || !self.allows("usage") && !self.subscriptions.is_empty()
+                    || !self.allows("unread") && self.rss_unread.is_some())
+        {
+            return Err(REVOKED);
+        }
         if self.version != 1
             || !valid_time(self.generated_at)
             || self.nodes.len() > 256
@@ -418,7 +509,8 @@ impl Report {
         let mut ids = HashSet::new();
         for node in &self.nodes {
             let r = &node.resources;
-            if (!self.allows("details")
+            if node.traffic.is_some() && !self.allows("flow")
+                || !self.allows("details")
                 && (r.cores.is_some()
                     || r.memory_gb.is_some()
                     || r.disk.is_some()
@@ -426,12 +518,27 @@ impl Report {
                     || r.rx.is_some()
                     || r.tx.is_some()
                     || r.uptime.is_some()
-                    || !r.history.is_empty()))
+                    || !r.history.is_empty())
+            {
+                return Err(REVOKED);
+            }
+            if !node.measured_at.is_none_or(valid_time)
+                || node.status.as_deref().is_some_and(|v| {
+                    !matches!(v, "valid" | "stale" | "missing" | "offline")
+                })
+                || node.traffic.as_ref().is_some_and(|c| {
+                    !node.measured_at.is_some_and(|at| c.valid(at, self.generated_at))
+                })
                 || r.history.len() > 72
                 || r.history
                     .iter()
-                    .any(|(t, p)| !valid_time(*t) || !(0.0..=100.).contains(p))
+                    .any(|(t, p)| !valid_time(*t) || !(0.0..=100.).contains(p)
+                        || !node.measured_at.is_some_and(|at| (at - 900..=at).contains(t)))
                 || r.disk.is_some_and(|p| !(0.0..=100.).contains(&p))
+                || r.cores.is_some_and(|v| v > 100000)
+                || r.uptime.is_some_and(|v| v > 1_000_000_000_000)
+                || r.memory_gb.is_some_and(|v| v > 1e7)
+                || r.disk_gb.is_some_and(|v| v > 1e10)
                 || [r.memory_gb, r.disk_gb, r.rx, r.tx]
                     .into_iter()
                     .flatten()
@@ -439,7 +546,6 @@ impl Report {
                 || !valid_text(&node.id, 128)
                 || !valid_text(&node.name, 128)
                 || !ids.insert(&node.id)
-                || !node.measured_at.is_none_or(valid_time)
                 || [node.cpu_percent, node.memory_percent]
                     .into_iter()
                     .flatten()
@@ -523,6 +629,8 @@ pub(super) mod tests {
             disk_gb: Some(100.),
             rx: Some(1.),
             tx: Some(2.),
+            rx_bytes: None,
+            tx_bytes: None,
             uptime: 3,
         }
     }
@@ -541,6 +649,12 @@ pub(super) mod tests {
         };
         assert!(read.upload_request(&client, &sample()).is_err());
         assert!(agent.read_request(&client).is_err());
+        let mut counters = sample();
+        counters.rx_bytes = Some(500);
+        counters.tx_bytes = Some(0);
+        let basic = serde_json::to_value(counters.clone().for_report(false)).unwrap();
+        assert!(basic.get("rx_bytes").is_none() && basic.get("tx_bytes").is_none());
+        assert_eq!(serde_json::to_value(counters.for_report(true)).unwrap()["tx_bytes"], 0);
         let mut sparse = sample();
         sparse.rx = None;
         assert!(agent.upload_request(&client, &sparse).is_err());

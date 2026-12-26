@@ -24,8 +24,12 @@ internal class GatewayStatus(
 
     // Use server seconds and the elapsed time on this page, never the phone's wall clock.
     val remainingSeconds: Long
-        get() = if (stale || current == null || snapshot == null) 0L
-        else (91L - (now - snapshot.capturedAt).coerceAtLeast(0L)).coerceAtLeast(0L)
+        get() = if (stale || current == null || snapshot == null || snapshot.capturedAt > now) 0L
+        else (91L - (now - snapshot.capturedAt)).coerceAtLeast(0L)
+
+    fun olderThan(previous: GatewayStatus): Boolean =
+        now < previous.now || (snapshot != null && previous.snapshot != null &&
+            snapshot.capturedAt < previous.snapshot.capturedAt)
 }
 
 internal class GatewayRoute(

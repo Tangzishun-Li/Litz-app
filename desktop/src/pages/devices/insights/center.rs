@@ -361,7 +361,7 @@ impl Insights {
                                         if m.id == "ca" {
                                             "CPU"
                                         } else {
-                                            "5 分钟负载"
+                                            "5 分钟每核负载"
                                         },
                                         load(m),
                                     );
@@ -443,13 +443,13 @@ impl Insights {
         if choices(
             ui,
             &mut self.ops_metric,
-            &[if cpu { "CPU" } else { "每核负载" }, "内存", "磁盘"],
+            &[if cpu { "CPU" } else { "5 分钟每核负载" }, "内存", "磁盘"],
         ) {
             self.selected = None
         }
         let mut data = Vec::new();
         if let Some(h) = self.cache.history.get(&self.host) {
-            let from = h.now.max(now()) - 2592000;
+            let from = h.now - 2592000;
             data = h
                 .points
                 .iter()
@@ -516,6 +516,8 @@ impl Insights {
         };
         let services = |ui: &mut Ui| {
             sub(ui, "服务状态");
+            row(ui, "巡检采样", time(s.latest.as_ref().map(|r| r.checked)));
+            row(ui, "本次巡检可用业务", m.available());
             if m.services.is_empty() {
                 quiet(ui, "未记录")
             }
@@ -814,6 +816,12 @@ impl Insights {
             quiet(ui, "暂无线路与容器数据");
             return;
         };
+        let elapsed = self.nas_received.map_or(0, |at| at.elapsed().as_secs() as i64);
+        let expired = n.expired(elapsed) || self.error.is_some();
+        let old_routes = elapsed > 90 || self.error.is_some();
+        if !expired || !old_routes {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         tile(ui, |ui| {
             sub(ui, format!("{} · 线路与容器", n.name));
             quiet(
@@ -822,8 +830,10 @@ impl Insights {
                     "{}  ·  {}  ·  {}",
                     label(&n.mode),
                     stamp(n.now),
-                    if n.stale || self.error.is_some() {
-                        "上次快照 · 待刷新"
+                    if n.snapshot.is_none() {
+                        "容器快照未知"
+                    } else if expired {
+                        "快照已过期 · 上次记录"
                     } else {
                         "只读快照"
                     }
@@ -833,11 +843,11 @@ impl Insights {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
-                        if r.online { accent(ui) } else { warn(ui) },
-                        if r.online { "在线" } else { "离线" },
+                        if r.online && !old_routes { accent(ui) } else { warn(ui) },
+                        if old_routes { "上次记录" } else if r.online { "在线" } else { "离线" },
                     );
                     sub(ui, &r.name);
-                    if n.selected == r.id {
+                    if !old_routes && n.selected == r.id && r.online {
                         ui.label("当前线路");
                     }
                     if r.local {
@@ -888,7 +898,9 @@ impl Insights {
                 "内存",
                 format!("{} / {}", size(c.memory), size(c.memory_limit)),
             );
-            row(ui, "收 / 发", format!("{} / {}", size(c.rx), size(c.tx)));
+            row(ui, "累计接收", size(c.rx));
+            row(ui, "累计发送", size(c.tx));
+            quiet(ui, "流量从容器启动时累计，多核 CPU 可超过 100%。");
             row(ui, "重启次数", count(c.restarts));
             row(ui, "启动时间", time(c.started_at));
         });
