@@ -1297,6 +1297,88 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun pcSampleDelayedSubmitCannotReplaceNewCardAfterStopOrReauthorization() = runBlocking {
+        checkPcSampleOrder(pauseBeforeSubmit = true)
+    }
+
+    @Test fun pcSampleLateEnqueueAcknowledgmentCannotReportSupersededStart() = runBlocking {
+        checkPcSampleOrder(pauseBeforeSubmit = false)
+    }
+
+    private suspend fun checkPcSampleOrder(pauseBeforeSubmit: Boolean) {
+        for (reauthorize in listOf(false, true)) withPcSampleState { context, profile ->
+            withTimeout(15_000L) {
+                val key = PcSampleWorker.profileKey(profile)
+                val expectedName = PcSampleWorker.workName(key)
+                val now = System.currentTimeMillis()
+                val reached = CompletableDeferred<Long>()
+                val release = CompletableDeferred<Unit>()
+                val submissions = mutableListOf<Pair<Long, androidx.work.ExistingWorkPolicy>>()
+                val scheduled = mutableMapOf<String, Long>()
+                // Use the real synchronous submission path, replacing just WorkManager.
+                fun submit(name: String, run: PcSampleRun): Boolean =
+                    PcSampleWorker.submitWork(context, name, run) { actual, policy, _ ->
+                        submissions.add(run.sessionId to policy)
+                        scheduled[actual] = run.sessionId
+                    } != null
+
+                fun beginCard(): Long {
+                    assertTrue(WidgetRefresh.begin(context, "DEVICES", now / 1000L,
+                        pendingSeconds = 120L, explicitCompletion = true))
+                    return WidgetRefresh.currentAttempt(context, "DEVICES")
+                }
+
+                val first = beginCard()
+                val pending = async {
+                    PcSampleWorker.enqueueOrAttach(context, profile, first, now, now,
+                        enqueue = { name, run ->
+                            val submitted = !pauseBeforeSubmit && submit(name, run)
+                            reached.complete(run.sessionId)
+                            release.await()
+                            if (pauseBeforeSubmit) submit(name, run) else submitted
+                        },
+                    )
+                }
+                val oldId = reached.await()
+                assertTrue(PcSampleCoordinator.owns(context, key, oldId))
+                assertEquals(if (pauseBeforeSubmit) null else oldId, scheduled[expectedName])
+                if (reauthorize) PcSampleWorker.onAuthorizationChanged(context)
+                else PcSampleWorker.stop(context, profile)
+                assertNull(PcSampleCoordinator.current(context, key))
+                assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+
+                val second = beginCard()
+                assertNotEquals(first, second)
+                val newer = PcSampleWorker.enqueueOrAttach(context, profile, second, now, now,
+                    enqueue = { name, run -> submit(name, run) },
+                )
+                assertEquals(PcSampleEnqueueOutcome.STARTED, newer.outcome)
+                assertNotEquals(oldId, newer.sessionId)
+                assertEquals(newer.sessionId, scheduled[expectedName])
+                val marker = WidgetRefresh.snapshot(context, "DEVICES")
+                release.complete(Unit)
+                val late = pending.await()
+                assertEquals(PcSampleEnqueueOutcome.REJECTED, late.outcome)
+                val expected = if (pauseBeforeSubmit) listOf(newer.sessionId) else listOf(oldId, newer.sessionId)
+                assertEquals(expected.map { it to androidx.work.ExistingWorkPolicy.REPLACE }, submissions)
+                assertEquals(mapOf(expectedName to newer.sessionId), scheduled)
+                // The callback for the rejected click and a late worker completion
+                // must both leave the newer waiter's marker alone.
+                WidgetRefresh.complete(context, "DEVICES", false, now / 1000L, first)
+                assertNull(PcSampleCoordinator.finish(context, key, oldId, true, now) { true })
+                assertEquals(marker, WidgetRefresh.snapshot(context, "DEVICES"))
+                assertEquals(second, PcSampleCoordinator.waiter(context, key, newer.sessionId))
+                val finished = requireNotNull(PcSampleCoordinator.finish(
+                    context, key, newer.sessionId, true, now + 1_000L,
+                ) { it == second })
+                assertTrue(finished.resultOk)
+                assertTrue(finished.waiterCompleted)
+                assertEquals(RefreshPhase.SUCCESS,
+                    WidgetRefresh.notice(context, "DEVICES", now / 1000L + 2L, 0L).phase)
+            }
+        }
+    }
+
     @Test fun pcSampleWaiterCancelledOnDisableOrAuthorizationChange() = runBlocking {
         withPcSampleState { context, profile ->
             var launches = 0
