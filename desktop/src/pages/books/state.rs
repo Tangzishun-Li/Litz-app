@@ -97,6 +97,7 @@ pub(super) struct Book {
     pub author: String,
     pub kind: String,
     pub group: String,
+    pub extra: super::shelf_ui::Details,
     pub favorite: bool,
     pub pinned: bool,
     pub archived: bool,
@@ -187,6 +188,7 @@ impl Default for Preferences {
 #[serde(default)]
 pub(super) struct Shelf {
     pub books: Vec<Book>,
+    pub layout: super::shelf_ui::Layouts,
     pub preferences: Preferences,
     pub last: String,
     pub rules: Vec<super::catalog::Source>,
