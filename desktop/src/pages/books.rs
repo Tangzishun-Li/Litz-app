@@ -5,6 +5,7 @@ mod content;
 mod discovery;
 pub(crate) mod markup;
 mod reader;
+mod serial;
 mod shelf_ui;
 mod sources;
 pub(crate) mod speech;
@@ -29,6 +30,7 @@ enum Tab {
     Search,
     Sources,
     Lists,
+    Updates,
 }
 
 enum Event {
@@ -40,12 +42,12 @@ enum Event {
     Sources(Vec<Source>, usize),
     Inspect(Source, Book),
     TrialSaved,
-    Updated(String, Serial),
 }
 
 #[derive(Default)]
 pub struct Books {
     shelf: Shelf,
+    tracker: serial::Desk,
     cache: Option<Cache>,
     initialized: bool,
     invalid: bool,
@@ -109,6 +111,7 @@ impl Books {
         self.pictures.tick(ctx);
         self.poll_lists(ctx, cx.store.is_preview());
         self.poll_search(ctx, cx.store.is_preview());
+        self.serial_tick(ctx, cx.store.is_preview());
         for change in cx.store.take_incoming("books") {
             let id = change.id.strip_prefix("position-").map(str::to_owned);
             match self.shelf.accept(change) {
@@ -182,6 +185,7 @@ impl Books {
         self.close_book();
         self.pictures.reset();
         self.rack = Default::default();
+        self.tracker = Default::default();
         self.subs = Default::default();
         self.discovery = Default::default();
         self.results.clear();
@@ -218,7 +222,8 @@ impl Books {
             }
         } else if self.job.is_some() {
             self.stop();
-        } else if (self.tab == Tab::Lists && self.back_list())
+        } else if (self.tab == Tab::Updates && self.back_serial())
+            || (self.tab == Tab::Lists && self.back_list())
             || (self.tab == Tab::Search && self.back_discovery())
         {
             return true;
@@ -275,6 +280,7 @@ impl Books {
                 self.show_import = false;
                 self.direct.clear();
                 self.rack = Default::default();
+                self.tracker = Default::default();
                 self.subs = Default::default();
                 self.discovery = Default::default();
                 self.results.clear();
@@ -316,23 +322,6 @@ impl Books {
             }
             Event::Inspect(s, b) => self.inspect_book(s, b),
             Event::TrialSaved => self.message = "已加入书架并保存试读章节".into(),
-            Event::Updated(id, list) => {
-                if let Some(book) = self.shelf.book_mut(&id) {
-                    let old = book.web.as_ref().map_or(0, |w| w.list.len());
-                    if book
-                        .web
-                        .as_ref()
-                        .is_some_and(|w| w.list.iter().zip(&list.list).all(|(l, r)| l.1 == r.1))
-                        && list.list.len() >= old
-                    {
-                        self.message = format!("目录已更新，新增 {} 节", list.list.len() - old);
-                        book.web = Some(list);
-                        self.changes.dirty = true;
-                    } else {
-                        self.message = "章节顺序或来源发生变化，保留现有目录".into();
-                    }
-                }
-            }
         }
     }
     fn open(&mut self, ctx: &egui::Context, cx: &mut Context<'_>, id: &str) {
@@ -488,6 +477,7 @@ impl Books {
                         .read(&file, 750_000)
                         .ok()
                         .and_then(|s| String::from_utf8(s).ok())
+                        .filter(|s| !s.trim().is_empty())
                     {
                         Some(text) => text,
                         None => {
@@ -603,6 +593,7 @@ impl Books {
                     ui.selectable_value(&mut self.tab, Tab::Search, "找书");
                     ui.selectable_value(&mut self.tab, Tab::Sources, "书源");
                     ui.selectable_value(&mut self.tab, Tab::Lists, "订阅");
+                    ui.selectable_value(&mut self.tab, Tab::Updates, "追更与缓存");
                 });
             });
             if action(ui, "导入书籍").clicked() {
@@ -615,6 +606,7 @@ impl Books {
             Tab::Search => self.search_ui(ui, cx),
             Tab::Sources => self.source_ui(ui, cx.store.is_preview()),
             Tab::Lists => self.list_ui(ui, cx.store.is_preview()),
+            Tab::Updates => self.update_ui(ui, cx),
         }
     }
 }

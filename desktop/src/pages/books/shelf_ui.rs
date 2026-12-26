@@ -125,7 +125,7 @@ fn names(s: &str) -> Vec<String> {
     names
 }
 
-fn groups(b: &Book) -> impl Iterator<Item = &str> {
+pub(super) fn groups(b: &Book) -> impl Iterator<Item = &str> {
     std::iter::once(b.group.as_str())
         .chain(b.extra.groups.iter().map(String::as_str))
         .filter(|s| !s.is_empty())
@@ -149,7 +149,7 @@ fn change_groups(b: &mut Book, next: &[String], mode: Groups) {
     b.extra.groups = it.collect();
 }
 
-fn source<'a>(b: &Book, rules: &'a [Source]) -> &'a str {
+pub(super) fn source<'a>(b: &Book, rules: &'a [Source]) -> &'a str {
     if let Some(web) = &b.web {
         rules
             .iter()
@@ -1218,24 +1218,10 @@ impl Books {
             }
             Intent::Remove => self.pending_removal = Some(id.into()),
             Intent::Refresh => {
-                if let Some(web) = b.web.as_ref() {
-                    if let Some(s) = self
-                        .shelf
-                        .rules
-                        .iter()
-                        .find(|s| s.base == web.base && s.enabled)
-                        .cloned()
-                    {
-                        let addr = web.address.clone();
-                        let id = id.to_owned();
-                        self.start(ui.ctx(), "更新目录", move |cancel| {
-                            Ok(Event::Updated(id, s.serial(&addr, &cancel)?))
-                        });
-                    } else {
-                        self.message = "书源已停用".into();
-                    }
-                }
+                self.check_serials(vec![id.to_owned()], false);
+                ui.ctx().request_repaint();
             }
+            Intent::Offline => self.select_serial(id),
         }
     }
 }
@@ -1251,6 +1237,7 @@ enum Intent {
     Privacy,
     Remove,
     Refresh,
+    Offline,
 }
 
 fn menu(ui: &mut Ui, b: &Book, preview: bool, intent: &mut Option<Intent>) {
@@ -1289,10 +1276,11 @@ fn menu(ui: &mut Ui, b: &Book, preview: bool, intent: &mut Option<Intent>) {
             },
         ),
         (Intent::Refresh, "更新目录"),
+        (Intent::Offline, "追更与缓存"),
         (Intent::Remove, "从本机移除"),
     ] {
         if matches!(op, Intent::Privacy) && b.web.is_some()
-            || matches!(op, Intent::Refresh) && b.web.is_none()
+            || matches!(op, Intent::Refresh | Intent::Offline) && b.web.is_none()
         {
             continue;
         }
