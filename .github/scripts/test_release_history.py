@@ -56,6 +56,10 @@ class PublishedVersions(unittest.TestCase):
             (52, "5.3.12", "3f50cc3ddd773aa324495823669c11b99b2421d0501882978d9399ddeb417cf0"),
             releases.version_row("5.3.13", 52),
         )
+        self.assertEqual(
+            (54, "5.3.13", "61a83cc85f1dc3d878b8f8568bb31fa82e08c8c4918c10e43f99db3b1bbccf04"),
+            releases.version_row("5.3.14", 54),
+        )
         with patch.dict(releases.TRIALS, {"5.3.7": releases.STABLE["5.3.8"]}):
             with self.assertRaises(ValueError):
                 releases.check_history()
@@ -78,6 +82,9 @@ class PublishedVersions(unittest.TestCase):
     def test_integrated_preview_has_its_own_code_and_signed_predecessor(self):
         version = "5.3.14-preview.1"
         self.assertEqual("5.3.13", releases.version_row(version, 53)[1])
+        self.assertEqual(releases.version_row(version, 53)[1:], releases.version_row("5.3.14", 54)[1:])
+        with self.assertRaises(ValueError):
+            releases.version_row("5.3.14", 53)
         self.assertNotIn(version, releases.STABLE)
         with self.assertRaises(ValueError):
             releases.version_row(version, 52)
