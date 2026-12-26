@@ -101,7 +101,7 @@ impl Tools {
                     });
                     if cx.store.enabled("devices") {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("手机生成的是「连接 Mac」配对码？");
+                            ui.label("用的是手机「连接 Mac 或 Windows」里的配对码？");
                             if ui.link("去设备监控，连接只读服务").clicked() {
                                 cx.navigate = Some("devices".into());
                             }

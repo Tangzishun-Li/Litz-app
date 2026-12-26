@@ -251,7 +251,7 @@
 
 [浅色工作台与完整图册](docs/mac-preview.md) · [自定义菜单栏](docs/screens/mac-menu.png) · [打开菜单栏](docs/screens/mac-menu-popover.png) · [手机配对界面](docs/screens/mac-connection.png)
 
-1. 使用支持[桌面配对的自建网关](docs/server.md)时，在已绑定的手机打开 **设置 → 连接设置 → 连接 Mac → 生成配对码**。一次性配对码 15 分钟内有效，请勿公开分享。
+1. 使用支持[桌面配对的自建网关](docs/server.md)时，在已绑定的手机打开 **设置 → 连接设置 → 连接 Mac 或 Windows → 生成配对码**。一次性配对码 15 分钟内有效，请勿公开分享。
 2. 在 Mac 端打开 **服务器连接 → 手机配对**，输入 HTTPS 地址与配对码，核对地址后确认。Mac 使用独立的只读权限，能查看设备 CPU、内存、可用的 Codex 剩余额度和 RSS 未读总数。
 3. 同时可绑定一部手机和一台 Mac。新 Mac 配对成功后旧 Mac 的权限失效。要停止访问，在手机点 **撤销 Mac 授权**，手机仍保持原绑定。已显示或缓存的内容请在原 Mac 上清除。
 
