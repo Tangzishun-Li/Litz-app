@@ -77,8 +77,12 @@ pub(super) fn status(code: u16, action: &str) -> Result<(), String> {
 impl Api for Gateway {
     fn post(&self, action: &str, body: &Value, cancel: &Cancel) -> Result<Vec<u8>, String> {
         cancel.check()?;
-        let response = self.client
-            .post(format!("{}/pulse-edge/desktop/books/{action}", self.access.origin))
+        let response = self
+            .client
+            .post(format!(
+                "{}/pulse-edge/desktop/books/{action}",
+                self.access.origin
+            ))
             .bearer_auth(self.access.token.as_str())
             .header(header::ACCEPT_ENCODING, "identity")
             .header(header::CACHE_CONTROL, "no-store")
@@ -93,8 +97,12 @@ impl Api for Gateway {
             (8192, "application/json")
         };
         if response.content_length().is_some_and(|n| n > limit as u64)
-            || response.headers().get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()) != Some(mime)
+            || response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                != Some(mime)
         {
             return Err(E_INVALID.into());
         }

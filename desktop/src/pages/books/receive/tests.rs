@@ -3,13 +3,16 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{aead, agreement, hkdf, rand::SystemRandom};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{cell::{Cell, RefCell}, io::{Cursor, Write}};
+use std::{
+    cell::{Cell, RefCell},
+    io::{Cursor, Write},
+};
 use transport::BLOCK;
 
 fn zip(name: &str, data: &[u8]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     writer.start_file(name, options).unwrap();
     writer.write_all(data).unwrap();
     writer.finish().unwrap().into_inner()
@@ -18,7 +21,11 @@ fn zip(name: &str, data: &[u8]) -> Vec<u8> {
 fn encrypt(key: &[u8], iv: [u8; 12], aad: &[u8], data: &[u8]) -> Vec<u8> {
     let mut output = data.to_vec();
     aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, key).unwrap())
-        .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(iv), aead::Aad::from(aad), &mut output)
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(iv),
+            aead::Aad::from(aad),
+            &mut output,
+        )
         .unwrap();
     output
 }
@@ -29,7 +36,11 @@ fn archive(plain: &[u8], name: &str, complete: bool) -> Vec<u8> {
     let mut header = [7u8; 32];
     header[..8].copy_from_slice(b"LITZBAK1");
     let mut bytes = header.to_vec();
-    for (index, block) in inner.chunks(256 * 1024).chain(std::iter::once(&[][..])).enumerate() {
+    for (index, block) in inner
+        .chunks(256 * 1024)
+        .chain(std::iter::once(&[][..]))
+        .enumerate()
+    {
         if block.is_empty() && !complete {
             break;
         }
@@ -60,7 +71,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(device: &str, large: bool) -> Self {
-        let plain = "甲的合成阅读内容。\n".repeat(if large { 25000 } else { 4 }).into_bytes();
+        let plain = "甲的合成阅读内容。\n"
+            .repeat(if large { 25000 } else { 4 })
+            .into_bytes();
         Self {
             device: device.repeat(16),
             registration: RefCell::new(Value::Null),
@@ -77,20 +90,34 @@ impl Fixture {
 
     fn approve(&self, ext: &str) {
         let reg = self.registration.borrow();
-        let secret = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new()).unwrap();
+        let secret =
+            agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new())
+                .unwrap();
         let peer = STANDARD.encode(secret.compute_public_key().unwrap().as_ref());
         let recipient = STANDARD.decode(reg["public"].as_str().unwrap()).unwrap();
         let public = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, recipient);
         let blob = digest(&self.data);
-        let aad = format!("litz-desktop-book-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            self.device, reg["session"].as_str().unwrap(), reg["expires"],
-            reg["public"].as_str().unwrap(), peer, blob, self.data.len());
+        let aad = format!(
+            "litz-desktop-book-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.device,
+            reg["session"].as_str().unwrap(),
+            reg["expires"],
+            reg["public"].as_str().unwrap(),
+            peer,
+            blob,
+            self.data.len()
+        );
         let iv = [2; 12];
         let mut material = [0; 32];
         agreement::agree_ephemeral(secret, &public, |shared| {
-            hkdf::Salt::new(hkdf::HKDF_SHA256, &iv).extract(shared)
-                .expand(&[aad.as_bytes()], hkdf::HKDF_SHA256).unwrap().fill(&mut material).unwrap()
-        }).unwrap();
+            hkdf::Salt::new(hkdf::HKDF_SHA256, &iv)
+                .extract(shared)
+                .expand(&[aad.as_bytes()], hkdf::HKDF_SHA256)
+                .unwrap()
+                .fill(&mut material)
+                .unwrap()
+        })
+        .unwrap();
         let fields = json!({
             "key":STANDARD.encode([5;32]), "hash":digest(&self.plain),
             "length":self.plain.len(), "title":"甲", "ext":ext
@@ -204,7 +231,8 @@ fn corrupt_block_or_final_denial_cannot_replace_readable_copy() {
     let cache = Cache::new(tmp.path().into(), [9; 32]);
     let win = Fixture::new("1", false);
     let mut task = launch(&win);
-    let old = super::super::prepare(&cache, "甲.txt", &win.plain, None, &Cancel::default()).unwrap();
+    let old =
+        super::super::prepare(&cache, "甲.txt", &win.plain, None, &Cancel::default()).unwrap();
     let hash = old.hash.clone();
     let before = std::fs::read(tmp.path().join(&hash)).unwrap();
     win.corrupt.set(true);
@@ -223,8 +251,12 @@ fn malformed_archives_digest_changes_and_version_conflicts_fail_closed() {
     let mut task = launch(&win);
     let original = task.approved.as_mut().unwrap();
     let cancel = Cancel::default();
-    for data in [archive(&win.plain, "../original", true), archive(&win.plain, "original", false),
-                 archive("乙".as_bytes(), "original", true), zip("other", &win.data)] {
+    for data in [
+        archive(&win.plain, "../original", true),
+        archive(&win.plain, "original", false),
+        archive("乙".as_bytes(), "original", true),
+        zip("other", &win.data),
+    ] {
         assert!(package::unpack(Cursor::new(data), original, &cancel).is_err());
     }
     original.hash = digest(b"other");
@@ -274,7 +306,11 @@ fn disabling_or_rotating_credentials_discards_even_a_queued_success() {
     for change in ["books", "devices", "rotate", "leave"] {
         let mut store = Store::memory();
         let put = |store: &mut Store, s: &str| {
-            crate::pages::devices::set_read_for_test(store, "https://books.invalid", Some(&s.repeat(43)))
+            crate::pages::devices::set_read_for_test(
+                store,
+                "https://books.invalid",
+                Some(&s.repeat(43)),
+            )
         };
         put(&mut store, "a");
         let ctx = egui::Context::default();
@@ -327,7 +363,9 @@ fn resume_checks_receipt_expiry_and_partial_before_the_next_block() {
         assert!(matches!(receive(&mut task, &win, &cache), Err(e) if e == E_OFFLINE));
         match change {
             "revoke" => *win.approved.borrow_mut() = None,
-            "version" => win.approved.borrow_mut().as_mut().unwrap()["blob"] = json!("b".repeat(64)),
+            "version" => {
+                win.approved.borrow_mut().as_mut().unwrap()["blob"] = json!("b".repeat(64))
+            }
             "expiry" => task.registration.expires = now(),
             _ => task.damage_partial(),
         }

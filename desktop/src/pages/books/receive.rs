@@ -10,7 +10,10 @@ use crate::shared::Store;
 use egui::Ui;
 use serde_json::json;
 use std::{
-    sync::{atomic::{AtomicUsize, Ordering}, Arc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use transfer::{Ready, Registration, Transfer};
@@ -57,11 +60,19 @@ pub(super) struct Receiver {
 
 impl Receiver {
     fn reset(&mut self, message: impl Into<String>) {
-        *self = Self { open: true, message: message.into(), ..Self::default() };
+        *self = Self {
+            open: true,
+            message: message.into(),
+            ..Self::default()
+        };
     }
 
     fn start(&mut self, ctx: &egui::Context, store: &Store, cache: &Cache, action: Action) {
-        if action != Action::Close && self.offline.is_some_and(|at| at.elapsed() >= Duration::from_secs(60)) {
+        if action != Action::Close
+            && self
+                .offline
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+        {
             self.reset("恢复期限已过，请重新申请并由手机批准");
             return;
         }
@@ -88,7 +99,10 @@ impl Receiver {
         self.pending = Some(Job::launch(ctx, move |cancel| {
             let api = Gateway::new(account)?;
             if action == Action::Request {
-                return Ok(Outcome::Session(Box::new(Transfer::request(&api, &cancel)?), false));
+                return Ok(Outcome::Session(
+                    Box::new(Transfer::request(&api, &cancel)?),
+                    false,
+                ));
             }
             if action == Action::Close {
                 api.post("close", &json!({"v":1,"session":session}), &cancel)?;
@@ -120,7 +134,9 @@ impl Receiver {
             return None;
         }
         if self.pending.is_none()
-            && self.offline.is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+            && self
+                .offline
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
         {
             self.reset("连接中断超过一分钟，已清理临时资料。请重新申请");
             return None;
@@ -155,7 +171,11 @@ impl Receiver {
             self.start(ctx, store, cache, Action::Refresh);
         }
         if !self.identity.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(if self.pending.is_some() { 150 } else { 1000 }));
+            ctx.request_repaint_after(Duration::from_millis(if self.pending.is_some() {
+                150
+            } else {
+                1000
+            }));
         }
         None
     }
@@ -177,7 +197,9 @@ impl Receiver {
         surface(ui).show(ui, |ui| {
             ui.heading("接收手机原书");
             ui.label("每次只接收一本。请在手机「书房 → 云端书库」中核对电脑和核对码后批准。");
-            ui.weak("断网后可在本页一分钟内恢复。退出接收页或重启后，需要重新申请并由手机再次批准。");
+            ui.weak(
+                "断网后可在本页一分钟内恢复。退出接收页或重启后，需要重新申请并由手机再次批准。",
+            );
             ui.weak("撤权不会删除已导出的本机副本。书目和进度仍按同步设置处理。");
             if !self.message.is_empty() {
                 ui.label(&self.message);
@@ -185,7 +207,10 @@ impl Receiver {
             let mut start = None;
             if let Some(task) = &self.active {
                 let seconds = (self.expires - now()).max(0);
-                ui.label(format!("电脑 {} · 核对码 {}", task.registration.device, task.fingerprint));
+                ui.label(format!(
+                    "电脑 {} · 核对码 {}",
+                    task.registration.device, task.fingerprint
+                ));
                 ui.weak(format!("申请剩余 {} 分 {} 秒", seconds / 60, seconds % 60));
                 if self.offline.is_none() {
                     if let Some(b) = &task.approved {
@@ -200,7 +225,11 @@ impl Receiver {
                         start = Some(Action::Refresh);
                     }
                     if task.approved.is_some() {
-                        let label = if self.offline.is_some() { "恢复接收" } else { "接收入库" };
+                        let label = if self.offline.is_some() {
+                            "恢复接收"
+                        } else {
+                            "接收入库"
+                        };
                         if action(ui, label).clicked() {
                             start = Some(Action::Receive);
                         }
@@ -214,7 +243,11 @@ impl Receiver {
                 if kind == Action::Receive && self.total > 0 {
                     let n = self.progress.load(Ordering::Acquire);
                     ui.add(egui::ProgressBar::new(n as f32 / self.total as f32).show_percentage());
-                    ui.weak(if n == self.total { "正在核验原件与最终授权" } else { "正在接收加密原件" });
+                    ui.weak(if n == self.total {
+                        "正在核验原件与最终授权"
+                    } else {
+                        "正在接收加密原件"
+                    });
                 }
                 if kind != Action::Close && ui.button("取消接收").clicked() {
                     start = Some(Action::Close);
@@ -243,7 +276,9 @@ impl Books {
         if !self.receiver.open {
             return;
         }
-        let Some(cache) = self.cache.as_ref() else { return };
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
         if let Some(ready) = self.receiver.tick(ctx, store, cache) {
             self.message = match self.install_received(ready) {
                 Ok(()) => "原书已入库，打开即可接续已有进度".into(),
@@ -253,12 +288,18 @@ impl Books {
     }
 
     fn install_received(&mut self, ready: Ready) -> Result<(), String> {
-        let Ready { dir, mut book, expires } = ready;
+        let Ready {
+            dir,
+            mut book,
+            expires,
+        } = ready;
         if expires <= now() || !book.has_file() {
             return Err(E_DENIED.into());
         }
         if let Some(old) = self.shelf.book(&book.id) {
-            if old.hidden || old.archived || old.web.is_some()
+            if old.hidden
+                || old.archived
+                || old.web.is_some()
                 || (old.local() && old.hash != book.hash)
                 || (!old.kind.is_empty() && old.kind != book.kind)
             {
@@ -267,7 +308,10 @@ impl Books {
         } else if self.shelf.books.len() >= 4096 {
             return Err("书架已满，未改动本机资料".into());
         }
-        self.cache.as_ref().ok_or(E_INVALID)?.install(&dir, &book.hash)?;
+        self.cache
+            .as_ref()
+            .ok_or(E_INVALID)?
+            .install(&dir, &book.hash)?;
         if let Some(old) = self.shelf.book_mut(&book.id) {
             old.hash = book.hash;
             old.ext = book.ext;

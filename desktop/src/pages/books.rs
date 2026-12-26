@@ -559,7 +559,10 @@ impl Books {
             if action(ui, "导入书籍").clicked() {
                 self.import_files(&ctx, cx, None);
             }
-            if ui.add_enabled(self.job.is_none(), egui::Button::new("接收手机原书")).clicked() {
+            if ui
+                .add_enabled(self.job.is_none(), egui::Button::new("接收手机原书"))
+                .clicked()
+            {
                 self.receiver.open = true;
             }
         });

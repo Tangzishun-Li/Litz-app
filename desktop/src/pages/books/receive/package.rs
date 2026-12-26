@@ -92,7 +92,9 @@ fn valid(fields: &Fields) -> bool {
         && (1..=limit).contains(&fields.length)
         && !fields.title.trim().is_empty()
         && fields.title.chars().count() <= 150
-        && !fields.title.chars().any(|ch| ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        && !fields.title.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
 }
 
 pub(super) fn open(
@@ -112,8 +114,9 @@ pub(super) fn open(
     let nonce = aead::Nonce::try_assume_unique_for_key(&iv).map_err(|_| E_INVALID)?;
     let info = aad(reg, &ticket);
     let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &point);
-    let cipher = agreement::agree_ephemeral(private, &peer, |shared| wrapping_key(shared, &iv, &info))
-        .map_err(|_| E_INVALID)??;
+    let cipher =
+        agreement::agree_ephemeral(private, &peer, |shared| wrapping_key(shared, &iv, &info))
+            .map_err(|_| E_INVALID)??;
     let raw = cipher
         .open_in_place(nonce, aead::Aad::from(&info[..]), &mut encrypted[..])
         .map_err(|_| E_INVALID)?;

@@ -478,7 +478,10 @@ impl Form {
             match self.mode {
                 Mode::Pair if books_only => {
                     ui.label("只申请书籍。不会获取监控、音乐、书目或阅读进度。每本原书都要在手机另行批准。");
-                    ui.checkbox(&mut self.allow_replacement, "确认配对成功后替换本机保存的连接");
+                    ui.checkbox(
+                        &mut self.allow_replacement,
+                        "确认配对成功后替换本机保存的连接",
+                    );
                 }
                 Mode::Pair => {
                     error(
@@ -548,7 +551,10 @@ impl Form {
                 ui.horizontal_wrapped(|ui| {
                     for (key, label) in GRANTS {
                         let mut checked = self.grants.iter().any(|g| g.as_str() == key);
-                        if ui.add_enabled(!self.books_only, egui::Checkbox::new(&mut checked, label)).changed() {
+                        if ui
+                            .add_enabled(!self.books_only, egui::Checkbox::new(&mut checked, label))
+                            .changed()
+                        {
                             if checked {
                                 self.grants.push(key.to_owned());
                                 self.grants.sort();
@@ -559,7 +565,10 @@ impl Form {
                         }
                     }
                 });
-                ui.add_enabled(self.grants.is_empty(), egui::Checkbox::new(&mut self.books_only, "只申请书籍"));
+                ui.add_enabled(
+                    self.grants.is_empty(),
+                    egui::Checkbox::new(&mut self.books_only, "只申请书籍"),
+                );
                 if self.books_only {
                     muted(ui, "需手机生成同类配对码。旧网关不支持时保留原连接。配对后到书房申请一本原书。");
                 }

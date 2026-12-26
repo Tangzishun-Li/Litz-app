@@ -578,7 +578,13 @@ impl Cache {
     pub(super) fn staging(&self) -> Result<(ReceivingDir, Self), String> {
         let error = "无法准备书房临时目录";
         std::fs::create_dir_all(&self.dir).map_err(|_| error)?;
-        if !self.dir.symlink_metadata().map_err(|_| error)?.file_type().is_dir() {
+        if !self
+            .dir
+            .symlink_metadata()
+            .map_err(|_| error)?
+            .file_type()
+            .is_dir()
+        {
             return Err(error.into());
         }
         let dir = tempfile::Builder::new()
@@ -586,7 +592,8 @@ impl Cache {
             .rand_bytes(12)
             .tempdir_in(&self.dir)
             .map_err(|_| error)?;
-        let mut lease = std::fs::File::create_new(dir.path().join(RECEIVE_MARKER)).map_err(|_| error)?;
+        let mut lease =
+            std::fs::File::create_new(dir.path().join(RECEIVE_MARKER)).map_err(|_| error)?;
         fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| error)?;
         std::io::Write::write_all(&mut lease, b"v1").map_err(|_| error)?;
         let cache = Self {
@@ -599,23 +606,38 @@ impl Cache {
     // Never guess ownership of an old generic temporary directory. Reap only
     // marked, unlocked transfer directories, without following links.
     pub(super) fn reap_received(&self) {
-        if !self.dir.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+        if !self
+            .dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_dir())
+        {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if !name.to_str().and_then(|s| s.strip_prefix(RECEIVE_PREFIX))
+            if !name
+                .to_str()
+                .and_then(|s| s.strip_prefix(RECEIVE_PREFIX))
                 .is_some_and(|s| s.len() == 12 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
                 || !entry.file_type().is_ok_and(|t| t.is_dir())
             {
                 continue;
             }
             let marker = entry.path().join(RECEIVE_MARKER);
-            if !marker.symlink_metadata().is_ok_and(|m| m.file_type().is_file() && m.len() == 2) {
+            if !marker
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_file() && m.len() == 2)
+            {
                 continue;
             }
-            let Ok(mut lease) = std::fs::OpenOptions::new().read(true).write(true).open(&marker) else {
+            let Ok(mut lease) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&marker)
+            else {
                 continue;
             };
             let mut version = [0u8; 2];
@@ -630,16 +652,24 @@ impl Cache {
             let path = entry.path();
             let covers = path.join("covers");
             for folder in [&covers, &path] {
-                if !folder.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+                if !folder
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_dir())
+                {
                     continue;
                 }
-                let Ok(files) = std::fs::read_dir(folder) else { continue };
+                let Ok(files) = std::fs::read_dir(folder) else {
+                    continue;
+                };
                 for file in files.flatten() {
                     let name = file.file_name();
                     let Some(name) = name.to_str() else { continue };
-                    let pending = name.strip_prefix('.').and_then(|s| s.strip_suffix("-new"))
+                    let pending = name
+                        .strip_prefix('.')
+                        .and_then(|s| s.strip_suffix("-new"))
                         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
-                    if (pending || hex_id(name, 64)) && file.file_type().is_ok_and(|t| t.is_file()) {
+                    if (pending || hex_id(name, 64)) && file.file_type().is_ok_and(|t| t.is_file())
+                    {
                         let _ = std::fs::remove_file(file.path());
                     }
                 }
@@ -662,7 +692,9 @@ impl Cache {
         if cover.is_file() {
             let destination = self.dir.join("covers");
             if std::fs::create_dir_all(&destination).is_ok()
-                && destination.symlink_metadata().is_ok_and(|m| m.file_type().is_dir())
+                && destination
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_dir())
             {
                 let _ = std::fs::rename(cover, destination.join(hash));
             }

@@ -502,9 +502,17 @@ pub(super) mod tests {
         let code = "A".repeat(20);
         let books = Pairing::new_scoped(address, &code, Mode::Pair, &[]).unwrap();
         assert!(books.books_only());
-        let request = books.request(&net::client().unwrap()).unwrap().build().unwrap();
-        let data: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
-        assert_eq!(data, json!({"v":2, "code":code, "grants":[], "booksOnly":true}));
+        let request = books
+            .request(&net::client().unwrap())
+            .unwrap()
+            .build()
+            .unwrap();
+        let data: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(
+            data,
+            json!({"v":2, "code":code, "grants":[], "booksOnly":true})
+        );
         assert!(books.verify_book_mode(None, false).is_err());
         assert!(books.verify_book_mode(Some(false), false).is_err());
         assert!(books.verify_book_mode(Some(true), true).is_err());

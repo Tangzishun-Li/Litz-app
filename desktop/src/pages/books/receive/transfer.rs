@@ -74,7 +74,8 @@ impl Partial {
 
     fn append(&mut self, response: &[u8], size: usize, cancel: &Cancel) -> Result<(), String> {
         let expected = size.saturating_sub(self.offset).min(BLOCK);
-        if expected == 0 || response.len() != expected + 32
+        if expected == 0
+            || response.len() != expected + 32
             || Sha256::digest(&response[32..])[..] != response[..32]
         {
             return Err(E_INVALID.into());
@@ -89,7 +90,8 @@ impl Partial {
     fn verify(&mut self, ticket: &Ticket, cancel: &Cancel) -> Result<(), String> {
         // Before requesting another block, recheck the interrupted file against
         // the in-memory digest of all previously verified bytes.
-        if self.offset > ticket.size || (self.offset != ticket.size && self.offset % BLOCK != 0)
+        if self.offset > ticket.size
+            || (self.offset != ticket.size && self.offset % BLOCK != 0)
             || self.file.metadata().map_err(|_| STORAGE)?.len() != self.offset as u64
         {
             return Err(E_INVALID.into());
@@ -120,15 +122,20 @@ impl Partial {
 
 impl Transfer {
     pub fn request(api: &impl Api, cancel: &Cancel) -> Result<Self, String> {
-        let private = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new())
-            .map_err(|_| E_INVALID)?;
+        let private =
+            agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new())
+                .map_err(|_| E_INVALID)?;
         let key = private.compute_public_key().map_err(|_| E_INVALID)?;
         let public = STANDARD.encode(key.as_ref());
         let raw = api.post("request", &json!({"v":1,"public":public}), cancel)?;
         let reg: Registration = serde_json::from_slice(&raw).map_err(|_| E_INVALID)?;
         let time = now();
-        if reg.v != 1 || reg.public != public || !hex_id(&reg.session, 32) || !hex_id(&reg.device, 16)
-            || reg.expires <= time || reg.expires > time + 1800
+        if reg.v != 1
+            || reg.public != public
+            || !hex_id(&reg.session, 32)
+            || !hex_id(&reg.device, 16)
+            || reg.expires <= time
+            || reg.expires > time + 1800
         {
             return Err(E_INVALID.into());
         }
@@ -163,8 +170,12 @@ impl Transfer {
         let raw = api.post("list", &json!({"v":1,"session":reg.session}), cancel)?;
         self.check(cancel)?;
         let reply: List = serde_json::from_slice(&raw).map_err(|_| E_INVALID)?;
-        if reply.v != 1 || reply.session != reg.session || reply.public != reg.public
-            || reply.expires != reg.expires || reply.device != reg.device || reply.books.len() > 1
+        if reply.v != 1
+            || reply.session != reg.session
+            || reply.public != reg.public
+            || reply.expires != reg.expires
+            || reply.device != reg.device
+            || reply.books.len() > 1
         {
             return Err(E_DENIED.into());
         }
@@ -205,9 +216,13 @@ impl Transfer {
             if now() >= reg.expires {
                 return Err(E_DENIED.into());
             }
-            let raw = api.post("chunk", &json!({
-                "v":1, "session":reg.session, "blob":ticket.blob, "index":partial.offset / BLOCK
-            }), cancel)?;
+            let raw = api.post(
+                "chunk",
+                &json!({
+                    "v":1, "session":reg.session, "blob":ticket.blob, "index":partial.offset / BLOCK
+                }),
+                cancel,
+            )?;
             if now() >= reg.expires {
                 return Err(E_DENIED.into());
             }
@@ -220,18 +235,27 @@ impl Transfer {
         let (dir, staging) = cache.staging()?;
         // No server-provided filename or path is passed to the importer.
         let name = format!("{}.{}", original.hash, original.ext);
-        let mut book = super::super::prepare(&staging, &name, &bytes, Some(&original.hash[..32]), cancel)?;
+        let mut book =
+            super::super::prepare(&staging, &name, &bytes, Some(&original.hash[..32]), cancel)?;
         drop(bytes);
         book.title = original.title.clone();
         self.check(cancel)?;
-        let ack = api.post("finish", &json!({
-            "v":1, "session":reg.session, "blob":ticket.blob
-        }), cancel)?;
+        let ack = api.post(
+            "finish",
+            &json!({
+                "v":1, "session":reg.session, "blob":ticket.blob
+            }),
+            cancel,
+        )?;
         let receipt: Receipt = serde_json::from_slice(&ack).map_err(|_| E_INVALID)?;
         self.check(cancel)?;
         if receipt.v != 1 || receipt.session != reg.session || receipt.blob != ticket.blob {
             return Err(E_DENIED.into());
         }
-        Ok(Ready { dir, book, expires: reg.expires })
+        Ok(Ready {
+            dir,
+            book,
+            expires: reg.expires,
+        })
     }
 }
