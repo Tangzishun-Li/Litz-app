@@ -78,7 +78,7 @@ impl Track {
     }
     pub fn label(&self) -> &'static str {
         match self.source {
-            Source::Online => "网易云在线",
+            Source::Online => "在线音频",
             Source::Local(_) => "本地",
             Source::Nas { .. } => "飞牛",
         }

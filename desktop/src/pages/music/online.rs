@@ -22,6 +22,7 @@ pub(super) enum Route {
 #[derive(Clone)]
 pub(super) struct Access {
     pub auth: Arc<DesktopRead>,
+    pub catalog: bool,
     pub scope: String,
     pub key: String,
 }
@@ -35,7 +36,12 @@ pub(super) struct Request {
 
 impl Request {
     fn body(&self, op: &str) -> serde_json::Value {
-        json!({"op":op,"key":self.access.key,"scope":self.access.scope,"track":self.track})
+        let mut body =
+            json!({"op":op,"key":self.access.key,"scope":self.access.scope,"track":self.track});
+        if self.access.catalog {
+            body["catalog"] = json!(true);
+        }
+        body
     }
     pub fn stream(
         &self,
@@ -127,6 +133,22 @@ impl Session {
                 song: open.snapshot.songs.get(row)?.clone(),
             });
         }
+        Self::from_items(access, items, index, mode)
+    }
+    pub(super) fn single(access: Access, key: String, song: Song, row: usize) -> Option<Self> {
+        if !access.catalog {
+            return None;
+        }
+        let item = Entry {
+            row,
+            key,
+            song,
+            local: None,
+            manual: None,
+        };
+        Self::from_items(access, vec![item], 0, Mode::Ordered)
+    }
+    fn from_items(access: Access, items: Vec<Entry>, index: usize, mode: Mode) -> Option<Self> {
         let mut queue = Queue::default();
         queue.set_mode(mode);
         if !queue.replace(items.iter().map(|e| e.key.clone()).collect(), index, 0, &[]) {
@@ -309,7 +331,7 @@ impl Music {
         let mut select = None;
         let mut exit = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("网易云播放队列").strong().size(20.));
+            ui.label(RichText::new("在线播放队列").strong().size(20.));
             muted(ui, format!("{} 首 · 本次会话", s.items.len()));
             exit = link(ui, "结束并返回本机队列").clicked();
         });
@@ -349,7 +371,7 @@ impl Music {
     }
 
     pub(super) fn routes(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("网易云播放来源").strong().size(18.));
+        ui.label(RichText::new("在线播放来源").strong().size(18.));
         if route_picker(ui, &mut self.db.music_route) {
             if self.db.music_route == Route::Library && self.online.is_some() {
                 self.cancel_player();
@@ -376,7 +398,10 @@ impl Music {
                 self.start_online(self.db.music_route == Route::Cloud);
             }
         } else {
-            muted(ui, "在线功能需服务器单独授权，仅适用于已绑定歌单。");
+            muted(
+                ui,
+                "在线功能需服务器单独授权。多平台搜歌和飞牛入库分别开启。",
+            );
         }
     }
 }
@@ -386,7 +411,7 @@ pub(super) fn route_picker(ui: &mut Ui, route: &mut Route) -> bool {
     ui.horizontal_wrapped(|ui| {
         for (r, label) in [
             (Route::Auto, "自动"),
-            (Route::Cloud, "网易云在线"),
+            (Route::Cloud, "优先在线"),
             (Route::Library, "仅曲库"),
         ] {
             if tab(ui, label, *route == r).clicked() {
@@ -404,6 +429,7 @@ fn sessions_preserve_occurrences_and_never_replace_the_saved_queue() {
     app.index_tracks(vec![local.clone()]);
     app.db.queue.replace(vec![local.id.clone()], 0, 8900, &[]);
     let access = Access {
+        catalog: false,
         auth: Arc::new(DesktopRead {
             origin: "https://example.invalid".into(),
             token: Zeroizing::new("fixture".into()),

@@ -677,6 +677,7 @@ impl Music {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(13., 14.);
+                self.catalog_shortcut(ui);
                 let items = self.cloud_items();
                 let entry = self.heart(&items);
                 let status = entry
