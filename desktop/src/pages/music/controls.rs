@@ -298,24 +298,28 @@ impl Music {
         });
     }
 
-    pub fn mini(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        // The full player already owns a set of controls. The shell draws
-        // mini before the current page, so leaving it clears this on next pass.
-        if std::mem::take(&mut self.player_page) {
-            return;
-        }
-        if self.db.hidden || self.player.is_none() {
+    pub fn mini(&mut self, ctx: &egui::Context, cx: &mut Context<'_>, in_music: bool) {
+        // The page below is laid out after this panel. Use the current route
+        // so backing out of the full player restores controls immediately.
+        let full_player = in_music
+            && self.tab == Tab::Player
+            && self.panel.is_none()
+            && cx.query.trim().is_empty();
+        if full_player || self.db.hidden || !self.player_session {
             return;
         }
         let Some(t) = self.current_track().cloned() else {
             return;
         };
-        let line = ui.visuals().widgets.noninteractive.bg_stroke;
-        let top = ui.max_rect().top();
-        ui.painter().hline(ui.max_rect().x_range(), top + 0.5, line);
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(16, 8))
-            .show(ui, |ui| {
+        egui::TopBottomPanel::bottom("player")
+            .default_height(90.)
+            .show_separator_line(true)
+            .frame(
+                egui::Frame::NONE
+                    .fill(ctx.style().visuals.window_fill)
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show(ctx, |ui| {
                 if let Some(tab) = self.mini_controls(ui, &t) {
                     self.go(tab);
                     cx.navigate = Some("music".into());
@@ -378,7 +382,7 @@ impl Music {
                         if icon(ui, Glyph::Hide, 30.) {
                             self.db.hidden = true;
                             self.dirty = true;
-                            self.tell("音乐继续播放，可在音乐页恢复播放条");
+                            self.tell("已隐藏播放条，可在音乐页恢复");
                         }
                         if !compact && self.queue_button(ui) {
                             target = Some(Tab::Queue);
@@ -518,6 +522,7 @@ impl Music {
                     .clicked()
                 {
                     self.db.hidden = !self.db.hidden;
+                    self.player_session = true;
                     self.dirty = true;
                     ui.close_menu();
                 }

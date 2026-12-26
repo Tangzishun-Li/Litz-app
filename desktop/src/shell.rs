@@ -350,11 +350,7 @@ impl Shell {
             self.ledger_preview = None;
         }
         if let Some(player) = self.sessions.music.as_mut() {
-            egui::TopBottomPanel::bottom("player")
-                .min_height(0.)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(ctx.style().visuals.window_fill))
-                .show(ctx, |ui| player.mini(ui, &mut cx));
+            player.mini(ctx, &mut cx, self.current == Page::Music);
         }
         let (route, notice) = (cx.navigate, cx.notice);
         self.process(route, notice);

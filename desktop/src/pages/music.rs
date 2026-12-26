@@ -205,7 +205,8 @@ pub struct Music {
     list_title: String,
     creating_for: Option<String>,
     matched: Option<bridge::Matching>,
-    player_page: bool,
+    // A restored queue does not open a player until the user uses it in this run.
+    player_session: bool,
     pane: PlayerPane,
     queue_anchor: Option<usize>,
     unmuted_volume: Option<f32>,
@@ -258,6 +259,9 @@ impl Music {
     }
 
     fn go(&mut self, dest: Tab) {
+        if dest == Tab::Player && self.current_track().is_some() {
+            self.player_session = true;
+        }
         self.panel_history.clear();
         self.related_search.clear();
         self.panel = None;
@@ -495,7 +499,19 @@ impl Music {
     fn running(&self) -> bool {
         self.player.as_ref().is_some_and(|p| !p.paused())
     }
+    fn begin_playback(&mut self) {
+        // Respect Hide across automatic advances, decoder retries and new tracks.
+        if !self.player_session && self.db.hidden {
+            self.db.hidden = false;
+            self.dirty = true;
+        }
+        self.player_session = true;
+    }
     fn cancel_player(&mut self) {
+        self.player_session = false;
+        self.release_player();
+    }
+    fn release_player(&mut self) {
         if self.online.take().is_some() {
             self.words = Default::default();
         }
@@ -504,7 +520,7 @@ impl Music {
         self.started = false;
     }
     fn start(&mut self) {
-        self.cancel_player();
+        self.release_player();
         let Some(t) = self.db.current().cloned() else {
             return;
         };
@@ -529,7 +545,7 @@ impl Music {
             self.db.queue.ms,
             self.db.volume,
         ));
-        self.db.hidden = false;
+        self.begin_playback();
         self.follow = true;
         self.dirty = true;
     }
@@ -555,7 +571,7 @@ impl Music {
             self.start();
             self.changed("queue");
         } else if automatic {
-            self.cancel_player();
+            self.release_player();
             self.db.queue.ms = 0;
             self.changed("queue");
         }
@@ -618,9 +634,12 @@ impl Music {
         };
         self.undo = Some(item);
         if active {
-            self.cancel_player();
-            if playing {
+            if self.db.current().is_none() {
+                self.cancel_player();
+            } else if playing {
                 self.start();
+            } else {
+                self.release_player();
             }
         }
         self.changed("queue");
@@ -673,7 +692,7 @@ impl Music {
             }
         }
         if let Some(end) = ended {
-            self.cancel_player();
+            self.release_player();
             self.changed("queue");
             match end {
                 Err(e) => self.tell(e),
