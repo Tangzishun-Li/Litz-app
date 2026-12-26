@@ -222,7 +222,7 @@ fn text(rows: &[(&Book, &Bookmark)]) -> Result<String, &'static str> {
     Ok(out)
 }
 
-fn export(path: &Path, content: &str) -> Result<(), &'static str> {
+pub(super) fn export(path: &Path, content: &str) -> Result<(), &'static str> {
     if !path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
