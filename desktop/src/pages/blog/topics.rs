@@ -8,7 +8,7 @@ mod view;
 pub(super) mod tests;
 
 use super::{Blog, Job};
-use model::{Edit, Source};
+use model::{Edit, Recovery, Source};
 pub(super) use model::{Submission, Topic};
 use uuid::Uuid;
 
@@ -40,6 +40,7 @@ pub(super) struct Workbench {
     radar: String,
     candidates: Vec<String>,
     edit: Option<Edit>,
+    recovery: Option<Recovery>,
 }
 
 enum Action {
@@ -52,7 +53,43 @@ enum Action {
 
 impl Workbench {
     pub(super) fn unsaved(&self) -> bool {
-        self.edit.as_ref().is_some_and(Edit::dirty)
+        self.recovery.is_some() || self.edit.as_ref().is_some_and(Edit::dirty)
+    }
+
+    pub(super) fn recovery_site(&self) -> Option<&str> {
+        self.recovery.as_ref().map(|hold| hold.site.as_str())
+    }
+
+    pub(super) fn restrict(&mut self, site: &str) {
+        let recovery = self
+            .recovery
+            .take()
+            .filter(|hold| hold.site == site)
+            .or_else(|| self.edit.as_ref().and_then(|edit| edit.isolate(site)));
+        *self = Self {
+            open: self.open,
+            recovery,
+            scope: Uuid::new_v4(),
+            ..Default::default()
+        };
+    }
+
+    pub(super) fn check_site(&mut self, site: &str) {
+        if self.recovery_site().is_some_and(|origin| origin != site) {
+            *self = Self {
+                open: self.open,
+                scope: Uuid::new_v4(),
+                ..Default::default()
+            };
+        }
+    }
+
+    fn restore(&mut self, site: &str) -> Result<(), String> {
+        let held = self.recovery.as_ref().ok_or("没有暂存输入。")?;
+        let rows = self.rows.as_ref().ok_or("请先取得选题权限并刷新。")?;
+        self.edit = Some(held.restore(site, rows)?);
+        self.recovery = None;
+        Ok(())
     }
 
     pub(super) fn back(&mut self) {
@@ -63,6 +100,13 @@ impl Workbench {
                 edit.discard = !edit.discard;
             } else {
                 self.edit = None;
+            }
+        } else if let Some(hold) = self.recovery.as_mut() {
+            if hold.discard {
+                hold.discard = false;
+            } else {
+                self.open = false;
+                self.rows = None;
             }
         } else if self.tab != Tab::All {
             self.tab = Tab::All;
@@ -128,14 +172,13 @@ impl Blog {
             return Err("请先完成当前博客工作室操作，再打开选题。".into());
         }
         if !self.topics.open {
-            self.topics = Workbench {
-                open: true,
-                scope: Uuid::new_v4(),
-                ..Default::default()
-            };
+            self.topics.open = true;
+            self.topics.scope = Uuid::new_v4();
         }
         if let TopicEntry::Star(repo) = entry {
-            self.topics.pick(repo, Source::Stars)?;
+            if self.topics.recovery.is_none() {
+                self.topics.pick(repo, Source::Stars)?;
+            }
         }
         self.message.clear();
         if self.topics.rows.is_none() {
@@ -169,7 +212,7 @@ impl Blog {
             Action::Save => {
                 let session = self.session.clone().ok_or("请先登录工作室")?;
                 let edit = self.topics.edit.as_ref().ok_or("请重新打开选题")?;
-                if !edit.confirm || self.topics.rows.is_none() {
+                if !edit.confirm || self.topics.rows.is_none() || self.topics.recovery.is_some() {
                     return Err("请先刷新列表，核对站点后再保存。".into());
                 }
                 self.begin(Job::SaveTopic(session, edit.submission()?))?;

@@ -75,7 +75,7 @@ fn a_new_version_alone_cannot_acknowledge_ignored_fields() {
 
 pub(in crate::pages::blog) fn select(row: Topic) -> Submission {
     let mut edit = Edit::new(row.repo.clone(), row.source, Some(row));
-    edit.fields.selected = true;
+    edit.fields.selected = !edit.fields.selected;
     edit.submission().unwrap()
 }
 
@@ -114,6 +114,158 @@ fn preview_never_connects_cancellation_rejects_late_results_and_disable_clears_s
     blog.deactivate(&mut cx);
     assert!(!blog.topics.open && blog.topics.edit.is_none());
     assert!(cx.store.pending().is_empty());
+}
+
+#[test]
+fn topic_permissions_erase_snapshots_and_undo_but_keep_only_the_pending_fields() {
+    use crate::pages::blog::{Article, Failure, Pending, Session};
+    use crate::shared::{Context, Store};
+    for (expired, write) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut store = Store::memory();
+        let mut cx = Context {
+            store: &mut store,
+            navigate: None,
+            notice: None,
+            query: "",
+        };
+        let ctx = egui::Context::default();
+        let mut blog = Blog::default();
+        blog.tick(&ctx, &mut cx);
+        let session = Session::synthetic();
+        let site = session.site.clone();
+        blog.session = Some(session);
+        blog.remote.push(Article::blank(&site, "post"));
+        blog.documents_loaded = true;
+        blog.topics = board();
+        blog.topics.edit.as_mut().unwrap().fields.summary = "本机改动".into();
+        blog.topics.loaded(rows(item(2)));
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                blog.topics.ui(ui, Some(&site), false).unwrap();
+            });
+        });
+        let edit = blog.topics.edit.as_ref().unwrap();
+        assert!(edit.compare.is_some());
+        let ids = edit.inputs.ids.clone();
+        assert!(
+            !ids.is_empty()
+                && ids
+                    .iter()
+                    .all(|&id| egui::TextEdit::load_state(&ctx, id).is_some())
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (cancel, _listen) = tokio::sync::oneshot::channel();
+        blog.pending = Some(Pending {
+            rx,
+            write,
+            _cancel: cancel,
+        });
+        assert!(tx
+            .send(Err(Failure {
+                message: "权限测试".into(),
+                expired,
+                topics_denied: true
+            }))
+            .is_ok());
+        blog.tick(&ctx, &mut cx);
+        assert_eq!(blog.session.is_none(), expired);
+        assert_eq!(blog.remote.is_empty(), expired);
+        assert_eq!(blog.documents_loaded, !expired);
+        assert!(blog.topics.rows.is_none() && blog.topics.edit.is_none());
+        assert!(ids
+            .iter()
+            .all(|&id| egui::TextEdit::load_state(&ctx, id).is_none()));
+        assert_eq!(
+            blog.topics.recovery.as_ref().unwrap().patch,
+            json!({"summary":"本机改动"})
+        );
+        assert!(blog.topics.restore(&site).is_err());
+        assert!(blog
+            .topics
+            .pick("Demo/Other".into(), Source::Manual)
+            .is_err());
+        blog.topics.restrict(&site);
+        blog.topics.loaded(Vec::new());
+        assert!(blog.topics.restore(&site).is_err());
+        let mut replaced = item(3);
+        replaced["id"] = json!("00112233-4455-4677-8899-aabbccddeef1");
+        blog.topics.loaded(rows(replaced));
+        assert!(blog.topics.restore(&site).is_err());
+        let mut latest = item(4);
+        latest["note"] = json!("重新授权后获取的笔记");
+        blog.topics.loaded(rows(latest.clone()));
+        assert!(blog.topics.restore("https://other.invalid").is_err());
+        assert!(blog.topics.edit.is_none());
+        blog.topics.restore(&site).unwrap();
+        blog.topics.loaded(rows(latest));
+        let edit = blog.topics.edit.as_mut().unwrap();
+        assert!(edit.submission().is_err());
+        edit.resolve(true).unwrap();
+        assert_eq!(edit.fields.note, "重新授权后获取的笔记");
+        assert_eq!(
+            edit.submission().unwrap().body,
+            json!({"version":4,"summary":"本机改动"})
+        );
+        assert!(cx.store.pending().is_empty());
+    }
+}
+
+#[test]
+fn holds_are_origin_bound_and_cleared_on_switch_logout_and_disable() {
+    use crate::pages::blog::Session;
+    let session = Session::synthetic();
+    let mut blog = Blog {
+        preview: true,
+        ..Default::default()
+    };
+    blog.topics.open = true;
+    blog.topics.pick("Demo/New".into(), Source::Manual).unwrap();
+    blog.topics.edit.as_mut().unwrap().fields.note = "未提交".into();
+    blog.topics.restrict(&session.site);
+    blog.topics.back();
+    assert!(!blog.topics.open && blog.topics.unsaved());
+    blog.topics.check_site(&session.site);
+    blog.topics.loaded(Vec::new());
+    blog.topics.restore(&session.site).unwrap();
+    assert_eq!(blog.topics.edit.as_ref().unwrap().fields.note, "未提交");
+    blog.topics.restrict(&session.site);
+    blog.topics.check_site("https://other.invalid");
+    assert!(blog.topics.recovery.is_none() && blog.topics.rows.is_none());
+    blog.topics = board();
+    blog.topics.edit.as_mut().unwrap().fields.selected = true;
+    blog.topics.restrict(&session.site);
+    blog.topics.back();
+    blog.session = Some(session);
+    assert!(blog.logout().is_err()); // Synthetic preview never sends to the site.
+    assert!(blog.session.is_none() && !blog.topics.unsaved());
+}
+
+#[test]
+fn conflicting_stage_rules_are_disclosed_before_and_after_merging() {
+    let mut archived = board();
+    archived.edit.as_mut().unwrap().fields.selected = true;
+    let mut latest = item(2);
+    latest["stage"] = json!("archived");
+    archived.loaded(rows(latest));
+    let edit = archived.edit.as_mut().unwrap();
+    assert!(edit.merge_warning().unwrap().contains("加入下期"));
+    edit.resolve(true).unwrap();
+    assert!(edit.rule_notice.unwrap().contains("归档") && !edit.fields.selected);
+    let mut tried = board();
+    let mut start = item(1);
+    start["tried"] = json!(true);
+    tried.edit = None;
+    tried.loaded(rows(start));
+    tried.pick("Demo/Example".into(), Source::Stars).unwrap();
+    tried.edit.as_mut().unwrap().fields.tried = false;
+    let mut latest = item(2);
+    latest["stage"] = json!("tried");
+    latest["tried"] = json!(true);
+    tried.loaded(rows(latest));
+    let edit = tried.edit.as_mut().unwrap();
+    assert!(edit.merge_warning().unwrap().contains("试用过"));
+    edit.resolve(true).unwrap();
+    assert!(edit.rule_notice.unwrap().contains("已试用") && edit.fields.tried);
 }
 
 #[test]
@@ -219,6 +371,8 @@ fn rejects_wrong_schema_duplicate_names_invalid_versions_links_and_limits() {
     assert!(Topic::list(json!({"schema":1,"items":[item(1),item(2)]})).is_err());
     for (key, value) in [
         ("id", json!("../other")),
+        ("id", json!("00112233-4455-1677-8899-aabbccddeeff")),
+        ("id", json!("00112233-4455-4677-0899-aabbccddeeff")),
         ("url", json!("https://example.invalid/fake")),
         ("stage", json!("publishing")),
         ("score", json!(11)),

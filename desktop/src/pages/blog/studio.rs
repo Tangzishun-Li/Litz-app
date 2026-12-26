@@ -160,6 +160,7 @@ pub(super) struct Session {
 pub(super) struct Failure {
     pub message: String,
     pub expired: bool,
+    pub topics_denied: bool,
 }
 
 impl From<String> for Failure {
@@ -167,6 +168,7 @@ impl From<String> for Failure {
         Self {
             message,
             expired: false,
+            topics_denied: false,
         }
     }
 }
@@ -204,6 +206,15 @@ fn session_cookie(headers: &header::HeaderMap) -> Reply<Zeroizing<String>> {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(super) fn synthetic() -> Self {
+        Self {
+            site: "https://example.invalid".into(),
+            cookie: Zeroizing::default(),
+            root: None,
+        }
+    }
+
     pub async fn login(
         site: String,
         password: Zeroizing<String>,
@@ -279,6 +290,18 @@ impl Session {
         match response.status().as_u16() {
             200..=299 => {}
             400 | 422 if topics => return Err("请检查仓库名、评分、标签和链接格式。".into()),
+            status @ (401 | 403) if topics => {
+                return Err(Failure {
+                    expired: status == 401,
+                    topics_denied: true,
+                    message: if status == 401 {
+                        "登录已过期，已清除站点选题。请重新登录原工作室。"
+                    } else {
+                        "当前授权无法访问选题，已清除站点选题。请恢复权限后刷新，站点文档仍可用。"
+                    }
+                    .into(),
+                })
+            }
             404 if topics => return Err("未找到选题或站点尚未支持选题工作台。".into()),
             409 if topics => return Err("仓库重复或版本冲突。请刷新选题，核对后再保存。".into()),
             400 => return Err("请检查标题、链接名和目录。发布后的链接不能修改".into()),
@@ -287,6 +310,7 @@ impl Session {
                 return Err(Failure {
                     message: SESSION.into(),
                     expired: true,
+                    topics_denied: false,
                 })
             }
             403 => return Err("网站不接受此来源，请核对站点和登录设置".into()),
@@ -495,6 +519,10 @@ mod tests {
                 ("PUT", "/repo-topics/00112233-4455-4677-8899-aabbccddeeff"),
                 ("PUT", "/repo-topics/00112233-4455-4677-8899-aabbccddeeff"),
                 ("POST", "/repo-topics"),
+                ("GET", "/repo-topics"),
+                ("PUT", "/repo-topics/00112233-4455-4677-8899-aabbccddeeff"),
+                ("GET", "/repo-topics"),
+                ("GET", "/documents"),
                 ("POST", "/logout"),
             ]
             .into_iter()
@@ -598,6 +626,16 @@ mod tests {
                         code = "409 Conflict";
                         json!({"error":"private value"})
                     }
+                    15 | 16 => {
+                        code = if n == 15 {
+                            "403 Forbidden"
+                        } else {
+                            "401 Unauthorized"
+                        };
+                        json!({"error":"private value"})
+                    }
+                    17 => json!({"schema":1,"items":[]}),
+                    18 => json!({"items":[article]}),
                     _ => json!({}),
                 }
                 .to_string();
@@ -661,6 +699,47 @@ mod tests {
                         && !conflict.message.contains("private value")
                 );
             }
+            let denied = session.topics().await.err().unwrap();
+            assert!(
+                denied.topics_denied
+                    && !denied.expired
+                    && !denied.message.contains("private value")
+            );
+            let expired = session
+                .save_topic(fixture::select(selected))
+                .await
+                .err()
+                .unwrap();
+            assert!(
+                expired.topics_denied
+                    && expired.expired
+                    && !expired.message.contains("private value")
+            );
+
+            // A Studio login from the workbench reads topics first. Upon
+            // returning to the shelf the same session must read its documents.
+            use crate::pages::blog::{Blog, Done};
+            let mut blog = Blog::default();
+            let mut store = crate::shared::Store::memory();
+            blog.topics.open = true;
+            blog.finish(&mut store, Done::Login(session.clone()))
+                .unwrap();
+            let receive = |blog: &mut Blog| {
+                let pending = blog.pending.take().unwrap();
+                pending
+                    .rx
+                    .recv_timeout(Duration::from_secs(6))
+                    .unwrap()
+                    .unwrap()
+            };
+            let topics = receive(&mut blog);
+            assert!(matches!(topics, Done::Topics(_)));
+            blog.finish(&mut store, topics).unwrap();
+            assert!(!blog.documents_loaded && blog.back());
+            let documents = receive(&mut blog);
+            assert!(matches!(documents, Done::List(_)));
+            blog.finish(&mut store, documents).unwrap();
+            assert!(blog.documents_loaded && blog.remote.len() == 1);
             session.logout().await.unwrap();
         });
         worker.join().unwrap();
