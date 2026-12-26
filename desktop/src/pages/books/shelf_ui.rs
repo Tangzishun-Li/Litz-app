@@ -941,7 +941,11 @@ impl Books {
             surface(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.label(RichText::new("从一本书开始").size(22.).strong());
-                ui.label("导入 EPUB、TXT、Markdown、网页、FB2 或漫画压缩包。书籍副本保存在本机。");
+                ui.label("选择本机书籍或扫描文件夹，书籍副本保存在本机。");
+                ui.weak(format!(
+                    "支持 {}",
+                    content::EXTENSIONS.join(" · ").to_ascii_uppercase()
+                ));
                 ui.horizontal_wrapped(|ui| {
                     if action(ui, "选择文件").clicked() {
                         self.import_files(ui.ctx(), cx, None);
@@ -1771,11 +1775,33 @@ mod tests {
         for i in 0..42 {
             std::fs::write(dir.join("group").join(format!("{i}.TXT")), b"fixture").unwrap();
         }
-        std::fs::write(dir.join("ignore.pdf"), b"fixture").unwrap();
+        std::fs::write(dir.join("ignore.bin"), b"fixture").unwrap();
         let preview = scan(&dir, &Cancel::default()).unwrap();
         assert_eq!(preview.files.len(), 42);
         assert_eq!(preview.selected.len(), 40);
         assert_eq!(std::fs::read(&preview.files[0]).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn folder_preview_recognizes_every_import_extension() {
+        let store = Store::memory();
+        let dir = store.dir().join("formats");
+        std::fs::create_dir(&dir).unwrap();
+        for ext in content::EXTENSIONS {
+            std::fs::write(
+                dir.join(format!("sample.{}", ext.to_ascii_uppercase())),
+                b"fixture",
+            )
+            .unwrap();
+        }
+        let preview = scan(&dir, &Cancel::default()).unwrap();
+        assert_eq!(preview.files.len(), content::EXTENSIONS.len());
+        for ext in content::EXTENSIONS {
+            assert!(preview
+                .files
+                .iter()
+                .any(|f| f.extension().is_some_and(|s| s.eq_ignore_ascii_case(ext))));
+        }
     }
 
     #[test]
