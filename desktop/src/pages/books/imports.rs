@@ -1,5 +1,6 @@
 //! Import preview. Paths, shared lists and pending selections are ephemeral.
 mod comic;
+mod remote;
 mod share;
 use super::*;
 use std::collections::BTreeMap;
@@ -8,6 +9,7 @@ use std::path::PathBuf;
 pub(super) enum Review {
     Album(comic::Album),
     List(share::List),
+    Directory(remote::Opened),
 }
 #[derive(PartialEq, Copy, Clone, Default)]
 enum Pane {
@@ -15,11 +17,13 @@ enum Pane {
     Comic,
     List,
     Export,
+    Remote,
 }
 
 #[derive(Default)]
 pub(super) struct Desk {
     pane: Pane,
+    library: remote::Browser,
     album: Option<comic::Album>,
     list: Option<share::List>,
     selected: BTreeSet<String>,
@@ -37,6 +41,7 @@ enum Intent {
     Find(String),
     Open(String),
     Save(PathBuf),
+    Library(remote::Command),
     Close,
 }
 
@@ -62,6 +67,10 @@ impl Desk {
         self.limit = 0;
         self.query.clear();
         match review {
+            Review::Directory(listing) => {
+                self.pane = Pane::Remote;
+                self.library.loaded(listing);
+            }
             Review::Album(a) => {
                 self.pane = Pane::Comic;
                 self.album = Some(a);
@@ -89,6 +98,7 @@ impl Desk {
             ui.selectable_value(&mut self.pane, Pane::Comic, "漫画文件夹成册");
             ui.selectable_value(&mut self.pane, Pane::List, "导入书单");
             ui.selectable_value(&mut self.pane, Pane::Export, "导出书单");
+            ui.selectable_value(&mut self.pane, Pane::Remote, "远程书库");
         });
         if self.pane != prev {
             self.query.clear();
@@ -100,6 +110,11 @@ impl Desk {
             .id_salt(("more-imports", self.pane as u8))
             .auto_shrink([false, false])
             .show(ui, |ui| match self.pane {
+                Pane::Remote => {
+                    if action.is_none() {
+                        action = self.library.show(ui, preview).map(Intent::Library);
+                    }
+                }
                 Pane::Comic => self.comic(ui, &mut action),
                 Pane::List => self.checklist(ui, shelf, preview, &mut action),
                 Pane::Export => self.export(ui, shelf, preview, msg, &mut action),
@@ -393,6 +408,9 @@ impl Books {
     pub(super) fn imports_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         let ctx = ui.ctx().clone();
         let preview = cx.store.is_preview();
+        if self.imports.pane == Pane::Remote && !preview {
+            self.imports.library.restore(cx.store);
+        }
         let intent = ui
             .add_enabled_ui(self.job.is_none(), |ui| {
                 self.imports
@@ -404,6 +422,7 @@ impl Books {
         };
         self.message.clear();
         match intent {
+            Intent::Library(cmd) => self.library_cmd(&ctx, cx, cmd),
             Intent::Scan(dir) => self.start(&ctx, "读取图片目录", move |stop| {
                 Ok(Event::Review(Review::Album(comic::scan(dir, &stop)?)))
             }),
