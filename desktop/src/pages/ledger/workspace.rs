@@ -40,6 +40,7 @@ pub struct Desk {
     pub selected: BTreeSet<String>,
     pub editor: Option<Editor>,
     pub category_kind: Option<Kind>,
+    pub wealth: ui::Wealth,
     pub drag_category: Option<usize>,
     pub stats: usize,
     pub start: String,
@@ -76,7 +77,60 @@ pub enum Target {
     Batch(bool),
 }
 
+#[derive(Default)]
+pub struct AccountEdit {
+    pub hidden: bool,
+    pub default_expense: bool,
+    pub default_income: bool,
+    pub bank: String,
+    pub last_four: String,
+    pub note: String,
+    pub credit: String,
+    pub bill: String,
+    pub due: String,
+    pub adjust_opening: bool,
+    pub related: usize,
+}
+
+impl AccountEdit {
+    fn day(s: &str) -> Result<u8> {
+        if s.trim().is_empty() {
+            return Ok(0);
+        }
+        s.trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|n| (1..=31).contains(n))
+            .ok_or("请填写 1 至 31 的日期，或留空。")
+    }
+    fn from_account(a: &Account, book: &LocalBook) -> Self {
+        let text = |n: u8| if n == 0 { String::new() } else { n.to_string() };
+        Self {
+            hidden: a.hidden,
+            default_expense: a.default_expense,
+            default_income: a.default_income,
+            bank: a.bank.clone(),
+            last_four: a.last_four.clone(),
+            note: a.note.clone(),
+            credit: if a.credit_limit > 0 {
+                number(a.credit_limit, local::places(a.credit_limit, &a.currency))
+            } else {
+                String::new()
+            },
+            bill: text(a.billing_day),
+            due: text(a.payment_due_day),
+            related: book
+                .plans
+                .iter()
+                .filter(|p| p.enabled && p.template.uses(&a.name))
+                .count(),
+            adjust_opening: false,
+        }
+    }
+}
+
 pub struct Editor {
+    pub account: AccountEdit,
     pub target: Target,
     pub name: String,
     pub icon: String,
@@ -104,21 +158,24 @@ pub enum Command {
     PostDue,
     Start(Target),
     Commit,
+    Repay(usize),
+    ExchangeRates(fx::Change),
+    InspectAccount(String),
     MoveAccount(usize, usize),
     MoveCategory(usize, usize),
     Cards(Vec<u8>),
+    SummaryStyle(u8),
+    QuickExpense(String),
     Row(String),
     Duplicate(String),
     Copy,
     Continue,
     Picture,
     PickPicture,
+    SelectPicture(usize),
     RemovePicture,
 }
 
-fn value(raw: &str, currency: &str) -> Result<Amount> {
-    value_with_precision(raw, scale(currency))
-}
 fn value_with_precision(raw: &str, precision: usize) -> Result<Amount> {
     let raw = raw.trim();
     let sign = if raw.starts_with('-') { -1 } else { 1 };
@@ -129,22 +186,26 @@ fn value_with_precision(raw: &str, precision: usize) -> Result<Amount> {
 
 impl Editor {
     pub fn needs_confirmation(&self) -> bool {
-        matches!(
-            self.target,
-            Target::DeleteAccount(_)
-                | Target::DeleteTag(_)
-                | Target::DeleteCategory(_)
-                | Target::DeletePlan(_)
-                | Target::DeleteBook
-                | Target::MoveCategory(_)
-                | Target::Batch(_)
-                | Target::Reconcile(_)
-        )
+        (matches!(self.target, Target::Account(_))
+            && self.account.hidden
+            && self.account.related > 0)
+            || matches!(
+                self.target,
+                Target::DeleteAccount(_)
+                    | Target::DeleteTag(_)
+                    | Target::DeleteCategory(_)
+                    | Target::DeletePlan(_)
+                    | Target::DeleteBook
+                    | Target::MoveCategory(_)
+                    | Target::Batch(_)
+                    | Target::Reconcile(_)
+            )
     }
 
     fn for_target(target: Target, ledger: &Ledger) -> Result<Self> {
         let book = &ledger.local;
         let mut e = Self {
+            account: Default::default(),
             target,
             name: String::new(),
             icon: String::new(),
@@ -169,9 +230,14 @@ impl Editor {
                 e.icon = a.icon.clone();
                 e.color = a.color;
                 e.account_kind = a.kind;
+                e.account = AccountEdit::from_account(a, book);
                 e.currency = a.currency.clone();
-                e.value = number(a.opening, scale(&a.currency));
-                e.original = book.balances(None).get(*i).ok_or(CHANGED)?.amount;
+                e.value = number(a.opening, local::places(a.opening, &a.currency));
+                e.original = book
+                    .balances(Some(Zone::Local.show(Utc::now()).date()))
+                    .get(*i)
+                    .ok_or(CHANGED)?
+                    .amount;
                 if matches!(e.target, Target::Reconcile(_)) {
                     e.value = number(e.original, local::places(e.original, &a.currency));
                 }
@@ -236,7 +302,7 @@ impl Editor {
                     book.limits.get(key).copied()
                 };
                 e.value = amount
-                    .map(|n| number(n, scale(&book.currency)))
+                    .map(|n| number(n, local::places(n, &book.currency)))
                     .unwrap_or_default();
             }
             Target::Rate => e.currency.clear(),
@@ -286,7 +352,22 @@ impl Editor {
                     let rate = decimal(self.value.trim(), 4, 10)
                         .map_err(|_| "汇率应为正数，最多四位小数。")?;
                     require(rate > 0, "请设置有效汇率。")?;
-                    book.rates.insert(code, rate);
+                    book.rates.insert(code.clone(), rate);
+                    // Store the same base value in portable backups that the next run will use.
+                    let changes = book
+                        .plans
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, plan)| plan.template.currency == code)
+                        .map(|(index, plan)| {
+                            let base = book.convert(plan.template.amount, &code)?;
+                            require(base > 0, "周期折算后金额过小，请核对汇率和计划。")?;
+                            Ok((index, base))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    for (index, base) in changes {
+                        book.plans[index].template.native = Some(base);
+                    }
                 }
             }
             Target::Account(index) => {
@@ -298,9 +379,23 @@ impl Editor {
                 let opening = if self.value.trim().is_empty() {
                     0
                 } else {
-                    value(&self.value, &code)?
+                    value_with_precision(&self.value, 4)?
                 };
+                let x = &self.account;
                 let account = Account {
+                    hidden: x.hidden,
+                    default_expense: !x.hidden && x.default_expense,
+                    default_income: !x.hidden && x.default_income,
+                    bank: x.bank.trim().into(),
+                    note: x.note.trim().into(),
+                    last_four: x.last_four.trim().into(),
+                    credit_limit: if x.credit.trim().is_empty() {
+                        0
+                    } else {
+                        value_with_precision(&x.credit, 4)?
+                    },
+                    billing_day: AccountEdit::day(&x.bill)?,
+                    payment_due_day: AccountEdit::day(&x.due)?,
                     name: name.into(),
                     icon,
                     currency: code,
@@ -308,6 +403,14 @@ impl Editor {
                     kind: self.account_kind,
                     color: self.color,
                 };
+                for other in &mut book.accounts {
+                    if account.default_expense {
+                        other.default_expense = false;
+                    }
+                    if account.default_income {
+                        other.default_income = false;
+                    }
+                }
                 if let Some(i) = index {
                     let old = book.accounts.get(*i).ok_or(CHANGED)?.clone();
                     require(
@@ -322,6 +425,11 @@ impl Editor {
                             row.to_account = name.into();
                         }
                     }
+                    if account.hidden {
+                        for p in book.plans.iter_mut().filter(|p| p.template.uses(name)) {
+                            p.enabled = false;
+                        }
+                    }
                     book.accounts[*i] = account;
                 } else {
                     book.accounts.push(account);
@@ -333,6 +441,10 @@ impl Editor {
                     value_with_precision(&self.value, local::places(self.original, &a.currency))?
                         - self.original;
                 require(diff != 0, "实际余额与账面一致，无需调整。")?;
+                if self.account.adjust_opening {
+                    book.accounts[*i].opening += diff;
+                    return book.validate();
+                }
                 let row = Row {
                     id: local::id(),
                     kind: if diff > 0 {
@@ -436,13 +548,14 @@ impl Editor {
             }
             Target::DeletePlan(i) => {
                 require(*i < book.plans.len(), CHANGED)?;
-                book.plans.remove(*i);
+                let removed = book.plans.remove(*i);
+                book.plan_conflicts.remove(&removed.id);
             }
             Target::Cap(_) => {
                 let cap = if self.value.trim().is_empty() {
                     None
                 } else {
-                    let amount = value(&self.value, &book.currency)?;
+                    let amount = value_with_precision(&self.value, 4)?;
                     require(amount > 0, "预算必须大于零。")?;
                     Some(amount)
                 };
@@ -534,21 +647,45 @@ fn process_due(
 ) -> Result<Option<&'static str>> {
     let now = Utc::now();
     let mut posted = 0;
+    let mut matched = 0;
+    let mut paused = 0;
     let mut remind = false;
+    let mut credit = false;
     for book in std::iter::once(&mut *active).chain(&mut library.others) {
         if !book.plans.is_empty() {
-            posted += book.due(now, 366)?;
+            let due = book.due(now, 366)?;
+            posted += due.posted;
+            matched += due.matched;
+            paused += due.paused;
         }
         remind |= book.reminder(now);
+        credit |= book.card_reminder(now);
     }
-    if posted == 0 && !remind {
+    if posted == 0 && matched == 0 && paused == 0 && !remind && !credit {
         return Ok(None);
     }
     vault::save_library(store, active, library)?;
+    if paused > 0 {
+        return Ok(Some(if credit {
+            "有周期流水冲突，相关计划已暂停。请核对周期计划及临近还款的信用卡。"
+        } else {
+            "已有同一期流水但内容不同或存在多份，仅暂停相关计划。请到周期计划核对。"
+        }));
+    }
+    if credit {
+        return Ok(Some(if posted > 0 {
+            "已补记周期流水，有信用卡临近还款日，请核对账单。"
+        } else if remind {
+            "今天还有未记账的账本，有信用卡临近还款日，请核对。"
+        } else {
+            "有信用卡临近还款日，请到资产页核对账单。"
+        }));
+    }
     Ok(Some(match (posted != 0, remind) {
         (true, true) => "本机已补记周期流水，另有账本今天尚未记账。",
         (true, false) => "已按本机周期计划记入到期流水。",
-        _ => "今天还有账本尚未记账，记得核对收支。",
+        (false, true) => "今天还有账本尚未记账，记得核对收支。",
+        (false, false) => "已核对已有周期流水并推进计划，未重复入账。",
     }))
 }
 
@@ -572,7 +709,7 @@ impl Ledger {
             return;
         }
         if self.desk.suggested.is_some() && self.current().is_ok_and(|v| v.context.is_none()) {
-            self.prefill_plan();
+            self.open_expense();
             return;
         }
         let wait = std::time::Duration::from_secs(60);
@@ -583,7 +720,9 @@ impl Ledger {
         self.desk.reminder_tick = Some(std::time::Instant::now());
         if !std::iter::once(&self.local)
             .chain(&self.library.others)
-            .any(|b| b.remind_at.is_some() || b.plans.iter().any(|p| p.enabled))
+            .any(|b| {
+                b.remind_at.is_some() || b.card_lead.is_some() || b.plans.iter().any(|p| p.enabled)
+            })
         {
             return;
         }
@@ -613,8 +752,15 @@ impl Ledger {
         Ok(notice)
     }
 
-    pub(crate) fn plan_expense(&mut self, category: &str, note: &str, due: Option<NaiveDate>) {
+    pub(super) fn prefill_expense(
+        &mut self,
+        category: &str,
+        note: &str,
+        due: Option<NaiveDate>,
+        repeat: bool,
+    ) {
         self.desk.suggested = Some(Suggested {
+            repeat,
             category: category.chars().take(64).collect(),
             note: note.chars().take(300).collect(),
             due,
@@ -624,14 +770,14 @@ impl Ledger {
             && self.worker.is_none()
             && self.current().is_ok_and(|v| v.context.is_none())
         {
-            self.prefill_plan();
+            self.open_expense();
         }
     }
 
-    fn prefill_plan(&mut self) {
+    fn open_expense(&mut self) {
         if self.local.private {
             self.desk.suggested = None;
-            self.status = Some("请先显示本机账本，再添加续费计划。");
+            self.status = Some("请先显示本机账本，再记录续费。");
             return;
         }
         if let Some(suggestion) = self.desk.suggested.take() {
@@ -642,11 +788,12 @@ impl Ledger {
             if let Some(date) = suggestion.due {
                 draft.at = format!("{date} 09:00");
             }
-            self.form.draft = Some(draft);
             self.form.entry = Entry {
-                repeat: true,
+                repeat: suggestion.repeat,
                 ..Entry::new(&self.local)
             };
+            self.form.entry.apply_default(&mut draft, &self.local);
+            self.form.draft = Some(draft);
             self.sheet = Sheet::Edit;
         }
     }
@@ -660,6 +807,8 @@ impl Ledger {
         require(self.current()?.context.is_none(), DENIED)?;
         local.name = name.trim().to_string();
         local.id = local::id();
+        local.card_lead = None;
+        local.card_notified_on = None;
         for plan in &mut local.plans {
             plan.enabled = false;
         }
@@ -670,7 +819,12 @@ impl Ledger {
         self.install_book(store, local, next)
     }
 
-    fn install_book(&mut self, store: &mut Store, book: LocalBook, library: Library) -> Result<()> {
+    pub(super) fn install_book(
+        &mut self,
+        store: &mut Store,
+        book: LocalBook,
+        library: Library,
+    ) -> Result<()> {
         let view = Loaded::local(&book, Query::default())?;
         vault::save_library(store, &book, &library)?;
         self.desk = Desk::default();
@@ -688,19 +842,33 @@ impl Ledger {
         if entry.repeat {
             require(d.editing.is_none(), CHANGED)?;
             entry.save_plan(&mut local, row)?;
-            let count = local.due(Utc::now(), 366)?;
+            if let Some(id) = &entry.plan {
+                local.plan_conflicts.remove(id);
+            }
+            let due = local.due(Utc::now(), 366)?;
             self.save_local(store, local, Query::default())?;
             self.desk.panel = Panel::Plans;
-            self.status = Some(if count == 0 {
-                "已保存周期计划。"
-            } else {
+            self.status = Some(if due.paused > 0 {
+                "已有同一期流水但内容不同或存在多份，仅暂停相关计划。请核对后再恢复。"
+            } else if due.posted > 0 {
                 "已保存计划并记入到期流水。"
+            } else if due.matched > 0 {
+                "已保存计划并核对已有流水，未重复入账。"
+            } else {
+                "已保存周期计划。"
             });
             return Ok(());
         }
         let month = period(Zone::Local, row.at, local.first);
         let key = row.id.clone();
-        let keep = entry.keep_writing;
+        let next = entry.keep_writing.then(|| {
+            let (mut draft, mut extra) = Entry::edit(&local, &row, true);
+            draft.amount.clear();
+            draft.note.clear();
+            extra.to_amount.clear();
+            extra.to_rate.clear();
+            (draft, extra)
+        });
         local.save(row, d.editing.is_some())?;
         if let Some(pic) = &entry.receipt {
             local.receipts.insert(key, pic.clone());
@@ -728,9 +896,9 @@ impl Ledger {
         } else {
             "已保存到本机账本。"
         });
-        if keep {
-            self.form.draft = Some(Draft::new(Zone::Local));
-            self.form.entry = Entry::new(&self.local);
+        if let Some((draft, extra)) = next {
+            self.form.draft = Some(draft);
+            self.form.entry = extra;
             self.sheet = Sheet::Edit;
         }
         Ok(())
@@ -753,6 +921,70 @@ impl Ledger {
                 }
                 self.show_local(q)?;
                 self.desk.panel = panel;
+            }
+            Command::InspectAccount(name) => self.desk.wealth.focus(&name),
+            Command::ExchangeRates(change) => {
+                require(!self.local.private && !self.synthetic, DENIED)?;
+                let updated = change.apply(&self.local)?;
+                self.save_local(store, updated, query)?;
+                self.status = Some("已按选择更新资产汇率，历史流水折算金额未变。");
+            }
+            Command::Repay(i) => {
+                let card = self.local.accounts.get(i).ok_or(CHANGED)?;
+                require(
+                    !card.hidden && card.kind == 4 && !self.local.private,
+                    DENIED,
+                )?;
+                let owed = -self
+                    .local
+                    .balances(Some(Zone::Local.show(Utc::now()).date()))
+                    .get(i)
+                    .ok_or(CHANGED)?
+                    .amount;
+                require(owed > 0, "此账户当前无待还款。")?;
+                let source = self
+                    .local
+                    .accounts
+                    .iter()
+                    .filter(|acc| {
+                        !acc.hidden && acc.currency == card.currency && acc.name != card.name
+                    })
+                    .filter(|acc| !matches!(acc.kind, 4 | 5 | 7))
+                    .min_by_key(|acc| !acc.default_expense);
+                let mut draft = Draft::new(Zone::Local);
+                draft.kind = Kind::Transfer;
+                draft.amount = number(owed, local::places(owed, &card.currency));
+                draft.note = "信用卡还款".into();
+                if let Some(acc) = source {
+                    draft.account.clone_from(&acc.name);
+                }
+                let mut entry = Entry::new(&self.local);
+                entry.to.clone_from(&card.name);
+                entry.currency.clone_from(&card.currency);
+                entry.to_currency.clone_from(&card.currency);
+                entry.imported_digits = local::places(owed, &card.currency);
+                self.form.draft = Some(draft);
+                self.form.entry = entry;
+                self.sheet = Sheet::Edit;
+                self.status =
+                    Some("按当前欠款预填，请核对转出账户和实际还款金额。仅记账，不执行付款。");
+            }
+            Command::QuickExpense(category) => {
+                require(
+                    self.local.category(Kind::Expense, &category).is_some(),
+                    CHANGED,
+                )?;
+                let mut draft = Draft::new(Zone::Local);
+                draft.category = category;
+                self.form.entry = Entry::new(&self.local);
+                self.form.entry.apply_default(&mut draft, &self.local);
+                self.form.draft = Some(draft);
+                self.sheet = Sheet::Edit;
+            }
+            Command::SummaryStyle(style) => {
+                let mut next = self.local.clone();
+                next.summary_style = style;
+                self.save_local(store, next, query)?;
             }
             Command::Exchange => self.sheet = Sheet::Exchange,
             Command::SelectBook(key) => {
@@ -817,11 +1049,13 @@ impl Ledger {
                 self.status = Some("本机资料已更新。");
             }
             Command::CreatePlan => {
-                self.form.draft = Some(Draft::new(Zone::Local));
+                let mut draft = Draft::new(Zone::Local);
                 self.form.entry = Entry {
                     repeat: true,
                     ..Entry::new(&self.local)
                 };
+                self.form.entry.apply_default(&mut draft, &self.local);
+                self.form.draft = Some(draft);
                 self.sheet = Sheet::Edit;
             }
             Command::EditPlan(i) => {
@@ -832,6 +1066,7 @@ impl Ledger {
                 extra.plan = Some(plan.id.clone());
                 extra.repeat = true;
                 extra.cycle = plan.cycle;
+                extra.interval = plan.interval.to_string();
                 self.form.draft = Some(draft);
                 self.form.entry = extra;
                 self.sheet = Sheet::Edit;
@@ -880,17 +1115,46 @@ impl Ledger {
             }
             Command::PickPicture => {
                 require(!self.synthetic && self.sheet == Sheet::Edit, DENIED)?;
-                if let Some(pic) = Receipt::pick()? {
-                    self.form.entry.receipt = Some(pic);
-                    self.form.entry.preview = None;
+                let entry = &mut self.form.entry;
+                let count = entry.receipt.as_ref().map_or(0, Receipt::count);
+                let images = Receipt::pick(9usize.saturating_sub(count))?;
+                if !images.is_empty() {
+                    entry.picture_index = count;
+                    entry.preview = None;
+                    for pic in images {
+                        if let Some(group) = &mut entry.receipt {
+                            group.extra.push(pic);
+                        } else {
+                            entry.receipt = Some(pic);
+                        }
+                    }
                 }
             }
             Command::RemovePicture => {
-                self.form.entry.receipt = None;
-                self.form.entry.preview = None;
+                require(self.sheet == Sheet::Edit, DENIED)?;
+                let entry = &mut self.form.entry;
+                let group = entry.receipt.as_mut().ok_or(CHANGED)?;
+                let count = group.count();
+                require(entry.picture_index < count, CHANGED)?;
+                if count == 1 {
+                    entry.receipt = None;
+                } else if entry.picture_index == 0 {
+                    let mut first = group.extra.remove(0);
+                    first.extra = std::mem::take(&mut group.extra);
+                    entry.receipt = Some(first);
+                } else {
+                    group.extra.remove(entry.picture_index - 1);
+                }
+                entry.picture_index = entry.picture_index.min(count.saturating_sub(2));
+                entry.preview = None;
             }
-            Command::Picture => {
-                if self.form.entry.preview.is_some() {
+            op @ (Command::Picture | Command::SelectPicture(_)) => {
+                let index = if let Command::SelectPicture(i) = op {
+                    i
+                } else {
+                    self.form.entry.picture_index
+                };
+                if matches!(op, Command::Picture) && self.form.entry.preview.is_some() {
                     self.form.entry.preview = None;
                 } else {
                     let pic = if self.sheet == Sheet::Detail {
@@ -901,7 +1165,9 @@ impl Ledger {
                         self.form.entry.receipt.as_ref()
                     }
                     .ok_or(CHANGED)?;
-                    self.form.entry.preview = Some(pic.image(ctx)?);
+                    let image = pic.images().nth(index).ok_or(CHANGED)?.image(ctx)?;
+                    self.form.entry.preview = Some(image);
+                    self.form.entry.picture_index = index;
                 }
             }
             operation => {
@@ -913,6 +1179,13 @@ impl Ledger {
                         if plan.enabled {
                             plan.enabled = false;
                         } else {
+                            require(
+                                !book
+                                    .accounts
+                                    .iter()
+                                    .any(|a| a.hidden && plan.template.uses(&a.name)),
+                                "请先恢复关联账户，或改用其他账户。",
+                            )?;
                             // A resumed plan starts at its next non-past occurrence.
                             let now = Utc::now();
                             let today = Zone::Local.show(now).date();
@@ -921,12 +1194,14 @@ impl Ledger {
                                 + today.month() as i32
                                 - plan.anchor.month() as i32)
                                 .max(0) as u32;
-                            plan.index = plan.index.max(match plan.cycle {
-                                0 => days,
-                                1 => days / 7,
-                                2 => months,
-                                _ => months / 12,
-                            });
+                            plan.index = plan.index.max(
+                                match plan.cycle {
+                                    0 => days,
+                                    1 => days / 7,
+                                    2 => months,
+                                    _ => months / 12,
+                                } / plan.interval,
+                            );
                             require(
                                 plan.next().is_some(),
                                 "计划已结束，请先修改下次入账或结束日期。",
@@ -939,6 +1214,7 @@ impl Ledger {
                                 "计划已结束，请先修改下次入账或结束日期。",
                             )?;
                             plan.enabled = true;
+                            book.plan_conflicts.remove(&plan.id);
                         }
                     }
                     Command::Cards(cards) => book.cards = cards,

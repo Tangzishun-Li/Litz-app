@@ -89,6 +89,7 @@ internal object BeeLocalVault {
                 !matchesAfterNotifications(previous, current) -> throw BeeRevisionConflict()
                 else -> next.copy(
                     remindedOn = checkNotNull(current).remindedOn,
+                    cardNotifiedOn = checkNotNull(current).cardNotifiedOn,
                     notified = if (next.budgetNotices) checkNotNull(current).notified else emptySet(),
                 )
             }
@@ -131,6 +132,7 @@ internal object BeeLocalVault {
     private fun matchesAfterNotifications(before: BeeLibrary?, current: BeeLibrary?): Boolean =
         before != null && current != null && current.copy(
             revision = before.revision, remindedOn = before.remindedOn, notified = before.notified,
+            cardNotifiedOn = before.cardNotifiedOn,
         ) == before
 
     private fun afterWrite(context: Context, saved: BeeLibrary) {

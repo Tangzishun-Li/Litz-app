@@ -17,8 +17,23 @@ pub const COLORS: [&str; 8] = [
     "靛青",
     "鼠尾草",
 ];
-pub const ACCOUNT_KINDS: [&str; 7] = ["现金", "银行卡", "微信", "支付宝", "信用卡", "负债", "其他"];
-pub const HOME: [&str; 7] = [
+pub const ACCOUNT_KINDS: [&str; 14] = [
+    "现金",
+    "银行卡",
+    "微信",
+    "支付宝",
+    "信用卡",
+    "负债",
+    "其他",
+    "贷款",
+    "投资",
+    "应收款",
+    "不动产",
+    "车辆",
+    "保险",
+    "公积金/社保",
+];
+pub const HOME: [&str; 10] = [
     "近期收支",
     "资产总览",
     "预算进度",
@@ -26,6 +41,9 @@ pub const HOME: [&str; 7] = [
     "分类排行",
     "每日收支",
     "周期提醒",
+    "常用支出",
+    "消费节奏",
+    "记账打卡",
 ];
 pub const CYCLES: [&str; 4] = ["每日", "每周", "每月", "每年"];
 
@@ -88,6 +106,24 @@ pub struct Account {
     pub kind: u8,
     pub currency: String,
     pub opening: Amount,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub default_expense: bool,
+    #[serde(default)]
+    pub default_income: bool,
+    #[serde(default)]
+    pub bank: String,
+    #[serde(default)]
+    pub last_four: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub credit_limit: Amount,
+    #[serde(default)]
+    pub billing_day: u8,
+    #[serde(default)]
+    pub payment_due_day: u8,
 }
 
 impl Account {
@@ -99,10 +135,19 @@ impl Account {
         Self {
             icon: ACCOUNT_KINDS[index].chars().take(1).collect(),
             kind: index as u8,
-            color: index as u8,
+            color: (index % COLORS.len()) as u8,
             name,
             currency,
             opening: 0,
+            hidden: false,
+            default_expense: false,
+            default_income: false,
+            bank: String::new(),
+            last_four: String::new(),
+            note: String::new(),
+            credit_limit: 0,
+            billing_day: 0,
+            payment_due_day: 0,
         }
     }
 }
@@ -173,6 +218,8 @@ pub struct Label {
 pub struct Receipt {
     pub format: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<Receipt>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -181,12 +228,18 @@ pub struct Plan {
     pub template: Row,
     /// 0 daily, 1 weekly, 2 monthly, 3 yearly.
     pub cycle: u8,
+    #[serde(default = "once")]
+    pub interval: u32,
     pub anchor: NaiveDate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<NaiveDate>,
     pub clock: String,
     pub index: u32,
     pub enabled: bool,
+}
+
+fn once() -> u32 {
+    1
 }
 
 impl Plan {
@@ -197,17 +250,16 @@ impl Plan {
 
     pub fn scheduled_day(&self) -> Option<NaiveDate> {
         // Always advance from the anchor. A February clamp must not turn the 31st into the 28th.
+        let offset = self.index.checked_mul(self.interval)?;
         let date = match self.cycle {
-            0 => self
-                .anchor
-                .checked_add_days(Days::new(u64::from(self.index))),
+            0 => self.anchor.checked_add_days(Days::new(u64::from(offset))),
             1 => self
                 .anchor
-                .checked_add_days(Days::new(u64::from(self.index) * 7)),
-            2 => self.anchor.checked_add_months(Months::new(self.index)),
+                .checked_add_days(Days::new(u64::from(offset) * 7)),
+            2 => self.anchor.checked_add_months(Months::new(offset)),
             3 => self
                 .anchor
-                .checked_add_months(Months::new(self.index.checked_mul(12)?)),
+                .checked_add_months(Months::new(offset.checked_mul(12)?)),
             _ => None,
         }?;
         ((2..=9997).contains(&date.year())).then_some(date)
@@ -246,8 +298,10 @@ pub struct LocalBook {
     pub currency: String,
     #[serde(default)]
     pub private: bool,
-    #[serde(default = "default_cards")]
+    #[serde(default = "legacy_cards")]
     pub cards: Vec<u8>,
+    #[serde(default)]
+    pub summary_style: u8,
     #[serde(default)]
     pub accounts: Vec<Account>,
     #[serde(default = "templates")]
@@ -260,19 +314,46 @@ pub struct LocalBook {
     pub limits: BTreeMap<String, Amount>,
     #[serde(default)]
     pub plans: Vec<Plan>,
+    /// Device-local only. The paused cursor points to the occurrence to review.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub plan_conflicts: BTreeSet<String>,
     #[serde(default)]
     pub receipts: BTreeMap<String, Receipt>,
     #[serde(default)]
     pub remind_at: Option<u8>,
     #[serde(default)]
     pub reminded: Option<NaiveDate>,
+    #[serde(default)]
+    pub card_lead: Option<u8>,
+    #[serde(default)]
+    pub card_notified_on: Option<NaiveDate>,
+}
+
+pub fn next_card_date(today: NaiveDate, day: u8) -> Option<NaiveDate> {
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    let first = today.with_day(1)?;
+    (0..2)
+        .filter_map(|i| {
+            let month = first.checked_add_months(Months::new(i))?;
+            month
+                .with_day(day.into())
+                .or_else(|| month.checked_add_months(Months::new(1))?.pred_opt())
+        })
+        .find(|d| *d >= today)
 }
 
 fn default_name() -> String {
     "本机账本".into()
 }
+// Missing cards on old books mean the original seven panels in their old order.
+pub(super) fn legacy_cards() -> Vec<u8> {
+    (0..7).collect()
+}
+
 fn default_cards() -> Vec<u8> {
-    (0..HOME.len() as u8).collect()
+    vec![0, 1, 2, 7, 8, 9, 3, 4, 5, 6]
 }
 fn cny() -> String {
     "CNY".into()
@@ -290,15 +371,19 @@ impl Default for LocalBook {
             currency: cny(),
             private: false,
             cards: default_cards(),
+            summary_style: 1,
             accounts: Vec::new(),
             categories: templates(),
             tags: Vec::new(),
             rates: BTreeMap::new(),
             limits: BTreeMap::new(),
             plans: Vec::new(),
+            plan_conflicts: BTreeSet::new(),
             receipts: BTreeMap::new(),
             remind_at: None,
             reminded: None,
+            card_lead: None,
+            card_notified_on: None,
         }
     }
 }
@@ -396,6 +481,45 @@ impl Row {
     pub fn uses(&self, name: &str) -> bool {
         !name.is_empty() && (self.account == name || self.to_account == name)
     }
+}
+
+#[derive(Default)]
+pub(super) struct Due {
+    pub posted: usize,
+    pub matched: usize,
+    pub paused: usize,
+}
+
+// Both devices post by the scheduled civil day, never by UTC day or a local
+// counter. A backup may rebuild its cursor and still describe the same day.
+fn occurrence_id(plan: &str, day: NaiveDate) -> String {
+    format!("auto-{plan}-{day}")
+}
+
+// Read old desktop serial numbers without rewriting them. Only the recorded
+// day identifies their occurrence after a backup has discarded the old index.
+fn legacy_occurrence(row: &Row) -> Option<String> {
+    let (plan, serial) = row.id.strip_prefix("plan-")?.rsplit_once('-')?;
+    serial.parse::<u32>().ok()?;
+    Some(occurrence_id(plan, Zone::Local.show(row.at).date()))
+}
+
+fn same_occurrence(saved: &Row, expected: &Row, base: &str) -> bool {
+    let civil = |r: &Row| Zone::Local.show(r.at).with_nanosecond(0);
+    civil(saved) == civil(expected)
+        && saved.kind == expected.kind
+        && saved.amount == expected.amount
+        && saved.currency == expected.currency
+        && saved.base(base) == expected.base(base)
+        && saved.account == expected.account
+        && saved.to_account == expected.to_account
+        && saved.received() == expected.received()
+        && saved.received_currency() == expected.received_currency()
+        && (saved.kind == Kind::Transfer || saved.category == expected.category)
+        && saved.note == expected.note
+        && saved.tags == expected.tags
+        && saved.no_stats == expected.no_stats
+        && saved.no_budget == expected.no_budget
 }
 
 impl LocalBook {
@@ -521,6 +645,7 @@ impl LocalBook {
                 && currency_code(&self.currency)
                 && (1..=28).contains(&self.first)
                 && self.remind_at.is_none_or(|h| h <= 23)
+                && self.card_lead.is_none_or(|n| n <= 14)
                 && self.cards.iter().all(|i| usize::from(*i) < HOME.len())
                 && self.cards.iter().collect::<BTreeSet<_>>().len() == self.cards.len()
                 && self.budget.as_ref().is_none_or(valid_value),
@@ -532,8 +657,27 @@ impl LocalBook {
                 "汇率资料无效。",
             )?;
         }
+        require(self.summary_style <= 2, "概览样式无效。")?;
         let mut accounts = BTreeMap::new();
+        require(
+            self.accounts.iter().filter(|a| a.default_expense).count() <= 1
+                && self.accounts.iter().filter(|a| a.default_income).count() <= 1,
+            "同一类型只可有一个默认账户。",
+        )?;
         for account in &self.accounts {
+            require(
+                (!account.hidden || (!account.default_expense && !account.default_income))
+                    && (account.bank.is_empty() || valid_name(&account.bank))
+                    && (account.last_four.is_empty()
+                        || (account.last_four.len() == 4
+                            && account.last_four.bytes().all(|c| c.is_ascii_digit())))
+                    && account.note.chars().count() <= 240
+                    && !account.note.chars().any(|c| c.is_control() && c != '\n')
+                    && (0..MONEY_LIMIT).contains(&account.credit_limit)
+                    && account.billing_day <= 31
+                    && account.payment_due_day <= 31,
+                "请检查账户资料、卡号后四位或账单日期。",
+            )?;
             require(
                 valid_name(&account.name)
                     && accounts
@@ -590,8 +734,12 @@ impl LocalBook {
         for (key, attachment) in &self.receipts {
             require(
                 ids.contains(key.as_str())
-                    && matches!(attachment.format.as_str(), "png" | "jpg" | "webp")
-                    && attachment.content.len() <= 6 * 1024 * 1024,
+                    && attachment.extra.len() <= 8
+                    && attachment.extra.iter().all(|pic| pic.extra.is_empty())
+                    && attachment.images().all(|pic| {
+                        matches!(pic.format.as_str(), "png" | "jpg" | "webp")
+                            && (4..=6 * 1024 * 1024).contains(&pic.content.len())
+                    }),
                 "小票资料无效。",
             )?;
         }
@@ -602,6 +750,7 @@ impl LocalBook {
                     && plan.id.len() <= 100
                     && plans.insert(&plan.id)
                     && plan.cycle < 4
+                    && (1..=365).contains(&plan.interval)
                     && (2..=9997).contains(&plan.anchor.year())
                     && plan
                         .until
@@ -610,6 +759,13 @@ impl LocalBook {
             )?;
             self.validate_row(&plan.template)?;
             if plan.enabled {
+                require(
+                    !self
+                        .accounts
+                        .iter()
+                        .any(|a| a.hidden && plan.template.uses(&a.name)),
+                    "请先恢复该计划使用的隐藏账户。",
+                )?;
                 plan.occurrence()?;
             }
         }
@@ -699,46 +855,122 @@ impl LocalBook {
 
     /// Advance the cursor and append the occurrence together in the same sealed snapshot.
     /// A deleted occurrence stays deleted. A paused plan never queues new writes.
-    pub fn due(&mut self, now: DateTime<Utc>, mut allowance: usize) -> Result<usize> {
+    pub(super) fn due(&mut self, now: DateTime<Utc>, mut allowance: usize) -> Result<Due> {
+        let mut result = Due::default();
+        let today = Zone::Local.show(now).date();
+        if !self
+            .plans
+            .iter()
+            .any(|p| p.enabled && p.next().is_some_and(|day| day <= today))
+        {
+            return Ok(result);
+        }
+        let mut existing = BTreeMap::<String, Vec<&Row>>::new();
+        let mut imports = BTreeMap::<String, Vec<&Row>>::new();
+        for row in &self.rows {
+            if row.id.starts_with("auto-") {
+                existing.entry(row.id.clone()).or_default().push(row);
+            } else if let Some(id) = legacy_occurrence(row) {
+                existing.entry(id).or_default().push(row);
+            } else if row.id.starts_with("I-") {
+                if let Some(key) = super::exchange::source_keys(&row.id).next() {
+                    imports.entry(key).or_default().push(row);
+                }
+            }
+        }
         let mut new_rows = Vec::new();
         let mut updates = Vec::new();
-        let mut ids = BTreeSet::new();
         for (i, plan) in self.plans.iter().enumerate() {
             let mut next = plan.clone();
+            let mut conflict = false;
             while next.enabled && allowance > 0 {
                 let at = next.occurrence()?;
                 if at > now {
                     break;
                 }
                 let mut row = next.template.clone();
-                row.id = format!("plan-{}-{}", next.id, next.index);
+                row.id = occurrence_id(&next.id, next.next().ok_or(WHEN)?);
                 row.at = at;
                 row.native = Some(self.convert(row.amount, &row.currency)?);
                 self.validate_row(&row)?;
-                require(ids.insert(row.id.clone()), "周期流水编号重复，已暂停补记。")?;
-                new_rows.push(row);
+                // CSV round trips wrap the original id in a source key. An
+                // ambiguous match must never choose or overwrite one copy.
+                let imported = if imports.is_empty() {
+                    None
+                } else {
+                    super::exchange::source_keys(&row.id)
+                        .next()
+                        .and_then(|key| imports.get(&key))
+                };
+                let mut found = existing.get(&row.id).into_iter().chain(imported).flatten();
+                if let Some(saved) = found.next() {
+                    if found.next().is_some() || !same_occurrence(saved, &row, &self.currency) {
+                        next.enabled = false;
+                        conflict = true;
+                        result.paused += 1;
+                        break;
+                    }
+                    result.matched += 1;
+                } else {
+                    new_rows.push(row);
+                    result.posted += 1;
+                }
                 next.index = next.index.checked_add(1).ok_or(WHEN)?;
                 next.enabled = next.next().is_some();
                 allowance -= 1;
             }
-            if next.index != plan.index {
-                updates.push((i, next.index, next.enabled));
+            if conflict || next.index != plan.index {
+                updates.push((i, next.index, next.enabled, conflict));
             }
         }
-        let count = new_rows.len();
-        if count > 0 {
-            require(
-                !self.rows.iter().any(|r| ids.contains(&r.id)),
-                "周期流水编号重复，已暂停补记。",
-            )?;
-            for (i, index, enabled) in updates {
-                self.plans[i].index = index;
-                self.plans[i].enabled = enabled;
+        for (i, index, enabled, conflict) in updates {
+            let plan = &mut self.plans[i];
+            plan.index = index;
+            plan.enabled = enabled;
+            if conflict {
+                self.plan_conflicts.insert(plan.id.clone());
             }
+        }
+        if !new_rows.is_empty() {
             self.rows.extend(new_rows);
             self.rows.sort_by_key(|r| std::cmp::Reverse(r.at));
         }
-        Ok(count)
+        Ok(result)
+    }
+
+    pub fn card_reminder(&mut self, now: DateTime<Utc>) -> bool {
+        let Some(lead) = self.card_lead else {
+            return false;
+        };
+        let local = Zone::Local.show(now);
+        let today = local.date();
+        if self.private || local.hour() < 9 || self.card_notified_on == Some(today) {
+            return false;
+        }
+        let due: Vec<_> = self
+            .accounts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                if a.kind != 4 || a.hidden {
+                    return None;
+                }
+                let date = next_card_date(today, a.payment_due_day)?;
+                ((date - today).num_days() <= i64::from(lead)).then_some(i)
+            })
+            .collect();
+        if due.is_empty() {
+            return false;
+        }
+        let balances = self.balances(Some(today));
+        if due
+            .into_iter()
+            .any(|i| balances.get(i).is_some_and(|b| b.amount < 0))
+        {
+            self.card_notified_on = Some(today);
+            return true;
+        }
+        false
     }
 
     pub fn reminder(&mut self, now: DateTime<Utc>) -> bool {
@@ -789,13 +1021,7 @@ impl LocalBook {
             .filter(|r| {
                 dates(r)
                     && f.kind.is_none_or(|k| k == r.kind)
-                    && (f.account.is_empty() || r.uses(&f.account))
-                    && (f.category.is_empty() || f.category == r.category)
-                    && (f.tag.is_empty() || r.tags.contains(&f.tag))
-                    && (!f.rent || r.rent().is_some())
-                    && r.matches(&f.text)
-                    && min.is_none_or(|m| m <= r.amount)
-                    && max.is_none_or(|m| m >= r.amount)
+                    && f.extra.matches(self, r, f, min, max)
             })
             .cloned()
             .collect();
@@ -905,7 +1131,7 @@ impl LocalBook {
 
     pub fn profile(&self, w: Window) -> Profile {
         let mut out = Profile {
-            balances: self.balances(None),
+            balances: self.balances(Some(Zone::Local.show(Utc::now()).date())),
             budgets: Vec::new(),
         };
         let mut spent = 0;

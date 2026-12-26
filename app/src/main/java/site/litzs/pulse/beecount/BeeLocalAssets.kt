@@ -11,7 +11,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import site.litzs.pulse.ui.*
 import java.time.LocalDateTime
-import java.time.YearMonth
 
 internal fun LazyListScope.localAssets(ui: BeeLocalState) {
     val book = ui.book
@@ -29,11 +28,22 @@ internal fun LazyListScope.localAssets(ui: BeeLocalState) {
         }
     }
     if (ui.hidden) item { Notice(BEE_HIDDEN_EDIT_HINT) }
-    item { Section("我的账户", "新建账户") { ui.open(BeePane.Wallet()) } }
+    if (!ui.hidden) item { BeeFx(ui) }
+    val focus = book.accounts.firstOrNull { it.name == ui.walletFocus }
+    item { Section(if (focus == null) "我的账户" else "账户资料", "新建账户") { ui.open(BeePane.Wallet()) } }
+    if (book.accounts.isNotEmpty()) {
+        item {
+            AssetControls(ui, focus)
+            if (!ui.hidden) WalletHistory(ui, focus)
+        }
+        if (focus == null && !ui.hidden) item { AssetMix(ui, balances) }
+    }
     if (book.accounts.isEmpty()) item {
         Notice("可分别添加现金、微信、银行卡和信用卡。负债请输入负的初始余额。")
     }
-    items(book.accounts, key = { "wallet-${it.name}" }) { wallet ->
+    val shown = book.accounts.filter { if (focus != null) it == focus else
+        (!it.hidden || ui.showHiddenWallets) && (ui.assetUnit.isEmpty() || it.currency == ui.assetUnit) }
+    items(shown, key = { "wallet-${it.name}" }) { wallet ->
         val balance = balances.getValue(wallet.name)
         val index = book.accounts.indexOf(wallet)
         PanelBox {
@@ -53,8 +63,11 @@ internal fun LazyListScope.localAssets(ui: BeeLocalState) {
             Strong(ui.mask(balance, wallet.currency), 22, if (balance < 0) Copper else Tide, lines = 2)
             if (wallet.currency != book.currency)
                 Small(if (ui.hidden) "折合 ••••" else "折合 ${ui.mask(beeConverted(balance, wallet.rate))} · 汇率 ${wallet.rate}")
+            WalletInfo(ui, wallet, balance)
             LocalStrip {
+                if (focus == null) LocalChip("余额走势") { ui.walletFocus = wallet.name }
                 LocalChip("流水") { ui.flow(BeeFind(account = wallet.name)) }
+                if (wallet.type == "信用卡" && balance < 0 && !wallet.hidden && !ui.hidden) LocalChip("记还款", color = 2) { ui.open(BeePane.Edit(repayment = wallet)) }
                 val reconcile = BeePane.Reconcile(wallet)
                 LocalChip("对账", color = 2, enabled = !ui.requiresVisibleAmounts(reconcile)) { ui.open(reconcile) }
                 if (index > 0) LocalChip("上移", color = 0) { ui.update(book.copy(accounts = book.accounts.reposition(index, index - 1))) }
@@ -63,21 +76,7 @@ internal fun LazyListScope.localAssets(ui: BeeLocalState) {
             }
         }
     }
-    if (book.accounts.isNotEmpty()) item {
-        PanelBox {
-            Strong("近六个月净资产", 17)
-            val figures = remember(book, ui.today) {
-                (0L..5L).map { ago ->
-                    val month = YearMonth.from(ui.today).minusMonths(ago)
-                    month to book.totals(minOf(ui.today, month.atEndOfMonth())).net
-                }
-            }
-            figures.forEach { (month, value) ->
-                LocalPair(month.toString(), ui.mask(value)) { ui.flow(BeeFind(BeeDates.month(month))) }
-            }
-            Small("各月期末余额按现有期初余额和最新汇率回算，当月截至今日。", lines = 4)
-        }
-    }
+
 }
 
 internal fun <T> List<T>.reposition(from: Int, to: Int): List<T> = toMutableList().apply {
@@ -95,6 +94,16 @@ internal fun LocalWalletEditor(ui: BeeLocalState, original: BeeWallet?) {
     var negative by remember { mutableStateOf((original?.initial ?: 0L) < 0) }
     var icon by remember { mutableIntStateOf(original?.icon ?: 3) }
     var color by remember { mutableIntStateOf(original?.color ?: 3) }
+    var hidden by remember { mutableStateOf(original?.hidden == true) }
+    var expense by remember { mutableStateOf(original?.defaultExpense == true) }
+    var income by remember { mutableStateOf(original?.defaultIncome == true) }
+    var bank by remember { mutableStateOf(original?.bank.orEmpty()) }
+    var lastFour by remember { mutableStateOf(original?.lastFour.orEmpty()) }
+    var note by remember { mutableStateOf(original?.note.orEmpty()) }
+    var limit by remember { mutableStateOf(original?.creditLimit?.takeIf { it > 0 }?.let(::beePlain).orEmpty()) }
+    var bill by remember { mutableStateOf(original?.billingDay?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var due by remember { mutableStateOf(original?.paymentDueDay?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var details by remember { mutableStateOf(type == "信用卡") }
     val linked = original != null && (
         book.entries.any { it.account == original.name || it.toAccount == original.name } ||
             book.schedules.any { it.template.account == original.name || it.template.toAccount == original.name })
@@ -102,6 +111,7 @@ internal fun LocalWalletEditor(ui: BeeLocalState, original: BeeWallet?) {
     LocalGrid(beeWalletTypes) { item, modifier ->
         LocalChip(item, type == item, modifier) {
             type = item
+            if (item == "信用卡") details = true
             if (original == null) negative = item == "信用卡" || item == "贷款"
         }
     }
@@ -109,30 +119,85 @@ internal fun LocalWalletEditor(ui: BeeLocalState, original: BeeWallet?) {
     else LocalCurrency(currency) { currency = it; rate = "" }
     if (currency != book.currency) {
         LocalField("每 1 $currency 折合 ${book.currency}", rate, type = KeyboardType.Decimal) { rate = it }
-        Small("用于余额折算，历史流水仍保留记账时的汇率。")
+        Small("用于余额和本账户后续周期折算，历史流水仍保留记账时的汇率。", lines = 3)
     }
     LocalField("期初余额 · 留空为零", initial, type = KeyboardType.Decimal) { initial = it }
     LocalToggle("期初为负债", negative) { negative = it }
+    LocalToggle("隐藏账户", hidden) { hidden = it }
+    if (hidden) {
+        Small("保留净资产和已有流水，取消默认，关联的周期任务将暂停。恢复后需手动开启任务。", lines = 5)
+    } else {
+        LocalToggle("默认支出账户", expense) { expense = it }
+        LocalToggle("默认收入账户", income) { income = it }
+        if (expense || income) Small("记一笔时优先选用此账户，替换同类默认设置。", lines = 3)
+    }
+    LocalToggle("账户资料与还款日", details) { details = it }
+    if (details) {
+        LocalField("开户行", bank) { bank = it }
+        LocalField("卡号后四位", lastFour, limit = 4, type = KeyboardType.Number) { lastFour = it }
+        LocalField("备注", note, limit = 240) { note = it }
+        LocalField("信用额度 · $currency", limit, type = KeyboardType.Decimal) { limit = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LocalField("账单日", bill, Modifier.weight(1f), 2, KeyboardType.Number) { bill = it }
+            LocalField("还款日", due, Modifier.weight(1f), 2, KeyboardType.Number) { due = it }
+        }
+        Small("选填 1 至 31。当月天数不足时取最后一天，日期仅供提醒，不自动扣款。", lines = 4)
+    }
     LocalStyle(icon, color, { icon = it }) { color = it }
     BeeAction("保存账户", Modifier.fillMaxWidth(), enabled = !ui.busy) {
         val title = name.trim()
         val amount = beeUnits(initial.ifBlank { "0" })
+        val credit = beeUnits(limit.ifBlank { "0" })
+        fun dayOfMonth(s: String) = if (s.isBlank()) 0 else s.toIntOrNull()?.takeIf { it in 1..31 } ?: -1
         when {
             title.isBlank() || book.accounts.any { it != original && it.name == title } -> ui.problem = "请填写未使用的账户名称。"
             !beeCurrency(currency) -> ui.problem = "请填写有效的币种代码。"
             currency != book.currency && beeRate(rate) == null -> ui.problem = "请输入正数汇率。"
             amount == null || amount < 0 -> ui.problem = "请输入非负金额，负债请勾选期初为负债。"
+            lastFour.isNotEmpty() && !lastFour.matches(Regex("[0-9]{4}")) -> ui.problem = "卡号仅填写后四位数字。"
+            credit == null || credit < 0 -> ui.problem = "请填写非负信用额度或留空。"
+            dayOfMonth(bill) < 0 || dayOfMonth(due) < 0 -> ui.problem = "账单日和还款日请填 1 至 31，或留空。"
             else -> {
                 val wallet = BeeWallet(title, currency, if (negative) -amount else amount,
-                    type, if (currency == book.currency) "1" else rate, icon, color)
-                val accounts = if (original == null) book.accounts + wallet else book.accounts.map {
-                    if (it == original) wallet else it
-                }
+                    type, if (currency == book.currency) "1" else rate, icon, color,
+                    hidden, !hidden && expense, !hidden && income, bank.trim(), lastFour, note.trim(),
+                    credit, dayOfMonth(bill), dayOfMonth(due))
+                val accounts = book.accounts.map {
+                    if (it == original) wallet else it.copy(
+                        defaultExpense = it.defaultExpense && !wallet.defaultExpense,
+                        defaultIncome = it.defaultIncome && !wallet.defaultIncome)
+                } + listOfNotNull(wallet.takeIf { original == null })
                 val changed = if (original == null || title == original.name) book else book.mapRows {
                     it.copy(account = if (it.account == original.name) title else it.account,
                         toAccount = if (it.toAccount == original.name) title else it.toAccount)
                 }
-                ui.update(changed.copy(accounts = accounts), "账户已保存")
+                val changedRate = original != null && wallet.currency != book.currency &&
+                    beeRate(original.rate)?.compareTo(requireNotNull(beeRate(wallet.rate))) != 0
+                var revalued = 0
+                val plans = changed.schedules.map { plan ->
+                    val row = plan.template
+                    if (row.account != title && row.toAccount != title) return@map plan
+                    val template = if (changedRate && row.account == title && row.currency == wallet.currency) {
+                        val base = runCatching { beeConverted(row.amount, wallet.rate) }.getOrNull()
+                        if (base == null || base !in 1..BEE_MONEY_LIMIT) {
+                            ui.problem = "周期折算后金额超出范围，请核对汇率和计划。"
+                            return@BeeAction
+                        }
+                        if (row.baseAmount != base) revalued++
+                        row.copy(baseAmount = base)
+                    } else row
+                    plan.copy(template = template, active = plan.active && !hidden)
+                }
+                val paused = changed.schedules.count { it.active } - plans.count { it.active }
+                fun persist() = ui.update(changed.copy(accounts = accounts, schedules = plans), "账户已保存") {
+                    if (ui.walletFocus == original?.name) ui.walletFocus = if (wallet.hidden) "" else wallet.name
+                    if (accounts.none { it.currency == ui.assetUnit }) ui.assetUnit = ""
+                }
+                val effects = listOfNotNull(
+                    if (paused > 0) "隐藏账户并暂停 $paused 个计划" else null,
+                    if (revalued > 0) "更新 $revalued 个计划的折算金额" else null)
+                if (effects.isNotEmpty()) ui.confirm("确认${effects.joinToString("，")}？已生成的流水会保留。") { persist() }
+                else persist()
             }
         }
     }
@@ -152,6 +217,7 @@ internal fun LocalReconcile(ui: BeeLocalState, wallet: BeeWallet) {
     val balance = book.balances(ui.today).getValue(wallet.name)
     var actual by remember { mutableStateOf("") }
     var negative by remember { mutableStateOf(balance < 0) }
+    var openingOnly by remember { mutableStateOf(false) }
     Strong(wallet.name, 20)
     LocalPair("账面余额", ui.mask(balance, wallet.currency))
     LocalField("实际余额 · ${wallet.currency}", actual, type = KeyboardType.Decimal) { actual = it }
@@ -159,9 +225,25 @@ internal fun LocalReconcile(ui: BeeLocalState, wallet: BeeWallet) {
     val value = beeUnits(actual)?.takeIf { it >= 0 }
     val change = value?.let { (if (negative) -it else it) - balance }
     if (change != null) LocalPair("差额", ui.mask(change, wallet.currency))
-    Small("系统会新增一笔余额调整，不计入收支统计和预算。原流水不变。", lines = 4)
+    LocalStrip {
+        LocalChip("生成平账流水", !openingOnly) { openingOnly = false }
+        LocalChip("仅修改期初余额", openingOnly) { openingOnly = true }
+    }
+    Small(if (openingOnly) "仅修正期初余额。所有历史日期的余额会跟着改变，不新增流水。"
+        else "新增一笔余额调整，不计入收支统计和预算。原流水不变。", lines = 4)
     BeeAction("确认对账", Modifier.fillMaxWidth(), enabled = change != null && change != 0L) {
         val delta = change ?: return@BeeAction
+        if (openingOnly) {
+            val updated = wallet.initial + delta
+            if (updated !in -BEE_MONEY_LIMIT..BEE_MONEY_LIMIT) {
+                ui.problem = "调整后的期初余额超出范围。"
+                return@BeeAction
+            }
+            ui.confirm("确认将「${wallet.name}」的期初余额改为 ${ui.mask(updated, wallet.currency)}？") {
+                ui.update(book.copy(accounts = book.accounts.map { if (it == wallet) it.copy(initial = updated) else it }), "期初余额已修正")
+            }
+            return@BeeAction
+        }
         val amount = kotlin.math.abs(delta)
         val base = runCatching { beeConverted(amount, wallet.rate) }.getOrDefault(0L)
         if (amount !in 1..BEE_MONEY_LIMIT || base !in 1..BEE_MONEY_LIMIT) {
@@ -201,6 +283,18 @@ internal fun LazyListScope.localBooks(ui: BeeLocalState) {
                 Tool(Mark.EDIT, "编辑账本资料", bg = Paper) { ui.open(BeePane.Book(book)) }
             }
             if (book.cover.isNotBlank() && !data.hidden) Small(book.cover, lines = 4)
+            if (!data.hidden && data.cardLead >= 0) {
+                remember(book, ui.today, data.cardLead) { book.cardPayments(ui.today, data.cardLead) }
+                    .forEach { (wallet, date) ->
+                        LocalPair("${wallet.name}  ·  $date 还款", if (selected) "记还款" else "切换查看", Copper) {
+                            if (selected) ui.open(BeePane.Edit(repayment = wallet))
+                            else ui.save(data.copy(activeId = book.id), "已切换账本") {
+                                ui.walletFocus = wallet.name
+                                ui.select(BeeArea.MONEY)
+                            }
+                        }
+                    }
+            }
             Spacer(Modifier.height(10.dp))
             LocalStrip {
                 LocalChip(if (selected) "使用中" else "切换", selected) {
@@ -228,7 +322,7 @@ internal fun LocalBookEditor(ui: BeeLocalState, original: BeeBookData?) {
     var templates by remember { mutableStateOf(true) }
     LocalField("账本名称", name) { name = it }
     LocalField("封面寄语", cover, limit = 80) { cover = it }
-    LocalReceiptPicker(coverImage, { reading = it }, cover = true) { coverImage = it }
+    LocalReceiptPicker(coverImage, { reading = it }, cover = true, capacity = ui.data.receiptCapacity(original?.coverImage)) { coverImage = it }
     LocalStyle(icon, color, { icon = it }) { color = it }
     val fixed = original != null && (original.entries.isNotEmpty() || original.schedules.isNotEmpty() ||
         original.accounts.isNotEmpty() || original.budget > 0L || original.categories.any { it.budget > 0L })

@@ -241,6 +241,35 @@ fn snapshot(book: &LocalBook) -> Rows {
         .map(|row| (row.id.clone(), Entry::from(row, book)))
         .collect()
 }
+
+const PERIOD_CONFLICT: &str =
+    "同一期计划出现新旧两种单号，已停止同步，未写入。请打开导入与联动核对日期。";
+
+// An old desktop serial and a new date-based id can describe a single
+// occurrence. Both are real history: never pass either to CSV id remapping.
+fn mixed_periodic_day(local: &Rows, remote: &Rows) -> Option<String> {
+    local.values().chain(remote.values()).find_map(|old| {
+        let (plan, serial) = old.id.strip_prefix("plan-")?.rsplit_once('-')?;
+        if plan.is_empty()
+            || plan.trim() != plan
+            || plan.len() > 100
+            || serial.parse::<u32>().ok()?.to_string() != serial
+        {
+            return None;
+        }
+        // Both snapshots have already normalized the civil time to ISO seconds.
+        let day = old.date.get(..10)?;
+        let new_id = format!("auto-{plan}-{day}");
+        [local, remote]
+            .into_iter()
+            .any(|rows| {
+                rows.get(&new_id)
+                    .is_some_and(|row| row.date.get(..10) == Some(day))
+            })
+            .then(|| day.to_owned())
+    })
+}
+
 // Independent imports get device-specific batch IDs. Only reconcile a one-to-one
 // source match, after review. A local attachment follows the accepted identifier.
 const DUPLICATE: &str = "同一导入单号对应多笔流水，请先核对两端的导入批次。";
@@ -308,8 +337,7 @@ fn remap(book: &mut LocalBook, aliases: &BTreeMap<String, String>) {
     }
 }
 impl Plan {
-    fn new(remote: Remote, book: &LocalBook, known: &BTreeSet<String>) -> Result<Self> {
-        let mut local = snapshot(book);
+    fn new(remote: Remote, mut local: Rows, known: &BTreeSet<String>) -> Result<Self> {
         let aliases = match_imports(&local, &remote.rows)?;
         for (id, old) in &aliases {
             let mut entry = local.remove(old).ok_or(CHANGED)?;
@@ -347,6 +375,7 @@ impl Plan {
 }
 
 enum Outcome {
+    PeriodConflict(String),
     Review(Plan),
     Complete {
         channel: String,
@@ -442,7 +471,12 @@ impl Work {
             )?;
             plan
         } else {
-            let plan = Plan::new(self.fetch(&client, from).await?, &self.book, &self.known)?;
+            let remote = self.fetch(&client, from).await?;
+            let local = snapshot(&self.book);
+            if let Some(day) = mixed_periodic_day(&local, &remote.rows) {
+                return Ok(Outcome::PeriodConflict(day));
+            }
+            let plan = Plan::new(remote, local, &self.known)?;
             if !self.automatic
                 || !plan.aliases.is_empty()
                 || !plan.conflicts.is_empty()
@@ -619,6 +653,15 @@ impl Panel {
             self.job = None;
             self.next = Some(Instant::now() + Duration::from_secs(120));
             match result? {
+                Outcome::PeriodConflict(day) => {
+                    self.preview = None;
+                    self.choices.clear();
+                    self.auto = false;
+                    self.message = format!(
+                        "{day} 同一计划有 plan- 和 auto- 两种单号，未写入两端。请先备份，按日期核对流水和小票。整理好一份完整账本后，断开连接并改用新的同步文件。"
+                    );
+                    return Err(PERIOD_CONFLICT);
+                }
                 Outcome::Review(plan) => {
                     require(
                         plan.local == snapshot_with_aliases(book, &plan.aliases)?,
@@ -816,7 +859,9 @@ impl Ledger {
             }
             Err(e) => {
                 self.mirror.auto = false;
-                self.mirror.message = e.into();
+                if e != PERIOD_CONFLICT {
+                    self.mirror.message = e.into();
+                }
                 self.error = Some(e);
             }
         }

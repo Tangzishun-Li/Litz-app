@@ -1,6 +1,15 @@
 package site.litzs.pulse
 
+import android.graphics.Bitmap
+import android.util.Base64
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.input.key.Key
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
@@ -324,9 +333,218 @@ class BeeJourneyTest {
         assertNotNull(fake.saved!!.pending)
     }
 
+    @Test fun localUpgradePreservesOldCardsThenProtectsIntervalsAndNewWalletTypes() {
+        val sample = localLibrary(hidden = false)
+        val old = sample.active.copy(cards = listOf("净资产", "本期收支"), summaryStyle = 0)
+        val oldData = BeeLocalJson.encode(sample.replacing(old))
+        oldData.remove("cardLead")
+        oldData.remove("cardNotifiedOn")
+        val original = oldData.getJSONArray("books").getJSONObject(0)
+        original.remove("summaryStyle")
+        original.getJSONArray("schedules").getJSONObject(0).remove("interval")
+        assertEquals(1, original.getInt("schema"))
+        val read = BeeLocalJson.library(oldData)
+        assertEquals(old, read.active)
+        assertEquals(1, read.active.toJson().getInt("schema"))
+        assertEquals(1, BeeLocalJson.encode(read).getInt("schema"))
+        assertEquals(2, BeeBookData().toJson().getInt("schema"))
+
+        val next = java.time.LocalDate.of(2026, 1, 31)
+        val plan = old.schedules.single().copy(interval = 2, next = next, anchor = 31)
+        val revised = old.copy(schedules = listOf(plan))
+        val extended = read.replacing(revised).copy(cardLead = 2)
+        val encoded = BeeLocalJson.encode(extended)
+        assertEquals(2, encoded.getInt("schema"))
+        assertEquals(2, revised.toJson().getInt("schema"))
+        val loaded = BeeLocalJson.library(encoded)
+        assertEquals(extended, loaded)
+        assertEquals(next.plusMonths(2), loaded.active.schedules.single().following())
+        val wallet = BeeWallet("合成车辆", "CNY", type = "车辆")
+        assertEquals(2, old.copy(accounts = old.accounts + wallet).toJson().getInt("schema"))
+        encoded.put("schema", 3)
+        assertTrue(runCatching { BeeLocalJson.library(encoded) }.isFailure)
+        assertEquals(1, read.active.schedules.single().interval)
+    }
+
+    @Test fun bundlePreviewKeepsTheSourceAndPausesRecoveredPlansBeforeSaving() {
+        val original = localLibrary(hidden = false)
+        val incoming = original.active.copy(schedules = original.active.schedules.map { it.copy(interval = 2) })
+        val item = BeeBundleItem(incoming.name, "copy-1", incoming, "")
+        val bad = BeeBundleItem("不能恢复的合成账本", "copy-2", null, "")
+        val preview = BeeBundlePreview("desktop", "UTC", "2026-04-17", listOf(item, bad))
+        val before = BeeLocalJson.encode(original).toString()
+        assertTrue(runCatching { preview.apply(original, setOf(item.id, bad.id)) }.isFailure)
+        assertEquals(before, BeeLocalJson.encode(original).toString())
+        val restored = preview.apply(original, setOf(item.id))
+        assertEquals(2, restored.books.size)
+        assertEquals(original.active, restored.books.first())
+        assertTrue(original.active.schedules.single().active)
+        assertFalse(restored.active.schedules.single().active)
+        assertEquals(2, restored.active.schedules.single().interval)
+        assertTrue(runCatching { preview.apply(restored, setOf(item.id)) }.isFailure)
+        assertEquals(before, BeeLocalJson.encode(original).toString())
+    }
+
+    @Test fun savingAfterACardReminderKeepsItsMarkerButRejectsAConcurrentLedgerChange() {
+        withLocalVault(hidden = false) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            runBlocking {
+                val before = requireNotNull(BeeLocalVault.read(context))
+                val marker = "2026-04-17"
+                BeeLocalVault.save(context, before.copy(cardNotifiedOn = marker))
+                val updated = BeeLocalVault.save(context, before.copy(hidden = true), previous = before)
+                assertEquals(marker, updated.cardNotifiedOn)
+                assertTrue(updated.hidden)
+
+                val changed = updated.replacing(updated.active.copy(name = "另一笔合成修改"))
+                val latest = BeeLocalVault.save(context, changed)
+                val stale = runCatching {
+                    BeeLocalVault.save(context, updated.copy(hidden = false), previous = updated)
+                }.exceptionOrNull()
+                assertTrue(stale is BeeRevisionConflict)
+                assertEquals(latest, BeeLocalVault.read(context))
+            }
+        }
+    }
+
+    private fun syntheticPhoto(width: Int): BeeReceipt {
+        val bitmap = Bitmap.createBitmap(width, width / 2, Bitmap.Config.ARGB_8888)
+        val out = ByteArrayOutputStream()
+        try {
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out))
+        } finally { bitmap.recycle() }
+        return BeeReceipt("image/jpeg", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+    }
+
+    @Test fun desktopBundleNormalizesOnlyTransferCaptionsAndResizesEachPhoto() {
+        val base = localLibrary(hidden = false).active
+        val photo = syntheticPhoto(1800)
+        val transfer = BeeRow("transfer", 125_000L, "CNY", LocalDateTime.of(2026, 4, 17, 10, 15),
+            account = base.accounts.first().name, toAccount = base.accounts.last().name,
+            noBudget = true, noStats = true)
+        val plan = base.schedules.single().copy(template = transfer.copy(id = "template"), interval = 2)
+        fun desktop(id: String, category: String, target: String, images: Boolean = false): JSONObject {
+            val row = transfer.copy(category = category,
+                receipt = if (images) photo.copy(extra = listOf(photo)) else null)
+            val book = base.copy(id = id, entries = listOf(row, base.entries.single()),
+                schedules = listOf(plan.copy(template = plan.template.copy(category = category))),
+                coverImage = if (images) photo else null).toJson()
+            book.getJSONArray("entries").getJSONObject(0).put("toCurrency", target)
+            val schedule = book.getJSONArray("schedules").getJSONObject(0)
+            schedule.put("clock", "09:30").getJSONObject("template").put("toCurrency", target)
+            return book
+        }
+        val books = JSONArray().put(desktop("earlier", "转账", "CNY", images = true))
+            .put(desktop("current", "", "CNY")).put(desktop("unexpected-label", "房租", "CNY"))
+            .put(desktop("wrong-target", "", "USD"))
+        val data = JSONObject().put("schema", 1).put("id", "synthetic").put("origin", "desktop")
+            .put("zone", "UTC").put("createdAt", "2026-04-17T01:00:00Z").put("books", books)
+        val password = beeId()
+        val preview = beeBundleOpen(beeSeal(BEE_BUNDLE, data.toString().toByteArray(), password, false), password)
+        assertEquals(4, preview.items.size)
+        val restored = preview.items.take(2).map { requireNotNull(it.book) }
+        for (book in restored) {
+            val rule = book.schedules.single()
+            assertFalse(rule.active)
+            assertEquals(2, rule.interval)
+            assertEquals("09:30", rule.template.date.toLocalTime().toString())
+            for (entry in listOf(book.entries.first(), rule.template)) {
+                assertTrue(entry.transfer && entry.category.isEmpty())
+                assertEquals(transfer.toAccount, entry.toAccount)
+                assertEquals(transfer.toAmount, entry.toAmount)
+            }
+            assertEquals("餐饮", book.entries.last().category)
+        }
+        assertNull(preview.items[2].book)
+        assertNull(preview.items[3].book)
+        val first = restored.first()
+        val photos = requireNotNull(first.entries.first().receipt).images() + requireNotNull(first.coverImage)
+        assertEquals(3, photos.size)
+        for (saved in photos) {
+            assertNotEquals(photo.data, saved.data)
+            val bytes = Base64.decode(saved.data, Base64.NO_WRAP)
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            assertTrue(maxOf(opts.outWidth, opts.outHeight) in 1..BEE_RECEIPT_MAX_EDGE)
+        }
+        val previewBitmap = photo.previewBitmap()
+        try { assertTrue(previewBitmap.width in 1..BEE_RECEIPT_MAX_EDGE) }
+        finally { previewBitmap.recycle() }
+    }
+
+    @Test fun attachmentArchivePreservesNormalizedJpegAtThePhoneLimit() {
+        val image = syntheticPhoto(1500)
+        val sample = localLibrary(hidden = false).active
+        val book = sample.copy(entries = listOf(sample.entries.single().copy(receipt = image)))
+        val group = attachmentPackage(book.attachmentZip().inputStream(), book).groups.single()
+        assertEquals(0, group.invalid)
+        assertEquals(0, group.converted)
+        assertEquals(image, group.images)
+    }
+
+    @Test fun lockedSessionDropsFullScreenReceiptBeforeAnotherImageCanAppear() {
+        val session = BeePrivacySession(InstrumentationRegistry.getInstrumentation().targetContext)
+        session.changed(false)
+        val page = mutableIntStateOf(0)
+        val photos = syntheticPhoto(160).copy(extra = listOf(syntheticPhoto(240)))
+        ui.setContent {
+            CompositionLocalProvider(LocalBeePrivacy provides session) {
+                Column { LocalReceiptPreview(photos, position = page.intValue, onPosition = { page.intValue = it }) }
+            }
+        }
+        waitFor(hasContentDescription("本笔小票"))
+        ui.onNodeWithContentDescription("本笔小票").performClick()
+        waitFor(hasContentDescription("放大的本机图片"))
+        ui.runOnIdle {
+            page.intValue = 1
+            session.changed(true)
+            session.pause()
+            session.result(true)
+            assertFalse(session.allowed)
+        }
+        ui.waitForIdle()
+        ui.onAllNodesWithContentDescription("放大的本机图片").assertCountEquals(0)
+        ui.onAllNodesWithContentDescription("本笔小票").assertCountEquals(0)
+        ui.runOnIdle {
+            session.dispose()
+            session.result(true)
+            assertFalse(session.allowed)
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun hiddenNewEntrySavesOnceWithShortcutAndDoesNotOfferContinuation() {
+        withLocalVault(hidden = true) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            ui.setContent { BeeLocalDesk(0L, consumed = {}, cloud = {}) }
+            waitFor(hasText("合成账本"))
+            ui.onNodeWithText("记一笔").performClick()
+            waitFor(hasText("确认记入本机"))
+            ui.onAllNodesWithText("保存并继续").assertCountEquals(0)
+            ui.onAllNodes(hasText("房租") and hasClickAction()).onFirst().performScrollTo()
+                .performSemanticsAction(SemanticsActions.OnClick)
+            val amount = ui.onAllNodes(hasSetTextAction()).onFirst()
+            amount.performScrollTo().performClick().performTextReplacement("12.34")
+            amount.performKeyInput {
+                keyDown(Key.CtrlLeft)
+                keyDown(Key.ShiftLeft)
+                keyDown(Key.Enter)
+                keyUp(Key.Enter)
+                keyUp(Key.ShiftLeft)
+                keyUp(Key.CtrlLeft)
+            }
+            waitFor(hasText("已记入「合成账本」"))
+            ui.onAllNodesWithText("确认记入本机").assertCountEquals(0)
+            val rows = runBlocking { requireNotNull(BeeLocalVault.read(context)).active.entries }
+            assertEquals(2, rows.size)
+            assertEquals(1, rows.count { it.amount == 123_400L && it.category == "房租" })
+        }
+    }
+
     @Test fun localHiddenModeLocksPrefilledEditorsAndRestoresOriginalData() {
         withLocalVault(hidden = true) {
-            ui.setContent { BeeLocalDesk(0L, {}, {}) }
+            ui.setContent { BeeLocalDesk(0L, consumed = {}, cloud = {}) }
             waitFor(hasText("合成账本"))
             assertTrue(ui.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isNotEmpty())
             ui.onNodeWithContentDescription("显示金额").assertExists()
@@ -393,7 +611,7 @@ class BeeJourneyTest {
 
     @Test fun localHiddenModeHidesAndLocksExistingFilterAmountPrefill() {
         withLocalVault(hidden = false) {
-            ui.setContent { BeeLocalDesk(0L, {}, {}) }
+            ui.setContent { BeeLocalDesk(0L, consumed = {}, cloud = {}) }
             waitFor(hasText("合成账本"))
             openLocalArea("FLOW")
             waitFor(hasText("筛选与搜索"))
@@ -447,6 +665,8 @@ class BeeJourneyTest {
             val wallet = BeePane.Wallet(book.accounts.first())
             val reconcile = BeePane.Reconcile(book.accounts.first())
             val entry = BeePane.Edit(row = book.entries.single())
+            val repayment = BeePane.Edit(repayment = book.accounts.first())
+            val cover = BeePane.Book(book.copy(cover = "合成账本说明"))
             val total = BeePane.Limit()
             val category = BeePane.Limit(book.categories.first { it.budget > 0L })
             val blankEntry = BeePane.Edit()
@@ -460,7 +680,7 @@ class BeeJourneyTest {
                 assertTrue(state.requiresVisibleAmounts(category))
                 assertFalse(state.requiresVisibleAmounts(blankEntry))
                 assertFalse(state.requiresVisibleAmounts(blankWallet))
-                for (pane in listOf(existing, entry, wallet, reconcile, total, category)) {
+                for (pane in listOf(existing, entry, wallet, reconcile, repayment, cover, total, category)) {
                     state.open(pane)
                     assertNull(state.pane)
                     assertEquals(BEE_HIDDEN_EDIT_HINT, state.problem)
@@ -477,7 +697,7 @@ class BeeJourneyTest {
             ui.waitUntil(15_000) { state.hidden == false && !state.busy }
             ui.waitForIdle()
             ui.runOnIdle {
-                for (pane in listOf(existing, entry, wallet, reconcile, total, category)) {
+                for (pane in listOf(existing, entry, wallet, reconcile, repayment, cover, total, category)) {
                     assertFalse(state.requiresVisibleAmounts(pane))
                     state.open(pane)
                     assertEquals(pane, state.pane)

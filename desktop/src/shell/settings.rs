@@ -396,13 +396,13 @@ impl Shell {
                         }
                         if p == Ledger && live(&self.store, p) {
                             ui.label("本机账本摘要");
-                            for (i, text) in ["隐藏金额", "本期收支", "预算", "净资产"].iter().enumerate() {
+                            for (i, text) in ["隐藏金额", "本期收支", "预算", "净资产", "今日", "记账打卡", "近 30 天", "常用分类", "最近一笔", "周期计划"].iter().enumerate() {
                                 if ui.selectable_value(&mut self.prefs.ledger_card, i as u8, *text).changed() {
                                     self.ledger_preview = None;
                                     self.next_ledger = std::time::Instant::now();
                                 }
                             }
-                            ui.weak("工作台和独立窗口共用此设置。开启后旁人可看到默认账本的金额，切换默认账本后也会显示。");
+                            ui.weak("工作台和独立窗口共用此设置。开启后可能显示金额、常用分类名或交易时间，随默认账本切换。");
                         }
                     });
                 });

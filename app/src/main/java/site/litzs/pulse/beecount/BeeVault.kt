@@ -33,8 +33,17 @@ internal object BeeSessions {
     }
 }
 
+private const val CLOUD_RECORD = "bee-v1.bin"
+
+// Accounts from the cloud-only client predate the workspace selector. Preserve
+// their route (including a pending write) without opening a network session.
+internal suspend fun beeHasCloudRecord(context: Context): Boolean = withContext(Dispatchers.IO) {
+    val dir = context.noBackupFilesDir
+    File(dir, CLOUD_RECORD).exists() || File(dir, "$CLOUD_RECORD.bak").exists()
+}
+
 internal class BeeVault(context: Context, private val lease: BeeLease) : BeeStore {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "bee-v1.bin"))
+    private val file = AtomicFile(File(context.noBackupFilesDir, CLOUD_RECORD))
 
     private fun secret(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

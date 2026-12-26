@@ -180,7 +180,7 @@ pub(super) fn workspace(
         }
         Panel::Assets => {
             if let View::Profile(p) = &v.view {
-                manager::assets(ui, book, p, a);
+                manager::assets(ui, book, p, &mut desk.wealth, synthetic, a);
             }
         }
         Panel::Budget => {
@@ -194,6 +194,7 @@ pub(super) fn workspace(
                         *a = Action::Settings;
                     }
                 });
+                forecast::show(ui, book, v.window, &mut desk.cache, a);
                 card(ui, |ui| {
                     budget(ui, p, book, v.window, false, a);
                     muted(
@@ -208,7 +209,7 @@ pub(super) fn workspace(
         Panel::Tags => manager::tags(ui, book, a),
         Panel::Books => manager::books(ui, book, shelf, a),
         Panel::Layout => layout(ui, book, a),
-        Panel::Calendar => insights::calendar(ui, book, v.window, a),
+        Panel::Calendar => insights::calendar(ui, book, v.window, &mut desk.cache, a),
         Panel::Stats => insights::statistics(ui, book, v.window, desk, a),
     }
 }
@@ -216,6 +217,17 @@ pub(super) fn workspace(
 fn layout(ui: &mut Ui, book: &LocalBook, a: &mut Action) {
     card(ui, |ui| {
         title(ui, "概览内容与顺序");
+        ui.horizontal_wrapped(|ui| {
+            muted(ui, "收支摘要");
+            for (i, text) in ["完整", "预算环", "精简"].into_iter().enumerate() {
+                if ui
+                    .selectable_label(i as u8 == book.summary_style, text)
+                    .clicked()
+                {
+                    go(a, Command::SummaryStyle(i as u8));
+                }
+            }
+        });
         muted(ui, "点击箭头排序，停用的内容仍可在相应栏目中查看。");
         for (i, id) in book.cards.iter().copied().enumerate() {
             ui.push_id(id, |ui| {
@@ -254,7 +266,7 @@ pub(super) struct Overview {
     today: NaiveDate,
     profile: Profile,
     recent: Vec<(&'static str, NaiveDate, NaiveDate, insights::Sum)>,
-    streak: (usize, usize),
+    activity: habits::Activity,
 }
 
 impl Overview {
@@ -275,7 +287,7 @@ impl Overview {
             today,
             recent,
             profile: book.profile(w),
-            streak: insights::streak(book, today),
+            activity: habits::Activity::new(book, today),
         }
     }
 }
@@ -335,13 +347,51 @@ fn overview(
                 );
                 if response.on_hover_text("查看对应流水").clicked() {
                     let kind = [None, Some(Kind::Income), Some(Kind::Expense)][i];
-                    *a = Action::Find(Filter {
+                    let mut filter = Filter {
                         kind,
                         ..Default::default()
-                    });
+                    };
+                    filter.extra.stats = Some(true);
+                    *a = Action::Find(filter);
                 }
             };
-            if ui.available_width() > 530. {
+            if book.summary_style == 2 {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (label, value)) in cells.iter().enumerate() {
+                        let label = format!("{label}  {}   ", money(*value, cur));
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(label)
+                                        .size(16.)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .clicked()
+                        {
+                            let mut f = Filter {
+                                kind: [None, Some(Kind::Income), Some(Kind::Expense)][i],
+                                ..Default::default()
+                            };
+                            f.extra.stats = Some(true);
+                            *a = Action::Find(f);
+                        }
+                    }
+                });
+            } else if book.summary_style == 1 && ui.available_width() > 655. {
+                let open_budget = ui.columns(4, |cols| {
+                    for (i, col) in cols.iter_mut().enumerate().take(3) {
+                        col.add_space(5.);
+                        draw(col, i);
+                    }
+                    summary_ring(&mut cols[3], book, p)
+                });
+                if open_budget {
+                    go(a, Command::Open(Panel::Budget));
+                }
+            } else if ui.available_width() > 530. {
                 ui.columns(3, |cols| {
                     for (i, col) in cols.iter_mut().enumerate() {
                         draw(col, i);
@@ -407,7 +457,7 @@ fn overview(
                                 );
                             });
                         }
-                        let (streak, count) = summary.streak;
+                        let (streak, count) = (summary.activity.streak, summary.activity.total);
                         muted(ui, format!("连续记账 {streak} 天  ·  累计 {count} 天"));
                     }
                     1 => {
@@ -460,14 +510,22 @@ fn overview(
                     4 => {
                         for (name, amount) in r.ranks.iter().take(5) {
                             ui.horizontal_wrapped(|ui| {
-                                if name.is_empty() {
-                                    muted(ui, "未分类");
-                                } else if ui.link(name).clicked() {
-                                    *action = Action::Find(Filter {
+                                if ui
+                                    .link(if name.is_empty() {
+                                        "未分类"
+                                    } else {
+                                        name.as_str()
+                                    })
+                                    .clicked()
+                                {
+                                    let mut filter = Filter {
                                         kind: Some(Kind::Expense),
                                         category: name.clone(),
                                         ..Default::default()
-                                    });
+                                    };
+                                    filter.extra.stats = Some(true);
+                                    filter.extra.no_category = name.is_empty();
+                                    *action = Action::Find(filter);
                                 }
                                 ui.label(money(*amount, cur));
                                 if r.expense > 0 {
@@ -509,6 +567,7 @@ fn overview(
                         }
                         link(ui, "管理周期记账", Panel::Plans, action);
                     }
+                    7..=9 => activity_card(ui, index, &summary.activity, book, today, action),
                     _ => {}
                 }
             })
@@ -530,6 +589,200 @@ fn overview(
             });
         } else {
             render(ui, chunk[0], a);
+        }
+    }
+}
+
+fn summary_ring(ui: &mut Ui, book: &LocalBook, p: &Profile) -> bool {
+    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::click());
+    let center = rect.left_center() + vec2(33., 0.);
+    let painter = ui.painter_at(rect);
+    let cap = book.budget.and_then(|_| p.budgets.first());
+    let fraction = cap.map_or(0., |b| b.spent as f32 / b.amount as f32);
+    let bright = if fraction > 1. {
+        Color32::from_rgb(255, 201, 155)
+    } else {
+        Color32::from_rgb(163, 248, 218)
+    };
+    let white = Color32::WHITE;
+    painter.circle_stroke(
+        center,
+        26.,
+        egui::Stroke::new(5.0_f32, white.gamma_multiply(0.23)),
+    );
+    if fraction > 0. {
+        let pts = (0..=64)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * (fraction.min(1.) * i as f32 / 64. - 0.25);
+                center + vec2(angle.cos(), angle.sin()) * 26.
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(5.0_f32, bright)));
+    }
+    if let Some(b) = cap {
+        let percent = b.spent * 100 / b.amount;
+        let tag = if percent > 999 {
+            ">999%".into()
+        } else {
+            format!("{percent}%")
+        };
+        painter.text(
+            center - vec2(0., 8.),
+            Align2::CENTER_CENTER,
+            "已用",
+            FontId::proportional(10.),
+            bright,
+        );
+        painter.text(
+            center + vec2(0., 7.),
+            Align2::CENTER_CENTER,
+            tag,
+            FontId::proportional(12.),
+            white,
+        );
+    } else {
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            "预算",
+            FontId::proportional(13.),
+            white,
+        );
+    }
+    let pt = rect.left_center() + vec2(72., 0.);
+    if let Some(b) = cap {
+        painter.text(
+            pt - vec2(0., 12.),
+            Align2::LEFT_CENTER,
+            if b.spent > b.amount {
+                "超出预算"
+            } else {
+                "预算剩余"
+            },
+            FontId::proportional(13.),
+            bright,
+        );
+        let amount = money((b.amount - b.spent).abs(), &book.currency);
+        let size = ((rect.width() - 72.) / amount.chars().count() as f32 * 1.5).clamp(10., 17.);
+        painter.text(
+            pt + vec2(0., 10.),
+            Align2::LEFT_CENTER,
+            amount,
+            FontId::proportional(size),
+            white,
+        );
+    } else {
+        painter.text(
+            pt,
+            Align2::LEFT_CENTER,
+            "设置预算",
+            FontId::proportional(14.),
+            bright,
+        );
+    }
+    res.on_hover_text("打开本期预算").clicked()
+}
+
+fn activity_card(
+    ui: &mut Ui,
+    id: u8,
+    data: &habits::Activity,
+    book: &LocalBook,
+    today: NaiveDate,
+    a: &mut Action,
+) {
+    match id {
+        7 => {
+            let mut names: Vec<_> = data.frequent.iter().collect();
+            if names.is_empty() {
+                names.extend(
+                    book.categories
+                        .iter()
+                        .filter(|c| c.kind == Kind::Expense && c.parent.is_empty())
+                        .map(|c| &c.name)
+                        .take(5),
+                );
+            }
+            muted(ui, "点分类记一笔");
+            ui.horizontal_wrapped(|ui| {
+                for name in names {
+                    if button(ui, name) {
+                        go(a, Command::QuickExpense(name.clone()));
+                    }
+                }
+            });
+            link(ui, "管理分类", Panel::Categories, a);
+        }
+        8 => {
+            let max = data.spend.iter().copied().max().unwrap_or(0).max(1);
+            let (rect, res) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::click());
+            let step = rect.width() / 30.;
+            let color = if data.change() > 0 {
+                expense(ui)
+            } else {
+                ink(ui)
+            };
+            for (i, v) in data.spend.iter().enumerate() {
+                let h = (rect.height() * (*v as f32 / max as f32)).max(2.);
+                let r = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + (i as f32 + 0.10) * step, rect.bottom() - h),
+                    vec2(step * 0.8, h),
+                );
+                ui.painter().rect_filled(
+                    r,
+                    2.,
+                    color.gamma_multiply(if i < 23 { 0.4 } else { 1. }),
+                );
+            }
+            let delta = data.change();
+            muted(
+                ui,
+                if delta == 0 {
+                    "近 7 天与前一周持平".into()
+                } else {
+                    format!(
+                        "近 7 天比前一周{} {}",
+                        if delta > 0 { "多" } else { "少" },
+                        money(delta.abs(), &book.currency)
+                    )
+                },
+            );
+            if button(ui, "近 30 天支出") || res.clicked() {
+                let mut f = Filter {
+                    kind: Some(Kind::Expense),
+                    date_from: (today - Duration::days(29)).to_string(),
+                    date_to: today.to_string(),
+                    ..Default::default()
+                };
+                f.extra.stats = Some(true);
+                *a = Action::Find(f);
+            }
+        }
+        _ => {
+            muted(ui, format!("近 28 天已记 {} 天", data.logged()));
+            let w = (ui.available_width() / 14.).min(24.);
+            let (rect, res) = ui.allocate_exact_size(vec2(14. * w, w * 2.), Sense::click());
+            for (i, n) in data.counts[2..].iter().enumerate() {
+                let pos = rect.min + vec2((i % 14) as f32 * w, (i / 14) as f32 * w);
+                let color = match n {
+                    0 => ui.visuals().faint_bg_color,
+                    1 | 2 => ink(ui).gamma_multiply(0.42),
+                    _ => ink(ui),
+                };
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(pos, vec2((w - 3.).max(1.), (w - 3.).max(1.))),
+                    3.,
+                    color,
+                );
+            }
+            if let Some(pt) = res.interact_pointer_pos() {
+                let i = (((pt.x - rect.left()) / w) as i64).min(13)
+                    + 14 * (((pt.y - rect.top()) / w) as i64).min(1);
+                let d = today - Duration::days(27 - i);
+                *a = insights::by_date(d, d);
+            }
+            link(ui, "打开日历", Panel::Calendar, a);
         }
     }
 }
@@ -597,6 +850,18 @@ fn budget(ui: &mut Ui, p: &Profile, book: &LocalBook, w: Window, compact: bool, 
             if !compact {
                 ui.strong(format!("{:.0}%", b.spent as f64 * 100. / b.amount as f64));
             }
+            if !compact && button(ui, "查看流水") {
+                let mut f = Filter {
+                    kind: Some(Kind::Expense),
+                    category: if all { String::new() } else { b.name.clone() },
+                    date_from: w.first.to_string(),
+                    date_to: (w.limit - Duration::days(1)).to_string(),
+                    ..Default::default()
+                };
+                f.extra.children = !all;
+                f.extra.budget = Some(true);
+                *a = Action::Find(f);
+            }
             if !compact && button(ui, "修改") {
                 go(
                     a,
@@ -622,7 +887,7 @@ fn budget(ui: &mut Ui, p: &Profile, book: &LocalBook, w: Window, compact: bool, 
                 if days > 0 {
                     muted(
                         ui,
-                        format!("每日可用 {}", super::money(left / days as i128, cur)),
+                        format!("余下 {days} 天日均 {}", forecast::daily(left, days, cur)),
                     );
                 }
                 if ratio >= 0.9 {

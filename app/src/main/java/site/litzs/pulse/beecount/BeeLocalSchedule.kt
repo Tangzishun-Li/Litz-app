@@ -18,7 +18,6 @@ import kotlinx.coroutines.CancellationException
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.data.Part
-import site.litzs.pulse.ui.Destination
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -30,15 +29,29 @@ internal object BeeLocalSchedule {
     private const val CHANNEL = "bee-local-notices"
     private const val BUDGET = 6154
     private const val REMIND = 6155
+    private const val CREDIT = 6156
+
+    // Report the persisted pause on the next visit even when the worker ran
+    // without notification permission. No amounts or book names leave the app.
+    fun conflictNotice(data: BeeLibrary, previous: BeeLibrary? = null): String? {
+        val affected = data.books.any { book ->
+            book.schedules.any { rule ->
+                rule.conflict && previous?.books?.firstOrNull { it.id == book.id }
+                    ?.schedules?.none { it.id == rule.id && it.conflict } != false
+            }
+        }
+        return if (affected) "已有同一期流水但内容不同或存在多份。仅暂停相关计划，请到对应账本的「周期」核对。" else null
+    }
 
     fun update(context: Context, data: BeeLibrary) {
-        val needed = data.reminder.isNotEmpty() || data.budgetNotices ||
+        val needed = data.reminder.isNotEmpty() || data.budgetNotices || data.cardLead >= 0 ||
             data.books.any { book -> book.schedules.any { it.active } }
         context.getSharedPreferences(WORK, 0).edit().putBoolean("needed", needed).apply()
         change(context, Part.BEECOUNT.enabled(context))
         val manager = context.getSystemService(NotificationManager::class.java)
         if (data.reminder.isEmpty()) manager.cancel(REMIND)
         if (!data.budgetNotices) manager.cancel(BUDGET)
+        if (data.cardLead < 0 || data.hidden) manager.cancel(CREDIT)
     }
 
     fun change(context: Context, enabled: Boolean) {
@@ -48,6 +61,7 @@ internal object BeeLocalSchedule {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.cancel(REMIND)
             manager.cancel(BUDGET)
+            manager.cancel(CREDIT)
         } else {
             val request = PeriodicWorkRequestBuilder<BeeLocalWorker>(30, TimeUnit.MINUTES)
                 .addTag("part-BEECOUNT").build()
@@ -67,7 +81,8 @@ internal object BeeLocalSchedule {
         if (!Part.BEECOUNT.enabled(context) || !allowed(context)) return@synchronized
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "本机记账提醒", NotificationManager.IMPORTANCE_DEFAULT))
-        val intent = Intent(context, MainActivity::class.java).setAction(Destination.BEECOUNT.action)
+        val intent = Intent(context, MainActivity::class.java).setAction(site.litzs.pulse.widget.BeeWidget.OPEN)
+        if (id == CREDIT) intent.putExtra(site.litzs.pulse.widget.BeeWidget.TARGET, 10)
         val tap = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notice = Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notice)
             .setContentTitle(title).setContentText("点此打开蜜蜂记账").setContentIntent(tap)
@@ -86,15 +101,28 @@ internal object BeeLocalSchedule {
         val exceeded = if (!current.budgetNotices || !ready) emptySet() else
             books.filter { it.overBudget(day) }.map { it.id.take(100) + "/" + it.period(day).from }.toSet()
         val notify = exceeded.any { it !in current.notified }
+        val credit = ready && !current.hidden && now.hour >= 9 && current.cardLead >= 0 &&
+            current.cardNotifiedOn != day.toString() && books.any { it.cardPayments(day, current.cardLead).isNotEmpty() }
         val next = current.copy(
             books = books,
             remindedOn = if (remind) day.toString() else current.remindedOn,
             notified = if (ready) exceeded else current.notified,
+            cardNotifiedOn = if (credit) day.toString() else current.cardNotifiedOn,
         )
         if (next != current) BeeLocalVault.save(context, next)
         if (remind) show(context, REMIND, "今天还有要记的账吗？")
         if (notify) show(context, BUDGET, "本期支出已达到预算")
+        if (credit) show(context, CREDIT, "有信用卡临近还款日，请核对账单")
     }
+}
+
+internal fun BeeBookData.cardPayments(today: LocalDate, lead: Int): List<Pair<BeeWallet, LocalDate>> {
+    val balances by lazy { balances(today) }
+    return accounts.mapNotNull { wallet ->
+        if (wallet.type != "信用卡" || wallet.hidden || lead < 0) return@mapNotNull null
+        val day = beeNextCardDate(wallet.paymentDueDay, today) ?: return@mapNotNull null
+        if (day <= today.plusDays(lead.toLong()) && balances.getValue(wallet.name) < 0L) wallet to day else null
+    }.sortedBy { it.second }
 }
 
 internal fun BeeBookData.budgetUsage(range: BeeDates): Map<String, Long> {

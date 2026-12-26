@@ -73,7 +73,7 @@ impl Prefs {
                 keep
             });
         }
-        if prefs.ledger_card > 3 || !store.enabled("ledger") {
+        if prefs.ledger_card > 9 || !store.enabled("ledger") {
             prefs.ledger_card = 0;
         }
         prefs.floating.truncate(4);

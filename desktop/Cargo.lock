@@ -2247,6 +2247,7 @@ dependencies = [
  "eframe",
  "egui",
  "encoding_rs",
+ "flate2",
  "fs2",
  "hex",
  "image",

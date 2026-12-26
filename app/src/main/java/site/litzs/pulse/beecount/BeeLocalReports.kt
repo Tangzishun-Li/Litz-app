@@ -25,6 +25,7 @@ internal fun LazyListScope.localHome(ui: BeeLocalState) {
     val range = BeeDates.month(ui.month, book.startDay)
     val rows = book.entries.filter { it.day in range }
     val summary = rows.beeFigures()
+    val habits by lazy { BeeActivitySummary(book, ui.today) }
     item { LocalMonth(ui) }
     if (book.entries.isEmpty()) item {
         PanelBox(color = SoftSea) {
@@ -38,10 +39,19 @@ internal fun LazyListScope.localHome(ui: BeeLocalState) {
             }
         }
     }
-    if (book.overBudget(ui.today)) item { Notice("当前账期已有预算达到上限，请到预算页核对。", true) }
+    if (!ui.hidden && book.overBudget(ui.today)) item { Notice("当前账期已有预算达到上限，请到预算页核对。", true) }
     items(book.cards, key = { "home-$it" }) { card ->
         when (card) {
-            "本期收支" -> LocalTotals(ui, summary, range)
+            "本期收支" -> when (book.summaryStyle) {
+                1 -> BeeSummaryRing(ui, summary, range)
+                2 -> PanelBox(click = { ui.flow(BeeFind(range, stats = true)) }) {
+                    LocalPair("本期结余", ui.mask(summary.income - summary.expense), Tide)
+                    Small("收入 ${ui.mask(summary.income)}  ·  支出 ${ui.mask(summary.expense)}", lines = 3)
+                }
+                else -> LocalTotals(ui, summary, range)
+            }
+            "常用分类" -> if (!ui.hidden) FastCategories(ui, habits) else Small("常用分类已隐藏")
+            "消费节奏" -> SpendingPace(ui, habits)
             "今日与本周" -> PanelBox {
                 Strong("近期收支", 17)
                 val day = ui.today
@@ -90,17 +100,7 @@ internal fun LazyListScope.localHome(ui: BeeLocalState) {
                     }
                 }
             }
-            "记账日历" -> PanelBox(click = { ui.select(BeeArea.DAYS) }) {
-                val unique = book.entries.mapTo(mutableSetOf()) { it.day }
-                var day = if (ui.today in unique) ui.today else ui.today.minusDays(1)
-                var streak = 0
-                while (day in unique) {
-                    streak++
-                    day = day.minusDays(1)
-                }
-                Strong("连续记账 $streak 天", 17)
-                Small("本期已记录 ${rows.distinctBy { it.day }.size} 天 · 共 ${rows.size} 笔 · 查看日历", lines = 3)
-            }
+            "记账日历" -> if (!ui.hidden) HabitDays(ui, habits) else Small("打卡记录已隐藏")
             "即将入账" -> PanelBox {
                 Section("即将入账", "周期") { ui.select(BeeArea.REPEAT) }
                 val due = book.schedules.filter { it.active }.sortedBy { it.next }.take(3)
@@ -137,68 +137,22 @@ private fun LocalTotals(ui: BeeLocalState, f: BeeFigures, range: BeeDates) {
     }
 }
 
-internal fun LazyListScope.localCalendar(ui: BeeLocalState) {
-    val day = ui.day
-    val month = YearMonth.from(day)
-    val entries = ui.book.entries.filter { YearMonth.from(it.day) == month }.groupBy { it.day }
-    item {
-        LocalPager("${month.year} 年 ${month.monthValue} 月", "点按回到今天",
-            previous = { if (day.year > 1900 || day.monthValue > 1) ui.day = day.minusMonths(1) },
-            next = { if (day.year < 2200 || day.monthValue < 12) ui.day = day.plusMonths(1) },
-            focus = { ui.day = ui.today })
-    }
-    item {
-        PanelBox(pad = 9) {
-            Row(Modifier.fillMaxWidth()) {
-                "一二三四五六日".forEach {
-                    Box(Modifier.weight(1f).padding(vertical = 4.dp), contentAlignment = Alignment.Center) { Small(it.toString()) }
-                }
-            }
-            val start = month.atDay(1).dayOfWeek.value - 1
-            val count = ((month.lengthOfMonth() + start + 6) / 7) * 7
-            (0 until count).chunked(7).forEach { week ->
-                Row(Modifier.fillMaxWidth()) {
-                    week.forEach { position ->
-                        val number = position - start + 1
-                        if (number !in 1..month.lengthOfMonth()) Spacer(Modifier.weight(1f))
-                        else {
-                            val date = month.atDay(number)
-                            val n = entries[date]?.size ?: 0
-                            val selected = date == day
-                            Column(Modifier.weight(1f).padding(1.dp).clip(RoundedCornerShape(11.dp))
-                                .background(if (selected) Tide else if (n > 0) SoftSea else Panel)
-                                .clickable(onClickLabel = "查看 $date 的 $n 笔流水") { ui.day = date }
-                                .heightIn(min = 48.dp).padding(vertical = 5.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally) {
-                                Strong(number.toString(), 14, if (selected) Color.White else if (date == ui.today) Copper else Print)
-                                Small(if (n == 0) " " else "$n 笔", if (selected) Foam else Tide)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    val rows = entries[day].orEmpty().sortedByDescending { it.date }
-    item {
-        Section(day.toString(), "记一笔") { ui.open(BeePane.Edit(day = day)) }
-        val f = rows.beeFigures()
-        LocalPair("收入与支出", "+${ui.mask(f.income)}   −${ui.mask(f.expense)}")
-        if (rows.isEmpty()) Small("当天没有流水。")
-    }
-    items(rows, key = { "day-${it.id}" }) { row -> PanelBox(pad = 13) { LocalRow(ui, row) } }
-}
+private val beeSpans = listOf("日", "周", "月", "季度", "年", "自选", "全部")
 
-private val beeSpans = listOf("日", "周", "月", "季度", "年", "自选")
-private fun reportRange(ui: BeeLocalState, date: LocalDate): BeeDates = when (ui.reportSpan) {
-    0 -> BeeDates(date, date)
-    1 -> BeeDates.week(date)
-    2 -> ui.book.period(date)
-    3 -> LocalDate.of(date.year, (date.monthValue - 1) / 3 * 3 + 1, 1).let {
-        BeeDates(it, it.plusMonths(3).minusDays(1))
+private fun reportRange(ui: BeeLocalState, date: LocalDate): BeeDates {
+    val book = ui.book
+    val monthStart = book.period(date).from
+    return when (ui.reportSpan) {
+        0 -> BeeDates(date, date)
+        1 -> BeeDates.week(date)
+        2 -> book.period(date)
+        3 -> monthStart.withMonth((monthStart.monthValue - 1) / 3 * 3 + 1).let {
+            BeeDates(it, it.plusMonths(3).minusDays(1))
+        }
+        4 -> monthStart.withMonth(1).let { BeeDates(it, it.plusYears(1).minusDays(1)) }
+        6 -> BeeDates(book.entries.minOfOrNull { it.day } ?: ui.today, book.entries.maxOfOrNull { it.day } ?: ui.today)
+        else -> ui.custom
     }
-    4 -> BeeDates(date.withDayOfYear(1), date.withDayOfYear(date.lengthOfYear()))
-    else -> ui.custom
 }
 
 private fun shiftReport(ui: BeeLocalState, by: Long): LocalDate = when (ui.reportSpan) {
@@ -210,97 +164,110 @@ private fun shiftReport(ui: BeeLocalState, by: Long): LocalDate = when (ui.repor
     else -> ui.reportDate
 }
 
-private fun beePercent(value: Long, base: Long): String {
+internal fun beePercent(value: Long, base: Long): String {
     if (base == 0L) return "—"
     return BigDecimal.valueOf(value).movePointRight(2).divide(BigDecimal.valueOf(base), 1, RoundingMode.HALF_UP).toPlainString() + "%"
 }
 
-internal fun LazyListScope.localReport(ui: BeeLocalState) {
-    val range = reportRange(ui, ui.reportDate)
-    val previous = if (ui.reportSpan == 5) range.previous() else reportRange(ui, shiftReport(ui, -1))
-    val yearAgo = BeeDates(range.from.minusYears(1), range.to.minusYears(1))
-    val rows = ui.book.entries.filter { it.counted && it.day in range }
-    val totals = rows.beeFigures()
-    val costs = rows.filter { it.expense }
-    val max = costs.maxByOrNull { it.baseAmount }
-    item {
-        Options(beeSpans, ui.reportSpan) { ui.reportSpan = it }
-        if (ui.reportSpan == 5) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LocalDay("从", range.from, Modifier.weight(1f)) { ui.custom = BeeDates(it, maxOf(it, range.to)) }
-                LocalDay("到", range.to, Modifier.weight(1f)) { ui.custom = BeeDates(minOf(it, range.from), it) }
+@Composable
+private fun ReportDates(ui: BeeLocalState, range: BeeDates) {
+    LocalStrip {
+        beeSpans.forEachIndexed { i, name ->
+            LocalChip(name, ui.reportSpan == i, color = if (ui.reportSpan == i) 0 else 5) {
+                if (i == 5 && ui.reportSpan != 5) ui.custom = range
+                ui.reportSpan = i
             }
-        } else {
-            LocalPager("${range.from} 至 ${range.to}", "点按回到当前周期",
-                previous = { shiftReport(ui, -1).takeIf { it.year >= 1900 }?.let { ui.reportDate = it } },
-                next = { shiftReport(ui, 1).takeIf { it.year <= 2200 }?.let { ui.reportDate = it } },
-                focus = { ui.reportDate = ui.today })
-            LocalDay("定位日期", ui.reportDate, Modifier.fillMaxWidth()) { ui.reportDate = it }
         }
     }
-    item { LocalTotals(ui, totals, range) }
-    item {
-        PanelBox {
-            Strong(if (ui.reportSpan == 4) "${range.from.year} 年度报告" else "收支分析", 18)
-            LocalPair("计入统计的收支", "${rows.size} 笔") { ui.flow(BeeFind(range, stats = true)) }
-            LocalPair("支出笔数", "${costs.size} 笔") { ui.flow(BeeFind(range, kind = "expense", stats = true)) }
-            val elapsed = if (ui.today in range) ChronoUnit.DAYS.between(range.from, ui.today) + 1 else range.length
-            LocalPair("日均支出 · $elapsed 天", ui.dailyAverage(totals.expense, elapsed))
-            if (max != null) LocalPair("最大支出 · ${max.title}", ui.mask(max.baseAmount)) { ui.open(BeePane.Detail(max)) }
-            listOf("环比" to previous, "同比" to yearAgo).forEach { (name, interval) ->
-                val old = ui.book.entries.filter { it.day in interval }.beeFigures()
-                val delta = if (ui.hidden) "••••" else
-                    "收入 ${beePercent(totals.income - old.income, old.income)}   支出 ${beePercent(totals.expense - old.expense, old.expense)}"
-                LocalPair(name, delta) { ui.flow(BeeFind(interval, stats = true)) }
+    if (ui.reportSpan == 5) {
+        val today = ui.today
+        val quarter = LocalDate.of(today.year, (today.monthValue - 1) / 3 * 3 + 1, 1)
+        LocalStrip {
+            listOf("近 7 天" to BeeDates(today.minusDays(6), today),
+                "近 30 天" to BeeDates(today.minusDays(29), today),
+                "本季至今" to BeeDates(quarter, today),
+                "上季度" to BeeDates(quarter.minusMonths(3), quarter.minusDays(1)),
+                "近半年" to BeeDates(today.minusMonths(6).plusDays(1), today),
+                "近一年" to BeeDates(today.minusYears(1).plusDays(1), today),
+                "今年至今" to BeeDates(today.withDayOfYear(1), today)).forEach { (name, dates) ->
+                LocalChip(name, dates == range) { ui.custom = dates }
             }
-            Small("按账本币种折算，排除转账及不计入统计的记录。对比期金额为零时显示横线。", lines = 4)
         }
-    }
-    item { LocalRank(ui, rows, range) }
-    val monthly = range.length > 45
-    val breakdown = rows.groupBy { if (monthly) it.day.withDayOfMonth(1) else it.day }
-    item { Section(if (monthly) "按月汇总" else "按日汇总") }
-    items(breakdown.keys.sortedDescending()) { d ->
-        val summary = breakdown.getValue(d).beeFigures()
-        val end = if (monthly) minOf(range.to, YearMonth.from(d).atEndOfMonth()) else d
-        LocalPair(if (monthly) YearMonth.from(d).toString() else d.toString(),
-            "+${ui.mask(summary.income)}   −${ui.mask(summary.expense)}") {
-            ui.flow(BeeFind(BeeDates(maxOf(d, range.from), end), stats = true))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LocalDay("从", range.from, Modifier.weight(1f)) { ui.custom = BeeDates(it, maxOf(it, range.to)) }
+            LocalDay("到", range.to, Modifier.weight(1f)) { ui.custom = BeeDates(minOf(it, range.from), it) }
+        }
+    } else if (ui.reportSpan == 6) {
+        Small("本账本全部流水 · ${range.from} 至 ${range.to}", lines = 3)
+    } else {
+        LocalPager("${range.from} 至 ${range.to}", "点按回到当前周期",
+            previous = { shiftReport(ui, -1).takeIf { it.year >= 1900 }?.let { ui.reportDate = it } },
+            next = { shiftReport(ui, 1).takeIf { it.year <= 2200 }?.let { ui.reportDate = it } },
+            focus = { ui.reportDate = ui.today })
+        LocalStrip {
+            LocalDay("定位日期", ui.reportDate) { ui.reportDate = it }
+            if (ui.reportSpan != 4) LocalChip("年度报告", color = 2) { ui.reportSpan = 4 }
+            if (!ui.hidden && (ui.reportSpan == 2 || ui.reportSpan == 4)) {
+                LocalChip("分享卡片") { ui.open(BeePane.Poster(range, ui.reportSpan == 4)) }
+            }
         }
     }
 }
 
-@Composable
-private fun LocalRank(ui: BeeLocalState, rows: List<BeeRow>, range: BeeDates) {
-    var group by remember { mutableIntStateOf(0) }
-    var income by remember { mutableStateOf(false) }
-    var limit by remember(group, income, range) { mutableIntStateOf(12) }
-    val filtered = rows.filter { it.expense != income }
-    val total = filtered.sumOf { it.baseAmount }
-    val amounts = mutableMapOf<String, Long>()
-    filtered.forEach { row ->
-        val keys = when (group) {
-            0 -> listOf(row.category)
-            1 -> listOf(row.account)
-            else -> row.tags
-        }
-        keys.forEach { amounts[it] = (amounts[it] ?: 0L) + row.baseAmount }
+internal fun LazyListScope.localReport(ui: BeeLocalState) {
+    val range = reportRange(ui, ui.reportDate)
+    val book = ui.book
+    val all = book.entries.filter { it.day in range }
+    val rows = all.filter { it.counted }
+    val totals = rows.beeFigures()
+    val annual = ui.reportSpan == 4
+    val points = beeReportPoints(rows, range, book.startDay)
+    item { Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ReportDates(ui, range) } }
+    if (annual) item { Section("${range.from.year} 年度报告") }
+    item { LocalTotals(ui, totals, range) }
+    if (all.isEmpty()) {
+        item { Notice("本期没有流水。可切换周期，或通过自选日期查看其他时间。") }
+        return
     }
-    PanelBox {
-        Section("收支排行", if (income) "切至支出" else "切至收入") { income = !income }
-        Options(listOf("分类", "账户", "标签"), group) { group = it }
-        if (group == 2) Small("同一笔流水可有多个标签，各标签占比合计可能超过 100%。", lines = 3)
-        if (amounts.isEmpty()) Small("当前没有可汇总的流水。")
-        amounts.entries.sortedByDescending { it.value }.take(limit).forEach { (name, amount) ->
-            val percent = if (ui.hidden) "" else beePercent(amount, total)
-            LocalPair(name.ifEmpty { if (group == 0) "未分类" else "未指定账户" },
-                "${ui.mask(amount)}   $percent", if (income) Tide else Copper) {
-                ui.flow(BeeFind(range, kind = if (income) "income" else "expense", stats = true,
-                    category = if (group == 0) name else "", account = if (group == 1) name else "",
-                    tag = if (group == 2) name else "", uncategorized = group == 0 && name.isEmpty(),
-                    unassigned = group == 1 && name.isEmpty()))
+    if (rows.isNotEmpty()) item { ReportTrend(ui, points, range) }
+    else item { Notice("本期只有转账或不计入统计的记录。") }
+    if (annual) annualHighlights(ui, range, all, rows, totals, points)
+    item {
+        PanelBox {
+            Strong("收支分析", 18)
+            LocalPair("计入统计的收支", "${rows.size} 笔") { ui.flow(BeeFind(range, stats = true)) }
+            val costs = rows.filter { it.expense }
+            LocalPair("支出笔数", "${costs.size} 笔") { ui.flow(BeeFind(range, kind = "expense", stats = true)) }
+            LocalPair("收入笔数", "${rows.size - costs.size} 笔") { ui.flow(BeeFind(range, kind = "income", stats = true)) }
+            val elapsed = if (ui.today in range) ChronoUnit.DAYS.between(range.from, ui.today) + 1 else range.length
+            LocalPair("日均支出 · $elapsed 天", ui.dailyAverage(totals.expense, elapsed))
+            if (costs.isNotEmpty()) LocalPair("平均每笔支出", ui.dailyAverage(totals.expense, costs.size.toLong()))
+            if (!annual) costs.maxByOrNull { it.baseAmount }?.let { max ->
+                LocalPair("最大支出 · ${max.title}", ui.mask(max.baseAmount)) { ui.open(BeePane.Detail(max)) }
             }
+            if (ui.reportSpan != 6) {
+                val previous = if (ui.reportSpan == 5) range.previous() else reportRange(ui, shiftReport(ui, -1))
+                val yearAgo = if (ui.reportSpan in 2..4) reportRange(ui, ui.reportDate.minusYears(1))
+                    else BeeDates(range.from.minusYears(1), range.to.minusYears(1))
+                val comparisons = listOf("环比" to previous, "同比" to yearAgo)
+                comparisons.forEach { (label, interval) ->
+                    val old = book.entries.filter { it.day in interval }.beeFigures()
+                    val delta = if (ui.hidden) "••••" else
+                        "收入 ${beePercent(totals.income - old.income, old.income)}   支出 ${beePercent(totals.expense - old.expense, old.expense)}"
+                    LocalPair(label, delta) { ui.flow(BeeFind(interval, stats = true)) }
+                    Small("${interval.from} 至 ${interval.to} · +${ui.mask(old.income)}   −${ui.mask(old.expense)}", lines = 3)
+                }
+            }
+            Small("金额按保存时的账本币种折算，排除转账和不计入统计的收支。对比基数为零时显示横线。", lines = 4)
         }
-        if (amounts.size > limit) LocalChip("更多") { limit += 20 }
+    }
+    if (rows.isEmpty()) return
+    item { ReportRank(ui, rows, range) }
+    item { Section("分段汇总") }
+    items(points.asReversed()) { point ->
+        val figures = point.figures
+        LocalPair(point.fullLabel, "+${ui.mask(figures.income)}   −${ui.mask(figures.expense)}") {
+            ui.flow(BeeFind(point.range, stats = true))
+        }
     }
 }

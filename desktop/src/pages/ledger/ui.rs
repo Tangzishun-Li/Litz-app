@@ -1,17 +1,22 @@
 use super::*;
+mod forecast;
 mod home;
 mod input_form;
 mod insights;
 mod manager;
 mod transactions;
+mod wealth;
 use egui::{vec2, Align2, Button, Color32, FontId, Frame, RichText, Sense, TextEdit, Ui};
 use std::collections::BTreeSet;
+pub(super) use wealth::Wealth;
 
 /// Data-only summaries live in the current page session. Never persist them in egui memory.
 #[derive(Default)]
 pub struct LocalCache {
     overview: Option<home::Overview>,
     analysis: Option<insights::Analysis>,
+    calendar: Option<insights::Calendar>,
+    forecast: Option<forecast::Forecast>,
     transactions: Option<transactions::Matches>,
 }
 
@@ -128,6 +133,11 @@ impl Ledger {
         if !self.ready {
             self.tick(ui.ctx(), cx);
         }
+        #[cfg(windows)]
+        if self.privacy.blocked() {
+            self.privacy.ui(ui);
+            return;
+        }
         let mut action = Action::None;
         let busy = self.worker.is_some();
         let id = (
@@ -147,6 +157,10 @@ impl Ledger {
                         action = Action::Back;
                     }
                     ui.label(RichText::new("蜜蜂记账").size(26.).strong());
+                    #[cfg(windows)]
+                    if self.protected() && !busy && button(ui, "立即锁定") {
+                        self.lock_now();
+                    }
                     if busy {
                         ui.spinner();
                         if button(ui, "取消请求") {
@@ -154,6 +168,11 @@ impl Ledger {
                         }
                     }
                 });
+                #[cfg(windows)]
+                if self.privacy.blocked() {
+                    ui.ctx().request_repaint();
+                    return;
+                }
                 if let Some(e) = self.error {
                     ui.colored_label(ui.visuals().error_fg_color, e);
                 }
@@ -167,6 +186,13 @@ impl Ledger {
                 if self.sheet == Sheet::Exchange {
                     if !matches!(action, Action::Back) {
                         self.exchange_ui(ui, cx.store);
+                        if self.sheet == Sheet::Exchange
+                            && !self.synthetic
+                            && !self.local.private
+                            && self.current().is_ok_and(|v| v.context.is_none())
+                        {
+                            self.attachments_ui(ui, cx.store);
+                        }
                     }
                     return;
                 }
@@ -188,6 +214,13 @@ impl Ledger {
                     }
                     match self.sheet {
                         Sheet::Exchange => {}
+                        Sheet::Tools => operations::draw(
+                            ui,
+                            &mut self.form.tools,
+                            &self.local,
+                            &self.library,
+                            &mut action,
+                        ),
                         Sheet::Manage => {
                             manager::editor(ui, &mut self.desk, &self.local, &mut action)
                         }
@@ -290,6 +323,21 @@ impl Ledger {
                                 });
                             }
                             ui.horizontal_wrapped(|ui| {
+                                let mut credit = self.form.card_lead.is_some();
+                                if ui.checkbox(&mut credit, "信用卡还款提醒").changed() {
+                                    self.form.card_lead = credit.then_some(3);
+                                }
+                                if let Some(n) = &mut self.form.card_lead {
+                                    muted(ui, "提前");
+                                    ui.add(egui::DragValue::new(n).range(0..=14));
+                                    muted(ui, "天起，每天 9 点后在应用运行期间提醒一次");
+                                }
+                            });
+                            muted(
+                                ui,
+                                "仅提醒设了还款日且有欠款的信用卡。隐藏账户不提醒，不自动还款。",
+                            );
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("每月开始日");
                                 ui.add(egui::DragValue::new(&mut self.form.first).range(1..=28));
                             });
@@ -302,6 +350,10 @@ impl Ledger {
                             );
                             if primary(ui, "保存并回到本期") {
                                 action = Action::Apply;
+                            }
+                            #[cfg(windows)]
+                            if !self.synthetic {
+                                self.privacy.settings(ui);
                             }
                         }),
                         Sheet::Edit => {
@@ -966,6 +1018,9 @@ fn profile_ui(ui: &mut Ui, p: &Profile, v: &Loaded, local: &LocalBook, a: &mut A
 }
 
 fn filters(ui: &mut Ui, f: &mut Filter, v: &Loaded, local: &LocalBook, a: &mut Action) {
+    if v.context.is_none() {
+        return transactions::advanced(ui, f, local, a);
+    }
     let opt = options(v, local, None);
     card(ui, |ui| {
         title(ui, "筛选流水");
