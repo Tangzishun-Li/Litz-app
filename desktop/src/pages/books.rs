@@ -4,12 +4,13 @@ mod catalog;
 mod content;
 pub(crate) mod markup;
 mod reader;
-mod receive;
 mod sources;
 pub(crate) mod speech;
 pub(crate) use content::{decode, digest, read_binary};
 pub(crate) mod runtime;
 mod state;
+
+mod receive;
 
 use crate::shared::{now_ms, Context};
 use catalog::{GroupRule, Hit, Serial, Source};
@@ -41,10 +42,10 @@ enum Event {
 #[derive(Default)]
 pub struct Books {
     shelf: Shelf,
-    receiver: receive::Receiver,
     cache: Option<Cache>,
     initialized: bool,
     invalid: bool,
+    receiver: receive::Receiver,
     changes: Changes,
     previous_save: i64,
     reader: Option<Session>,

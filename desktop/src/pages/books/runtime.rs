@@ -573,53 +573,6 @@ impl Cache {
             secret: self.secret.clone(),
         }
     }
-    fn key(&self) -> Result<ring::aead::LessSafeKey, String> {
-        use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
-        UnboundKey::new(&CHACHA20_POLY1305, &self.secret[..])
-            .map(LessSafeKey::new)
-            .map_err(|_| "无法使用本地缓存密钥".to_string())
-    }
-    pub fn read(&self, id: &str, limit: usize) -> Result<Vec<u8>, String> {
-        use ring::aead::{Aad, Nonce};
-        if !hex_id(id, 64) {
-            return Err("缓存名无效".into());
-        }
-        let mut data = content::read_binary(&self.dir.join(id), limit + 28)?;
-        if data.len() < 28 {
-            return Err("缓存不完整".into());
-        }
-        let (nonce, body) = data.split_at_mut(12);
-        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| "缓存格式无效")?;
-        self.key()?
-            .open_in_place(nonce, Aad::from(id.as_bytes()), body)
-            .map(|plain| plain.to_vec())
-            .map_err(|_| "缓存已损坏或账号已变化".into())
-    }
-    pub fn save(&self, id: &str, data: &[u8], cancel: &Cancel) -> Result<(), String> {
-        use ring::{
-            aead::{Aad, Nonce},
-            rand::{SecureRandom, SystemRandom},
-        };
-        if !hex_id(id, 64) {
-            return Err("缓存名无效".into());
-        }
-        let mut salt = [0; 12];
-        SystemRandom::new()
-            .fill(&mut salt)
-            .map_err(|_| "暂时无法保存缓存")?;
-        let mut sealed = data.to_vec();
-        self.key()?
-            .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(salt),
-                Aad::from(id.as_bytes()),
-                &mut sealed,
-            )
-            .map_err(|_| "无法保护缓存")?;
-        let mut file = Vec::with_capacity(12 + sealed.len());
-        file.extend_from_slice(&salt);
-        file.extend_from_slice(&sealed);
-        persist(&self.dir.join(id), &file, cancel)
-    }
     // A phone transfer prepares a normal encrypted cache in an isolated
     // directory on this volume. Dropping its handle removes unfinished files.
     pub(super) fn staging(&self) -> Result<(ReceivingDir, Self), String> {
@@ -715,6 +668,53 @@ impl Cache {
             }
         }
         Ok(())
+    }
+    fn key(&self) -> Result<ring::aead::LessSafeKey, String> {
+        use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
+        UnboundKey::new(&CHACHA20_POLY1305, &self.secret[..])
+            .map(LessSafeKey::new)
+            .map_err(|_| "无法使用本地缓存密钥".to_string())
+    }
+    pub fn read(&self, id: &str, limit: usize) -> Result<Vec<u8>, String> {
+        use ring::aead::{Aad, Nonce};
+        if !hex_id(id, 64) {
+            return Err("缓存名无效".into());
+        }
+        let mut data = content::read_binary(&self.dir.join(id), limit + 28)?;
+        if data.len() < 28 {
+            return Err("缓存不完整".into());
+        }
+        let (nonce, body) = data.split_at_mut(12);
+        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| "缓存格式无效")?;
+        self.key()?
+            .open_in_place(nonce, Aad::from(id.as_bytes()), body)
+            .map(|plain| plain.to_vec())
+            .map_err(|_| "缓存已损坏或账号已变化".into())
+    }
+    pub fn save(&self, id: &str, data: &[u8], cancel: &Cancel) -> Result<(), String> {
+        use ring::{
+            aead::{Aad, Nonce},
+            rand::{SecureRandom, SystemRandom},
+        };
+        if !hex_id(id, 64) {
+            return Err("缓存名无效".into());
+        }
+        let mut salt = [0; 12];
+        SystemRandom::new()
+            .fill(&mut salt)
+            .map_err(|_| "暂时无法保存缓存")?;
+        let mut sealed = data.to_vec();
+        self.key()?
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(salt),
+                Aad::from(id.as_bytes()),
+                &mut sealed,
+            )
+            .map_err(|_| "无法保护缓存")?;
+        let mut file = Vec::with_capacity(12 + sealed.len());
+        file.extend_from_slice(&salt);
+        file.extend_from_slice(&sealed);
+        persist(&self.dir.join(id), &file, cancel)
     }
     pub fn prune(&self) {
         prune_images(&self.dir);
