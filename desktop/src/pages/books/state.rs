@@ -114,6 +114,8 @@ pub(super) struct Book {
     pub illustrated: super::reader::illustrated::Options,
     #[serde(skip_serializing_if = "super::text::Profile::plain")]
     pub text: super::text::Profile,
+    #[serde(skip_serializing_if = "super::reader::chapters::Options::plain")]
+    pub chapter_tools: super::reader::chapters::Options,
     pub added: i64,
     pub seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

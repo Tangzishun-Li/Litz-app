@@ -1,3 +1,4 @@
+pub(super) mod chapters;
 mod flow;
 mod formatting;
 pub(super) mod illustrated;
@@ -42,6 +43,7 @@ pub(super) struct Session {
     images: illustrated::Viewer,
     style: formatting::Editor,
     text_editor: Option<super::text::Editor>,
+    chapter_desk: chapters::Desk,
     search_options: formatting::Query,
     jump_byte: usize,
     excerpt: Option<flow::Anchor>,
@@ -66,9 +68,11 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn open(book: &Book, doc: Document) -> Self {
+    pub fn open(book: &Book, mut doc: Document) -> Self {
         let (page, frac) = book.position.resolve(&book.id, &book.kind, &doc);
+        let chapter_desk = chapters::Desk::open(book, &mut doc, page);
         Self {
+            chapter_desk,
             id: book.id.clone(),
             doc,
             page,
@@ -129,12 +133,13 @@ impl Session {
     }
     pub fn remote(&mut self, book: &Book) {
         let (page, fraction) = book.position.resolve(&book.id, &book.kind, &self.doc);
+        self.chapter_desk.limit = self.chapter_desk.limit.max(page + 1);
         self.show_page(page, fraction);
         self.moved = false;
         self.last_saved = 0;
     }
     pub fn back(&mut self) -> bool {
-        if self.text_editor.take().is_some() {
+        if self.chapter_desk.dismiss() || self.text_editor.take().is_some() {
             return true;
         }
         if self.style.preview {
@@ -159,6 +164,10 @@ impl Session {
     }
     fn show_page(&mut self, page: usize, fraction: f32) {
         if page >= self.doc.chapters.len() {
+            return;
+        }
+        if page >= self.chapter_desk.limit {
+            self.chapter_desk.notice = "此节暂未开放，可在目录中调整模拟阅读。";
             return;
         }
         if self.search_options.here && self.page != page {
@@ -196,7 +205,7 @@ impl Session {
                 self.moved = true;
                 return true;
             }
-            if dir > 0 && self.page + 1 < self.doc.chapters.len() {
+            if dir > 0 && self.page + 1 < self.chapter_desk.limit {
                 self.show_page(self.page + 1, 0.);
             } else if dir < 0 && self.page > 0 {
                 self.show_page(self.page - 1, 1.);
@@ -206,7 +215,7 @@ impl Session {
             return true;
         }
         if dir > 0 && (self.fraction >= 0.999 || self.extent <= 1.) {
-            if self.page + 1 >= self.doc.chapters.len() {
+            if self.page + 1 >= self.chapter_desk.limit {
                 return false;
             }
             self.show_page(self.page + 1, 0.);
@@ -234,7 +243,13 @@ impl Session {
         let Some(needle) = self.search_options.compile(&self.query) else {
             return;
         };
-        'chapters: for (n, chapter) in self.doc.chapters.iter().enumerate() {
+        'chapters: for (n, chapter) in self
+            .doc
+            .chapters
+            .iter()
+            .take(self.chapter_desk.limit)
+            .enumerate()
+        {
             if self.search_options.here && self.page != n {
                 continue;
             }
@@ -276,6 +291,9 @@ impl Session {
         match self.panel {
             Panel::Closed => {}
             Panel::Chapters => {
+                if !illustrated::applies(book) {
+                    self.chapter_actions(ui, book);
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.toc_filter)
                         .hint_text("按章节名或序号查找")
@@ -290,6 +308,7 @@ impl Session {
                     .doc
                     .chapters
                     .iter()
+                    .take(self.chapter_desk.limit)
                     .enumerate()
                     .filter(|(i, c)| {
                         filter.is_empty()
@@ -487,6 +506,11 @@ impl Session {
         changes: &mut Changes,
         preview: bool,
     ) -> bool {
+        self.refresh_limit(book);
+        if self.chapter_editor(ui, book, changes) {
+            self.last_tick = now_ms();
+            return false;
+        }
         if let Some(editor) = &mut self.text_editor {
             self.last_tick = now_ms();
             match editor.ui(ui, book, &self.doc, preview) {
@@ -529,7 +553,7 @@ impl Session {
             }
         }
         let mut leave = false;
-        let n = self.doc.chapters.len();
+        let n = self.chapter_desk.limit;
         ui.horizontal_wrapped(|ui| {
             if ui.button("返回书房").clicked() {
                 leave = true;
@@ -635,6 +659,14 @@ impl Session {
             self.style.preview_bar(ui);
         }
         self.speech.feedback(ui);
+        if !self.chapter_desk.notice.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("收起").clicked() {
+                    self.chapter_desk.notice = "";
+                }
+                ui.weak(self.chapter_desk.notice);
+            });
+        }
         ui.add_space(8.);
         if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
             self.panel = if drawing {
@@ -776,13 +808,22 @@ impl Session {
                 shown.percent
             };
             ui.label(
-                RichText::new(format!("第 {} / {} 节  ·  {}%", self.page + 1, n, percent))
-                    .size(14.)
-                    .color(accent(ui)),
+                RichText::new(format!(
+                    "第 {} / {} 节  ·  {}%",
+                    self.page + 1,
+                    self.doc.chapters.len(),
+                    percent
+                ))
+                .size(14.)
+                .color(accent(ui)),
             );
             if self.page + 1 < n {
                 if ui.button("下一节").clicked() {
                     self.show_page(self.page + 1, 0.);
+                }
+            } else if n < self.doc.chapters.len() {
+                if ui.button("已到今日进度 · 调整").clicked() {
+                    self.open_pace(book);
                 }
             } else if ui
                 .button(if book.position.finished {

@@ -185,6 +185,9 @@ impl Session {
     pub(in crate::pages::books) fn go_to_bookmark(&mut self, book: &Book, m: &Bookmark) {
         let (page, ratio) = m.position.resolve(&book.id, &book.kind, &self.doc);
         self.show_page(page, ratio);
+        if self.page != page {
+            return;
+        }
         if let Some((line, byte)) = m.position.anchor {
             self.jump = Some(line);
             self.jump_byte = byte;
