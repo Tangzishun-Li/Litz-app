@@ -12,6 +12,7 @@ mod state;
 
 mod journal;
 mod pdf;
+mod text;
 
 use crate::shared::{now_ms, Context};
 use catalog::{GroupRule, Hit, Serial, Source};
@@ -344,11 +345,16 @@ impl Books {
             let key = id.to_owned();
             let hash = book.hash.clone();
             let ext = book.ext.clone();
+            let profile = book.text.clone();
             self.start(ctx, "打开书籍", move |cancel| {
                 let bytes = cache.read(&hash, content::FILE_LIMIT)?;
                 cancel.check()?;
                 if digest(&bytes) != hash {
                     return Err("原书内容不匹配，请重新导入".into());
+                }
+                if text::applies(&ext) {
+                    let doc = profile.open(bytes, &ext, &cancel)?;
+                    return Ok(Event::Read(key, doc));
                 }
                 let mut document = content::parse(&bytes, &ext)?;
                 if document.pdf.is_none()

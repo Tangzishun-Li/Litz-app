@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Notes {
-    draft: Option<Bookmark>,
+    pub(super) draft: Option<Bookmark>,
     edit: Option<usize>,
     query: String,
     only_notes: bool,
