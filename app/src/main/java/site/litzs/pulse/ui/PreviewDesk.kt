@@ -42,6 +42,7 @@ internal fun PreviewDesk(
         Spacer(Modifier.height(10.dp))
         if (catalog.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         when {
+            catalog.issue.isNotEmpty() -> Small(catalog.issue, Copper, lines = 4)
             catalog.unavailable -> Small(
                 if (catalog.choices.isEmpty()) "暂时无法获取预览版，请检查网络后重试。"
                 else "查询失败，仍显示上一次的结果。请联网重试。", Copper, lines = 3)
@@ -50,9 +51,8 @@ internal fun PreviewDesk(
         }
         catalog.choices.forEach { release ->
             val channel = release.channel ?: return@forEach
-            val target = LitzVersion.read(release.name) ?: return@forEach
             val active = release.name == current
-            val eligible = installed != null && target.eligibleFrom(installed)
+            val eligible = release.eligibleFrom(current)
             val (icon, tint, paper) = when (channel) {
                 PreviewChannel.MUSIC -> Triple(Mark.MUSIC, Copper, SoftOrange)
                 PreviewChannel.READER -> Triple(Mark.READ, Tide, SoftSea)
@@ -79,6 +79,7 @@ internal fun PreviewDesk(
                 }
                 Strong(when {
                     active -> "使用中"
+                    !eligible && release.versionCode != null -> "不可覆盖"
                     !eligible -> "较早版本"
                     installed?.channel != null -> "切换"
                     else -> "试用"
