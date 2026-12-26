@@ -13,7 +13,8 @@ use std::sync::OnceLock;
 use zip::ZipArchive;
 
 pub(super) const EXTENSIONS: &[&str] = &[
-    "epub", "pdf", "txt", "md", "markdown", "html", "htm", "cbz", "zip", "fb2",
+    "epub", "pdf", "txt", "md", "markdown", "html", "htm", "cbz", "zip", "fb2", "mobi", "azw",
+    "azw3",
 ];
 const MIB: usize = 1024 * 1024;
 pub(super) const FILE_LIMIT: usize = 128 * MIB;
@@ -365,6 +366,7 @@ fn epub(bytes: &[u8]) -> Result<Document> {
 pub(super) fn parse(raw: &[u8], ext: &str) -> Result<Document> {
     let result = match ext {
         "epub" => epub(raw)?,
+        "mobi" | "azw" | "azw3" => super::kindle::read(raw)?,
         "pdf" => super::pdf::open(raw)?,
         "cbz" | "zip" => comic(raw)?,
         "txt" | "md" | "markdown" => {
