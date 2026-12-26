@@ -704,7 +704,7 @@ impl Music {
                         });
                     }
                 }
-                let (cols, cell) = cloud_wall_grid(width);
+                let (cols, cell) = cloud_wall_grid(width, cards.len());
                 let row_height = cell + 96.;
                 if self.cloud.loading_lists() && self.cloud.entries.is_empty() {
                     ui.horizontal(|ui| {
