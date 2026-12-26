@@ -722,7 +722,8 @@ impl Devices {
                 // different metric timestamps. An explicit offline event wins.
                 for h in &mut report.nodes {
                     if let Some(previous) = old.nodes.iter().find(|p| p.id == h.id) {
-                        if h.measured_at.is_some() && h.measured_at < previous.measured_at
+                        if h.measured_at.is_some()
+                            && h.measured_at < previous.measured_at
                             && h.status.as_deref() != Some("offline")
                         {
                             *h = previous.clone();
@@ -765,7 +766,11 @@ impl Devices {
         store.remove(ON_OPEN);
         store.remove(CODEX_CACHE);
         // Forget just this denied bearer. Keep the separate collector binding.
-        if store.set_secret(READ_KEY, None).and_then(|_| store.flush()).is_err() {
+        if store
+            .set_secret(READ_KEY, None)
+            .and_then(|_| store.flush())
+            .is_err()
+        {
             self.blocked = true;
         }
     }
@@ -1065,7 +1070,10 @@ impl Devices {
             );
             let ready = self.meter.latest().is_some_and(meter::Sample::complete);
             ui.add_enabled_ui(ready && !self.uploading, |ui| {
-                ui.checkbox(&mut self.share_counters, "本次上报附带累计收发字节，用于计算今日流量");
+                ui.checkbox(
+                    &mut self.share_counters,
+                    "本次上报附带累计收发字节，用于计算今日流量",
+                );
             });
             if !ready {
                 muted(ui, "请先开始本地采样，等待读数齐全。");

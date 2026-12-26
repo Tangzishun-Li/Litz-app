@@ -54,7 +54,8 @@ impl Insights {
         for chunk in (0..n).collect::<Vec<_>>().chunks(columns) {
             ui.columns(columns, |cols| {
                 for (col, &i) in cols.iter_mut().zip(chunk) {
-                    let high = live && i < 3 && values[i].is_some_and(|v| v >= f64::from(limits[i]));
+                    let high =
+                        live && i < 3 && values[i].is_some_and(|v| v >= f64::from(limits[i]));
                     let ink = if high { warn(col) } else { accent(col) };
                     let frame =
                         Frame::new()
@@ -154,7 +155,10 @@ impl Insights {
             (bucket * 2).max(150),
         );
         if !details {
-            quiet(ui, "磁盘、网速、容量与运行时间未知，需网关支持并授权「设备资源与趋势」。");
+            quiet(
+                ui,
+                "磁盘、网速、容量与运行时间未知，需网关支持并授权「设备资源与趋势」。",
+            );
         }
         let flow = self.allows("flow");
         let resources = |ui: &mut Ui| {
@@ -188,11 +192,16 @@ impl Insights {
                     },
                 ),
             );
-            row(ui, "上次采样", h.measured_at
-                .and_then(|t| DateTime::from_timestamp(t, 0))
-                .map_or_else(|| "未记录".into(), |t| {
-                    t.with_timezone(&Local).format("%m-%d %H:%M:%S").to_string()
-                }));
+            row(
+                ui,
+                "上次采样",
+                h.measured_at
+                    .and_then(|t| DateTime::from_timestamp(t, 0))
+                    .map_or_else(
+                        || "未记录".into(),
+                        |t| t.with_timezone(&Local).format("%m-%d %H:%M:%S").to_string(),
+                    ),
+            );
             ui.separator();
             sub(ui, "主机流量");
             if let Some(c) = &h.traffic {

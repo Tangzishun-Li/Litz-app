@@ -728,16 +728,25 @@ impl Ai {
     }
 }
 
-pub(super) fn cache_remote(store: &mut Store, q: &RemoteQuota, time: i64, cached: bool) -> Result<()> {
+pub(super) fn cache_remote(
+    store: &mut Store,
+    q: &RemoteQuota,
+    time: i64,
+    cached: bool,
+) -> Result<()> {
     let mut local = q.clone();
     local.clock = Some((time, now()));
     local.cached = cached;
-    store.put(CODEX_CACHE, &local).map_err(|_| super::SAVE_ERROR)
+    store
+        .put(CODEX_CACHE, &local)
+        .map_err(|_| super::SAVE_ERROR)
 }
 
 fn reference(q: &RemoteQuota, local: i64) -> i64 {
     match q.clock {
-        Some((server, received)) if valid_time(server) && valid_time(received) && local >= received => {
+        Some((server, received))
+            if valid_time(server) && valid_time(received) && local >= received =>
+        {
             server.saturating_add(local - received)
         }
         Some(_) => 0,
@@ -789,7 +798,8 @@ fn show_windows(ui: &mut Ui, windows: &[Window], now: i64) {
         return;
     }
     if let Some(reset) = windows.iter().filter_map(|w| w.resets_at).min() {
-        ui.ctx().request_repaint_after(Duration::from_secs((reset - now).clamp(1, 60) as u64));
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs((reset - now).clamp(1, 60) as u64));
     }
     if windows.len() > 1 && ui.available_width() >= 600. {
         for pair in windows.chunks(2) {
@@ -912,7 +922,10 @@ mod tests {
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].remaining, 0.);
         assert_eq!(windows[1].remaining, 75.5);
-        assert_eq!(current_windows(&quota.windows, reference(&quota, 1060))[0].label, "7d");
+        assert_eq!(
+            current_windows(&quota.windows, reference(&quota, 1060))[0].label,
+            "7d"
+        );
         assert!(current_windows(&quota.windows, t + 86400).is_empty());
     }
 

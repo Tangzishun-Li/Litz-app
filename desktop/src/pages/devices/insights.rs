@@ -112,7 +112,10 @@ impl Cache {
         });
         let capacity = (48000 / report.nodes.len().max(1)).min(10081);
         for h in &report.nodes {
-            let Some(at) = h.measured_at.filter(|t| *t >= floor && *t <= report.generated_at) else {
+            let Some(at) = h
+                .measured_at
+                .filter(|t| *t >= floor && *t <= report.generated_at)
+            else {
                 continue;
             };
             let r = &h.resources;
@@ -444,10 +447,15 @@ impl Insights {
                         self.save(cx.store);
                     }
                 }
-                Ok(Response::Summary(s, _)) if self.cache.summary.as_ref().is_some_and(|old| {
-                    s.now < old.now || s.latest.as_ref().zip(old.latest.as_ref())
-                        .is_some_and(|(new, prior)| new.checked < prior.checked)
-                }) => {
+                Ok(Response::Summary(s, _))
+                    if self.cache.summary.as_ref().is_some_and(|old| {
+                        s.now < old.now
+                            || s.latest
+                                .as_ref()
+                                .zip(old.latest.as_ref())
+                                .is_some_and(|(new, prior)| new.checked < prior.checked)
+                    }) =>
+                {
                     self.cached = true;
                     self.error = Some("巡检报告早于上次记录，已保留原采样");
                     self.schedule();
@@ -486,7 +494,12 @@ impl Insights {
                     replay.truncate(500);
                     self.cache.recovered = replay;
                     // Replaying the same server time must not renew a cached sample.
-                    if self.cache.summary.as_ref().is_none_or(|old| s.now > old.now) {
+                    if self
+                        .cache
+                        .summary
+                        .as_ref()
+                        .is_none_or(|old| s.now > old.now)
+                    {
                         self.cache.received = now();
                     }
                     self.cache.summary = Some(s);
@@ -504,7 +517,12 @@ impl Insights {
                     self.save(cx.store);
                 }
                 Ok(Response::History(h)) => {
-                    if self.cache.history.get(&h.id).is_none_or(|old| h.now >= old.now) {
+                    if self
+                        .cache
+                        .history
+                        .get(&h.id)
+                        .is_none_or(|old| h.now >= old.now)
+                    {
                         self.cache.history.insert(h.id.clone(), h);
                         self.save(cx.store);
                     } else {
@@ -513,8 +531,12 @@ impl Insights {
                 }
                 Ok(Response::Nas(data)) => {
                     if self.nas.as_ref().is_some_and(|old| {
-                        data.now < old.now || data.snapshot.as_ref().zip(old.snapshot.as_ref())
-                            .is_some_and(|(new, prior)| new.captured_at < prior.captured_at)
+                        data.now < old.now
+                            || data
+                                .snapshot
+                                .as_ref()
+                                .zip(old.snapshot.as_ref())
+                                .is_some_and(|(new, prior)| new.captured_at < prior.captured_at)
                     }) {
                         self.error = Some("已忽略较早的 NAS 快照");
                     } else {

@@ -67,7 +67,11 @@ fn store_separates_authorizations_and_drops_revoked_remote_quota() {
     };
     let report = serde_json::from_value(fixture(now())).unwrap();
     device
-        .complete(&ctx, &mut cx, Ok(Outcome::Connected(read, Some(report), None)))
+        .complete(
+            &ctx,
+            &mut cx,
+            Ok(Outcome::Connected(read, Some(report), None)),
+        )
         .unwrap();
     device
         .complete(&ctx, &mut cx, Ok(Outcome::Connected(node, None, None)))

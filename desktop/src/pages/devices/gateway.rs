@@ -376,8 +376,12 @@ impl Traffic {
             .into_iter()
             .flatten()
             .all(|n| n <= i64::MAX as u64)
-            && self.rx_today.is_none_or(|v| self.rx_bytes.is_some_and(|total| v <= total))
-            && self.tx_today.is_none_or(|v| self.tx_bytes.is_some_and(|total| v <= total))
+            && self
+                .rx_today
+                .is_none_or(|v| self.rx_bytes.is_some_and(|total| v <= total))
+            && self
+                .tx_today
+                .is_none_or(|v| self.tx_bytes.is_some_and(|total| v <= total))
             && (self.rx_today.is_none() && self.tx_today.is_none() || self.current(at, now))
     }
 }
@@ -392,7 +396,9 @@ impl Host {
         if self.status.as_deref() == Some("offline") {
             return "已离线";
         }
-        let Some(at) = self.measured_at else { return "未知" };
+        let Some(at) = self.measured_at else {
+            return "未知";
+        };
         if self.status.as_deref() == Some("missing")
             || self.cpu_percent.is_none() && self.memory_percent.is_none()
             || at > now
@@ -511,29 +517,35 @@ impl Report {
             let r = &node.resources;
             if node.traffic.is_some() && !self.allows("flow")
                 || !self.allows("details")
-                && (r.cores.is_some()
-                    || r.memory_gb.is_some()
-                    || r.disk.is_some()
-                    || r.disk_gb.is_some()
-                    || r.rx.is_some()
-                    || r.tx.is_some()
-                    || r.uptime.is_some()
-                    || !r.history.is_empty())
+                    && (r.cores.is_some()
+                        || r.memory_gb.is_some()
+                        || r.disk.is_some()
+                        || r.disk_gb.is_some()
+                        || r.rx.is_some()
+                        || r.tx.is_some()
+                        || r.uptime.is_some()
+                        || !r.history.is_empty())
             {
                 return Err(REVOKED);
             }
             if !node.measured_at.is_none_or(valid_time)
-                || node.status.as_deref().is_some_and(|v| {
-                    !matches!(v, "valid" | "stale" | "missing" | "offline")
-                })
+                || node
+                    .status
+                    .as_deref()
+                    .is_some_and(|v| !matches!(v, "valid" | "stale" | "missing" | "offline"))
                 || node.traffic.as_ref().is_some_and(|c| {
-                    !node.measured_at.is_some_and(|at| c.valid(at, self.generated_at))
+                    !node
+                        .measured_at
+                        .is_some_and(|at| c.valid(at, self.generated_at))
                 })
                 || r.history.len() > 72
-                || r.history
-                    .iter()
-                    .any(|(t, p)| !valid_time(*t) || !(0.0..=100.).contains(p)
-                        || !node.measured_at.is_some_and(|at| (at - 900..=at).contains(t)))
+                || r.history.iter().any(|(t, p)| {
+                    !valid_time(*t)
+                        || !(0.0..=100.).contains(p)
+                        || !node
+                            .measured_at
+                            .is_some_and(|at| (at - 900..=at).contains(t))
+                })
                 || r.disk.is_some_and(|p| !(0.0..=100.).contains(&p))
                 || r.cores.is_some_and(|v| v > 100000)
                 || r.uptime.is_some_and(|v| v > 1_000_000_000_000)
@@ -654,7 +666,10 @@ pub(super) mod tests {
         counters.tx_bytes = Some(0);
         let basic = serde_json::to_value(counters.clone().for_report(false)).unwrap();
         assert!(basic.get("rx_bytes").is_none() && basic.get("tx_bytes").is_none());
-        assert_eq!(serde_json::to_value(counters.for_report(true)).unwrap()["tx_bytes"], 0);
+        assert_eq!(
+            serde_json::to_value(counters.for_report(true)).unwrap()["tx_bytes"],
+            0
+        );
         let mut sparse = sample();
         sparse.rx = None;
         assert!(agent.upload_request(&client, &sparse).is_err());

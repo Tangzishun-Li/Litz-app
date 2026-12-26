@@ -1,7 +1,6 @@
 //! Layout of the desktop monitoring page. Only display measurements supplied by the gateway.
 use super::{
-    accent, gateway::Host, mark_icon, matched, primary, stamp, sub, title, Context, Mark,
-    Report,
+    accent, gateway::Host, mark_icon, matched, primary, stamp, sub, title, Context, Mark, Report,
 };
 use egui::{vec2, Align, Color32, Frame, Layout, RichText, Ui};
 
@@ -184,7 +183,13 @@ pub(super) fn dashboard(
                 for (col, host) in cols.iter_mut().zip(row) {
                     if col
                         .push_id(&host.id, |ui| {
-                            host_card(ui, host, time, report.cached, insights.host_status(&host.id))
+                            host_card(
+                                ui,
+                                host,
+                                time,
+                                report.cached,
+                                insights.host_status(&host.id),
+                            )
                         })
                         .inner
                     {
@@ -226,11 +231,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.;
-                    ui.label(
-                        RichText::new(host.state(time, cached))
-                            .size(14.)
-                            .color(ink),
-                    );
+                    ui.label(RichText::new(host.state(time, cached)).size(14.).color(ink));
                     let (dot, _) = ui.allocate_exact_size(vec2(7., 7.), egui::Sense::hover());
                     ui.painter().circle_filled(
                         dot.center(),

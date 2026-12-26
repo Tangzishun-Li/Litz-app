@@ -816,7 +816,9 @@ impl Insights {
             quiet(ui, "暂无线路与容器数据");
             return;
         };
-        let elapsed = self.nas_received.map_or(0, |at| at.elapsed().as_secs() as i64);
+        let elapsed = self
+            .nas_received
+            .map_or(0, |at| at.elapsed().as_secs() as i64);
         let expired = n.expired(elapsed) || self.error.is_some();
         let old_routes = elapsed > 90 || self.error.is_some();
         if !expired || !old_routes {
@@ -843,8 +845,18 @@ impl Insights {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
-                        if r.online && !old_routes { accent(ui) } else { warn(ui) },
-                        if old_routes { "上次记录" } else if r.online { "在线" } else { "离线" },
+                        if r.online && !old_routes {
+                            accent(ui)
+                        } else {
+                            warn(ui)
+                        },
+                        if old_routes {
+                            "上次记录"
+                        } else if r.online {
+                            "在线"
+                        } else {
+                            "离线"
+                        },
                     );
                     sub(ui, &r.name);
                     if !old_routes && n.selected == r.id && r.online {

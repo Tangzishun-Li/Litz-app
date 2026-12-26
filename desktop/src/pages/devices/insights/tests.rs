@@ -323,13 +323,20 @@ fn two_desktops_keep_independent_receipts_and_discard_late_replies() {
     assert!(!left.insights.accepts(&other));
     assert!(left.complete(&ctx, &mut windows, Err("测试断网")).is_err());
     assert!(left.report.as_ref().unwrap().cached);
-    assert!(windows.store.get::<RemoteQuota>(CODEX_CACHE).unwrap().cached);
+    assert!(
+        windows
+            .store
+            .get::<RemoteQuota>(CODEX_CACHE)
+            .unwrap()
+            .cached
+    );
     let mut late = report.clone();
     late.generated_at += 1;
     late.nodes[0].measured_at = Some(report.generated_at - 10);
     late.nodes[0].cpu_percent = Some(90.);
     late.nodes[0].resources.history.clear();
-    left.complete(&ctx, &mut windows, Ok(Outcome::Updated(late))).unwrap();
+    left.complete(&ctx, &mut windows, Ok(Outcome::Updated(late)))
+        .unwrap();
     let live = left.report.as_ref().unwrap();
     assert!(!live.cached);
     assert_eq!(live.nodes[0].cpu_percent, Some(0.));
@@ -337,9 +344,13 @@ fn two_desktops_keep_independent_receipts_and_discard_late_replies() {
     assert!(left.apply(windows.store, report.clone()).is_err());
     left.auto_read = true;
     left.next_read = Some(Instant::now());
-    assert!(left.complete(&ctx, &mut windows, Err(net::REVOKED)).is_err());
+    assert!(left
+        .complete(&ctx, &mut windows, Err(net::REVOKED))
+        .is_err());
     assert!(left.revoked && !left.auto_read && left.next_read.is_none());
-    assert!(left.complete(&ctx, &mut windows, Ok(Outcome::Updated(report))).is_err());
+    assert!(left
+        .complete(&ctx, &mut windows, Ok(Outcome::Updated(report)))
+        .is_err());
     assert!(left.report.is_none() && left.work.is_none());
     assert!(windows.store.get::<RemoteQuota>(CODEX_CACHE).is_none());
     assert!(windows.store.get::<Cache>(KEY).is_none());
@@ -347,7 +358,9 @@ fn two_desktops_keep_independent_receipts_and_discard_late_replies() {
     assert!(right.report.is_some() && macos.store.secret(READ_KEY).is_some());
     assert!(macos.store.get::<RemoteQuota>(CODEX_CACHE).is_some());
     right.deactivate(&mut macos);
-    assert!(right.complete(&ctx, &mut macos, Ok(Outcome::Updated(other))).is_err());
+    assert!(right
+        .complete(&ctx, &mut macos, Ok(Outcome::Updated(other)))
+        .is_err());
     assert!(right.report.is_none() && macos.store.get::<RemoteQuota>(CODEX_CACHE).is_none());
     assert!(macos.store.secret(READ_KEY).is_some());
 }

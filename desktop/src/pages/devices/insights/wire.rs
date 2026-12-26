@@ -308,8 +308,12 @@ impl Machine {
         if !self.reachable || self.services.is_empty() {
             return "未知".into();
         }
-        let mut ids: Vec<_> = self.services.iter().filter(|s| s.state == "up")
-            .map(|s| s.id.as_str()).collect();
+        let mut ids: Vec<_> = self
+            .services
+            .iter()
+            .filter(|s| s.state == "up")
+            .map(|s| s.id.as_str())
+            .collect();
         ids.sort_unstable();
         if ids.is_empty() {
             return "无已确认业务".into();
@@ -451,10 +455,14 @@ pub(super) enum Response {
 impl Nas {
     pub fn expired(&self, elapsed: i64) -> bool {
         self.stale
-            || !self.routes.iter().any(|r| r.id == self.selected && r.online)
-            || self.snapshot.as_ref().is_none_or(|s| {
-                !(0..=90).contains(&(self.now + elapsed - s.captured_at))
-            })
+            || !self
+                .routes
+                .iter()
+                .any(|r| r.id == self.selected && r.online)
+            || self
+                .snapshot
+                .as_ref()
+                .is_none_or(|s| !(0..=90).contains(&(self.now + elapsed - s.captured_at)))
     }
 }
 
@@ -535,9 +543,9 @@ impl Request {
                         !valid_time(s.captured_at)
                             || s.containers.len() > 256
                             || s.containers.len() > s.total as usize
-                            || s.containers.iter().any(|c| {
-                                !valid_text(&c.name, 128) || c.cpu.is_some_and(|v| v < 0.)
-                            })
+                            || s.containers
+                                .iter()
+                                .any(|c| !valid_text(&c.name, 128) || c.cpu.is_some_and(|v| v < 0.))
                     })
                 {
                     return Err(net::INVALID);
