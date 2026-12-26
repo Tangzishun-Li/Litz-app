@@ -43,8 +43,8 @@ class MacPairingTest {
         val settings = SettingsState()
         assertNull(MacLink.from(settings))
         ui.setContent { ChajianTheme { MacPairingEntry(settings) } }
-        ui.onNodeWithText("连接 Mac").performClick()
-        val pairingHint = "先在连接设置中配对这部手机，再为 Mac 生成一次性配对码。"
+        ui.onNodeWithText("连接 Mac 或 Windows").performClick()
+        val pairingHint = "先在连接设置中配对这部手机，再为电脑生成一次性配对码。"
         ui.onNodeWithText(pairingHint).assertIsDisplayed()
         ui.onNodeWithText("生成配对码").assertDoesNotExist()
         ui.onNodeWithText("完成").performClick()
@@ -81,7 +81,7 @@ class MacPairingTest {
         }
         var clip: ClipData? = null
         ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, { clip = it }) } }
-        ui.waitUntil(8_000) { ui.onAllNodesWithText("已授权一台 Mac").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("已授权一台电脑").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
         ui.onNodeWithText("生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty() }
@@ -93,7 +93,7 @@ class MacPairingTest {
         }
         ui.onNodeWithText("作废配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isEmpty() }
-        ui.onNodeWithText("已授权一台 Mac").assertExists()
+        ui.onNodeWithText("已授权一台电脑").assertExists()
         ui.runOnIdle { assertEquals(listOf("status", "issue", "cancel"), actions) }
         ui.onNodeWithText("撤销此设备").performScrollTo().performClick()
         ui.onNodeWithText("保留连接").performScrollTo().performClick()

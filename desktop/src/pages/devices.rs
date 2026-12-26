@@ -537,7 +537,7 @@ impl Form {
                 ui,
                 match self.mode {
                     Mode::Pair => {
-                        "手机设置 → 连接 Mac。可在第二栏粘贴两行配对信息，配对码 15 分钟内有效。"
+                        "手机「设置 → 连接设置 → 连接 Mac 或 Windows」。旧版叫「连接 Mac」。配对码 15 分钟内有效，可在第二栏粘贴两行配对信息。"
                     }
                     Mode::Token => "只填写已保存的桌面只读令牌。重新签发会让旧 Mac 的授权失效。",
                     Mode::Join => {
@@ -985,7 +985,7 @@ impl Devices {
         } else {
             muted(
                 ui,
-                "用手机的「连接 Mac」配对码查看设备负载、Codex 额度和 RSS 未读总数。",
+                "用手机的电脑配对码，查看已授权的设备负载、Codex 额度和 RSS 未读数。",
             );
         }
         ui.separator();
@@ -1118,7 +1118,7 @@ impl Devices {
                     && self.work.is_none()
                 {
                     if let Some(index) = options(ui, [
-                        (Mark::Server,"查看其他设备","用手机「连接 Mac」的配对码，只读查看负载、Codex 额度和 RSS 未读数。","连接服务器"),
+                        (Mark::Server,"查看其他设备","用手机的电脑配对码，只读查看负载、Codex 额度和 RSS 未读数。","连接服务器"),
                         (Mark::Phone,"在手机上查看本机","在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。","登记这台电脑"),
                     ]) {
                         self.form = Some(Form { mode: if index == 0 { Mode::Pair } else { Mode::Join }, ..Form::default() });

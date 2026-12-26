@@ -39,8 +39,8 @@ internal fun MacPairingEntry(settings: SettingsState) {
     }
     var open by remember(link) { mutableStateOf(false) }
     Shortcut(
-        Mark.PC, "连接 Mac",
-        if (link == null) "先在连接设置中配对" else "为 Windows 或 Mac 选择只读范围或只申请书籍",
+        Mark.PC, "连接 Mac 或 Windows",
+        if (link == null) "先在连接设置中配对" else "选择电脑能读取的内容，或仅申请书籍",
         Tide, SoftSea,
     ) { open = true }
     if (open) MacPairingDialog(link, { open = false })
@@ -48,7 +48,7 @@ internal fun MacPairingEntry(settings: SettingsState) {
 
 internal fun macClip(edge: String, code: String): ClipData {
     val payload = edge + "\n" + code.chunked(4).joinToString("-")
-    return ClipData.newPlainText("Litz Mac", payload).apply {
+    return ClipData.newPlainText("Litz 电脑配对", payload).apply {
         description.extras = PersistableBundle().apply {
             putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
@@ -304,10 +304,10 @@ internal fun MacPairingDialog(
                     Badge(Mark.PC, Tide, SoftSea)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Strong("连接 Mac", 20)
+                        Strong("连接 Mac 或 Windows", 20)
                         val title = when {
                             current == null -> "桌面端只读"
-                            current.devices.size == 1 -> "已授权一台 Mac"
+                            current.devices.size == 1 -> "已授权一台电脑"
                             current.devices.size > 1 -> "已授权 ${current.devices.size} 台设备"
                             current.legacy -> "旧绑定保留原只读范围"
                             else -> "桌面端只读"
@@ -317,7 +317,7 @@ internal fun MacPairingDialog(
                     TextButton(onClick = close) { Text("完成") }
                 }
                 if (link == null) {
-                    Text("先在连接设置中配对这部手机，再为 Mac 生成一次性配对码。", color = Print)
+                    Text("先在连接设置中配对这部手机，再为电脑生成一次性配对码。", color = Print)
                 } else {
                     Text("每台桌面设备仅按所选类别读取数据；服务端独立保存并回显权限，撤销只影响指定设备。节点管理（nodes）当前无桌面接口，不支持授予，不会请求全量权限。",
                         color = Quiet)
@@ -413,7 +413,7 @@ internal fun MacPairingDialog(
                             }
                         }
                         if (code != null) {
-                            Small("在电脑「服务器连接 → 手机配对码」中填写地址和配对码，勾选相同的选项。请勿转发给他人。", lines = 4)
+                            Small("在电脑「设备监控 → 连接服务器 → 手机配对码」中填写地址和配对码，勾选相同的选项。请勿转发给他人。", lines = 4)
                             Button({
                                 hint = try {
                                     val clip = macClip(link.edge, code)
@@ -421,7 +421,7 @@ internal fun MacPairingDialog(
                                     else checkNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
                                     "地址和配对码已复制"
                                 } catch (_: Exception) {
-                                    "无法复制，请在 Mac 手动输入。"
+                                    "无法复制，请在电脑上手动输入。"
                                 }
                             }, Modifier.fillMaxWidth(), enabled = !busy) { Text("复制地址和配对码") }
                         }
@@ -429,14 +429,14 @@ internal fun MacPairingDialog(
                             current.bookRequests && selectedGrants.isEmpty()
                         else selectedGrants.isNotEmpty() && current.supported.containsAll(selectedGrants)
                         if (!link.canIssue) {
-                            Text("Mac 当前只支持 /pulse-edge 地址。请先确认服务器路径，已有授权仍可撤销。", color = Copper)
+                            Text("电脑配对当前只支持 /pulse-edge 地址。请先确认服务器路径，已有授权仍可撤销。", color = Copper)
                         } else if (current.pending == 0 && code == null) {
                             Button({
                                 action = MacAction.ISSUE
                             }, Modifier.fillMaxWidth(), enabled = canIssue) {
                                 Text("生成配对码")
                             }
-                            Small("15 分钟内有效，仅可使用一次；每台 Mac 独立授权。", lines = 3)
+                            Small("每台电脑单独授权。配对码 15 分钟内有效，只能用一次。", lines = 3)
                         } else if (code == null || current.ticketId != null) {
                             Button({
                                 action = MacAction.ISSUE

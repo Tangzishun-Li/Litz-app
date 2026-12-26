@@ -402,7 +402,7 @@ internal class MacLink(
                     "服务器拒绝或尚未支持按设备选择授权，请先更新服务器并核对所选类别；不会降级为全量授权。",
                 )
                 401, 403 -> throw MacLinkFailure("手机授权未通过。请检查连接设置和手机时间。")
-                404, 405, 501 -> throw MacLinkFailure("此服务器尚不支持连接 Mac，请先更新服务器。")
+                404, 405, 501 -> throw MacLinkFailure("此服务器尚不支持电脑配对，请先更新服务器。")
                 409 -> throw MacLinkFailure(
                     "当前待用配对码已失效、已使用或被替换；未修改其他待用码，请刷新授权状态核对。",
                 )
