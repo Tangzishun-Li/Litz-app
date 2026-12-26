@@ -4,7 +4,10 @@ import android.content.Context
 import org.json.JSONObject
 
 /** Used only while the owner has the single-original sheet open, on Dispatchers.IO. */
-internal class DesktopBooks(private val c: Context, private val access: DesktopBookAccess) {
+internal class DesktopBooks(
+    private val c: Context, private val access: DesktopBookAccess,
+    private val elapsedMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+) {
     private suspend fun call(body: JSONObject): JSONObject {
         val raw = body.toString().toByteArray()
         val data = try {
@@ -17,18 +20,28 @@ internal class DesktopBooks(private val c: Context, private val access: DesktopB
             }
         }
         val reply = JSONObject(data.decodeToString(throwOnInvalidSequence = true))
-        require(reply.get("v") == 1 && reply.length() == 2)
+        require(reply.get("v") == 1)
+        if (body.getString("action") != "list") require(reply.length() == 2)
         return reply
     }
 
     suspend fun requests(): List<BookRequest> {
-        val rows = call(JSONObject().put("v", 1).put("action", "list")).getJSONArray("devices")
-        require(rows.length() <= 16)
-        val now = System.currentTimeMillis() / 1000
-        return List(rows.length()) { BookRequest.parse(rows.getJSONObject(it)) }.also { all ->
+        val started = elapsedMs()
+        val reply = call(JSONObject().put("v", 1).put("action", "list"))
+        if (!reply.has("serverTimeMs") || !reply.has("publication")) {
+            throw LibraryIssue("请更新单本授权服务，原有书库同步仍可使用")
+        }
+        val serverTime = requireNotNull(strictInt(reply.get("serverTimeMs")))
+        val publication = if (reply.isNull("publication")) null else reply.get("publication") as String
+        val rows = reply.getJSONArray("devices")
+        require(reply.length() == 4 && rows.length() <= 16 && serverTime in 1L..253402300799999L)
+        require(publication == null || publication.matches(Regex("[a-f0-9]{32}")))
+        return (0 until rows.length()).mapNotNull {
+            BookRequest.parse(rows.getJSONObject(it), serverTime, started, publication)
+        }.also { all ->
             require(all.distinctBy { it.device }.size == all.size)
-            require(all.all { it.expires <= now + 1800 })
-        }.filter { it.expires > now }
+            require(all.distinctBy { it.session }.size == all.size)
+        }
     }
 
     suspend fun revoke(target: BookRequest) {
@@ -81,12 +94,14 @@ internal class DesktopBooks(private val c: Context, private val access: DesktopB
     }
 
     suspend fun allow(target: BookRequest, book: DesktopOriginal, pass: String, confirmed: Boolean) {
-        require(confirmed && target.pending(System.currentTimeMillis() / 1000))
-        check(requests().singleOrNull { it.device == target.device } == target)
+        require(confirmed && target.pending(elapsedMs()))
+        suspend fun latest() = requests().singleOrNull { it.device == target.device }
+        var pending = target.reconfirm(latest(), elapsedMs())
         val (head, root) = index(pass, book.head)
         val row = LibraryBooks.validate(root).single { it.getString("id") == book.id }
         suspend fun verifySelection() {
             access.checkOwner()
+            if (!pending.pending(elapsedMs())) throw LibraryIssue("申请已临期，请刷新核对")
             if (candidate(head, row, ReaderStore.load(c, book.id)) != book) {
                 throw LibraryIssue("书籍已变更或停止同步，请重新选书")
             }
@@ -104,9 +119,9 @@ internal class DesktopBooks(private val c: Context, private val access: DesktopB
             } finally { master.fill(0) }
             try {
                 check(DesktopBookFiles.localHash(source, book) == hash)
-                check(requests().singleOrNull { it.device == target.device } == target)
+                pending = pending.reconfirm(latest(), elapsedMs())
                 verifySelection()
-                DesktopBookBox.seal(target, book, hash, key, confirmed, System.currentTimeMillis() / 1000)
+                DesktopBookBox.seal(pending, book, hash, key, confirmed, elapsedMs())
             } finally { key.fill(0) }
         }
         verifySelection()

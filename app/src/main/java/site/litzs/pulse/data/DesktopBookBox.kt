@@ -24,6 +24,7 @@ internal data class DesktopOriginal(
 
 internal data class BookRequest(
     val device: String, val session: String, val publicKey: String, val expires: Long,
+    val publication: String?, val deadlineMs: Long,
     val file: BlobId? = null, val head: String? = null
 ) {
     val fingerprint get() = MessageDigest.getInstance("SHA-256")
@@ -32,10 +33,27 @@ internal data class BookRequest(
     fun command(action: String) = JSONObject().put("v", 1).put("action", action)
         .put("device", device).put("session", session)
 
-    fun pending(now: Long) = file == null && expires in (now + 1)..(now + 1800)
+    fun pending(elapsedMs: Long) = file == null && publication != null && elapsedMs in 0L until deadlineMs
+
+    // A re-query may shorten the original deadline, never renew an approval.
+    fun reconfirm(latest: BookRequest?, elapsedMs: Long): BookRequest {
+        if (latest == null || copy(deadlineMs = latest.deadlineMs) != latest ||
+            !pending(elapsedMs) || !latest.pending(elapsedMs)) {
+            throw LibraryIssue("申请、有效期或书库版本已变化，请刷新后重新核对")
+        }
+        return copy(deadlineMs = minOf(deadlineMs, latest.deadlineMs))
+    }
 
     companion object {
-        fun parse(row: JSONObject): BookRequest {
+        fun parse(row: JSONObject, serverTimeMs: Long, startedMs: Long, publication: String?): BookRequest? {
+            require(serverTimeMs in 1L..253402300799999L && startedMs in 0L..(Long.MAX_VALUE - 1800000L))
+            require(publication == null || publication.matches(Regex("[0-9a-f]{32}")))
+            // Exclude only this expired or impossible interval, never the other
+            // computers. Count transport time against the server's remaining TTL.
+            val expires = strictInt(row.opt("expires")) ?: return null
+            if (expires !in 1L..253402300799L) return null
+            val remaining = expires * 1000L - serverTimeMs
+            if (remaining !in 1L..1800000L) return null
             fun hex(key: String, length: Int) = (row.get(key) as String).also {
                 require(it.length == length && it.matches(Regex("[0-9a-f]+")))
             }
@@ -49,7 +67,8 @@ internal data class BookRequest(
             require(raw.size == 65 && raw[0] == 4.toByte())
             val approved = row.has("blob")
             require(row.length() == if (approved) 7 else 4)
-            return BookRequest(hex("device", 16), hex("session", 32), key, number("expires"),
+            return BookRequest(hex("device", 16), hex("session", 32), key, expires,
+                publication, startedMs + remaining,
                 if (approved) BlobId(hex("blob", 64), number("size")) else null,
                 if (approved) hex("head", 64) else null)
         }
@@ -91,8 +110,8 @@ internal object DesktopBookBox {
     }
 
     fun seal(target: BookRequest, book: DesktopOriginal, hash: String,
-             key: ByteArray, confirmed: Boolean, now: Long): JSONObject {
-        require(confirmed && target.pending(now) && key.size == 32)
+             key: ByteArray, confirmed: Boolean, elapsedMs: Long): JSONObject {
+        require(confirmed && target.pending(elapsedMs) && key.size == 32)
         require(book.id.length == 32 && hash.matches(Regex("[0-9a-f]{64}")) && hash.startsWith(book.id))
         require(book.length in 1..DesktopBooks.limit(book.ext) && book.file.size <= DesktopBooks.CAP)
         val pair = KeyPairGenerator.getInstance("EC").apply {
@@ -122,6 +141,7 @@ internal object DesktopBookBox {
                 .toString().toByteArray()
             val box = try { encode(cipher.doFinal(fields)) } finally { fields.fill(0) }
             return target.command("allow").put("public", target.publicKey).put("expires", target.expires)
+                .put("publication", requireNotNull(target.publication))
                 .put("head", book.head).put("blob", book.file.id).put("size", book.file.size)
                 .put("peer", peer).put("nonce", encode(nonce)).put("box", box)
         } finally { wrapping.fill(0) }
