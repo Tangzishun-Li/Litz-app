@@ -115,7 +115,7 @@ def describe(stream, stem, fmt, size):
             meta.get("artist") or _safe(artist), meta.get("album", ""), fmt, size]
 
 
-def walk(roots, counters, deadline):
+def walk(roots, counters, deadline, markers=False):
     def skip(_):
         counters["skipped"] += 1
     for root in roots:
@@ -161,6 +161,10 @@ def walk(roots, counters, deadline):
                             skip(None)
                             continue
                         song = describe(stream, stem, fmt, info.st_size)
+                        if markers and root == roots[0] and info.st_size >= 1024:
+                            tag = re.fullmatch(r".+ - .+ \[([0-9a-f]{12})\]", stem)
+                            if tag:
+                                song.append(tag[1])
                     yield song
                 except OSError:
                     skip(None)
@@ -188,7 +192,7 @@ def publish(claim, token, call, roots=ROOTS):
         length = 0
 
     try:
-        for item in walk(roots, stats, time.monotonic() + 1680):
+        for item in walk(roots, stats, time.monotonic() + 1680, claim.get("markers") is True):
             if count + len(batch) >= limit:
                 stats["truncated"] = True
                 break

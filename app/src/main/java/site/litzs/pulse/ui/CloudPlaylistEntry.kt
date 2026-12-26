@@ -124,7 +124,7 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
                     else ""
                     "已添加 " + count + " 个入库任务" + label + "，可在任务里查看"
                 }
-                else "已在任务或入库记录中，未重复提交"
+                else "已有入库记录，未重复提交。若飞牛缺歌，请在「飞牛自动入库」核对文件。"
                 if (op == "queue") {
                     val keys = rows.map { it.key }.distinct()
                     submitted = submitted + keys
@@ -368,7 +368,8 @@ private fun ColumnScope.CloudSongs(
             finally { savingLike = false }
         }
     }
-    PlaylistFollow(api, card, chooseHistory = if (rows.isEmpty()) null else ({ picking = true }))
+    PlaylistFollow(api, card, chooseHistory = if (rows.isEmpty()) null else ({ picking = true }),
+        queued = { refresh++ })
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (issue.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
         Small(issue, Copper, Modifier.weight(1f), 3)

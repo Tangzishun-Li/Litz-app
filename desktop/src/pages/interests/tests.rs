@@ -319,6 +319,72 @@ fn invalid_archive_and_stopped_work_never_overwrite_the_store() {
 }
 
 #[test]
+fn stars_form_grows_with_the_window_and_stacks_in_narrow_views() {
+    let ctx = egui::Context::default();
+    crate::shell::configure(&ctx);
+    let mut store = Store::memory();
+    let mut page = Interests::default();
+    page.tick(&ctx, &mut cx(&mut store));
+    page.open_add(Source::Github);
+    page.user = "demo-gallery".into();
+    let id = egui::Id::new(("interest-user", &page.atlas.current));
+    for width in [1458., 720., 340.] {
+        let mut field = egui::Rect::NOTHING;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 720.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &mut cx(&mut store)));
+                // Read this frame's geometry before egui swaps its pass buffers.
+                let edit = ctx.read_response(id).unwrap();
+                field = edit.rect;
+                if width == 1458. {
+                    edit.request_focus();
+                } else {
+                    assert!(edit.has_focus());
+                }
+            },
+        );
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let button = text("预览公开 Stars");
+        let notes = text("公开访问");
+        assert!(field.height() >= 48.);
+        if width == 340. {
+            assert!(button.top() > field.bottom());
+            assert!((button.center().x - field.center().x).abs() < 3.);
+        } else {
+            assert!(
+                button.left() > field.right() && field.y_range().contains(button.center().y),
+                "{width}: {field:?} {button:?}"
+            );
+        }
+        if width == 1458. {
+            assert!(field.width() > 620. && notes.left() > button.right());
+        } else {
+            assert!(notes.top() > button.bottom());
+        }
+        assert_eq!(page.user, "demo-gallery");
+        assert!(page.job.is_none());
+    }
+}
+
+#[test]
 fn synthetic_views_cover_narrow_wide_and_dark_windows() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();
@@ -378,8 +444,10 @@ fn synthetic_views_cover_narrow_wide_and_dark_windows() {
         };
         page.reset_browser();
         render(&mut page, &mut store);
-        page.open_add(Source::Local);
-        render(&mut page, &mut store);
+        for source in [Source::Github, Source::Bili, Source::Local] {
+            page.open_add(source);
+            render(&mut page, &mut store);
+        }
         page.finish(&mut store, Event::Preview(import::parse(CSV, 1).unwrap()))
             .unwrap();
         render(&mut page, &mut store);
