@@ -7,6 +7,8 @@ mod paint;
 mod prefs;
 mod provision;
 mod settings;
+#[cfg(windows)]
+mod title_bar;
 
 use crate::shared::{Context, Store};
 use activity::Activity;
@@ -46,6 +48,8 @@ pub struct Shell {
     next_ledger: Instant,
     ledger_preview: Option<(String, String)>,
     quick_ledger: bool,
+    #[cfg(windows)]
+    custom_frame: bool,
     exit: Exit,
 }
 
@@ -82,6 +86,8 @@ impl Shell {
             next_ledger: Instant::now(),
             ledger_preview: None,
             quick_ledger: false,
+            #[cfg(windows)]
+            custom_frame: false,
             exit: Exit::Running,
         }
     }
@@ -278,6 +284,10 @@ impl Shell {
         true
     }
 
+    fn integrated_title(&self) -> bool {
+        cfg!(windows) && !self.prefs.native_title
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         if self.icon_links.failed() {
@@ -292,8 +302,12 @@ impl Shell {
         let before = self.prefs.clone();
         let previous = self.current;
         self.shortcuts(ctx);
+        #[cfg(windows)]
+        self.windows_header(ctx);
         self.sidebar(ctx);
-        self.top(ctx);
+        if !self.integrated_title() {
+            self.top(ctx);
+        }
         self.messages(ctx);
         if self.current != Page::Ledger
             && live(&self.store, Page::Ledger)
