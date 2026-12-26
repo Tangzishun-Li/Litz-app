@@ -93,27 +93,50 @@ internal object ArchiveCipher {
         try{
             ZipInputStream(src.buffered()).use { envelope->
                 require(envelope.nextEntry?.name==NAME)
-                val stream=DataInputStream(envelope)
-                val header=ByteArray(32).also{stream.readFully(it)}
-                require(header.copyOf(8).contentEquals(MAGIC.toByteArray()))
-                val key=choose(password,header,master)
-                var seq=0
-                var total=0L
-                target.outputStream().buffered().use { dst->
-                    while(true){
-                        ensureActive()
-                        val n=stream.readInt()
-                        require(n in 0..CHUNK && seq<Int.MAX_VALUE)
-                        total+=n
-                        require(total<=limit && total<=MAX)
-                        val data=ByteArray(n+16).also{stream.readFully(it)}
-                        val chunk=cipher(key,header,seq++,n,Cipher.DECRYPT_MODE).doFinal(data)
-                        if(n==0)break
-                        try{dst.write(chunk)}finally{chunk.fill(0)}
-                    }
-                }
-                require(stream.read()==-1 && envelope.nextEntry==null)
+                authenticate(DataInputStream(envelope), target, password, master, limit, Int.MAX_VALUE)
+                require(envelope.nextEntry==null)
             }
         } catch(t:Throwable) {target.delete();throw t}
+    }
+
+    // The single-book flow validates the ZIP directory before opening its entry.
+    // Reuse restore's tag checks and key selection. Never export the index key.
+    suspend fun openApprovalEntry(entry: InputStream, target: File, password: CharArray,
+                                  master: ByteArray?, limit: Long): ByteArray? =
+        withContext(Dispatchers.IO) {
+            try {
+                val key = authenticate(DataInputStream(entry), target, password, master, limit, 4096)
+                if (master != null) key.encoded else null
+            } catch (t: Throwable) {
+                target.delete()
+                throw t
+            }
+        }
+
+    private suspend fun authenticate(
+        stream: DataInputStream, target: File, password: CharArray, master: ByteArray?,
+        limit: Long, maxSegments: Int,
+    ): SecretKey {
+        val context = currentCoroutineContext()
+        val header=ByteArray(32).also{stream.readFully(it)}
+        require(header.copyOf(8).contentEquals(MAGIC.toByteArray()))
+        val key=choose(password,header,master)
+        var seq=0
+        var total=0L
+        target.outputStream().buffered().use { dst->
+            while(true){
+                context.ensureActive()
+                val n=stream.readInt()
+                require(n in 0..CHUNK && seq<maxSegments)
+                total+=n
+                require(total<=limit && total<=MAX)
+                val data=ByteArray(n+16).also{stream.readFully(it)}
+                val chunk=cipher(key,header,seq++,n,Cipher.DECRYPT_MODE).doFinal(data)
+                if(n==0)break
+                try{dst.write(chunk)}finally{chunk.fill(0)}
+            }
+        }
+        require(stream.read() == -1)
+        return key
     }
 }

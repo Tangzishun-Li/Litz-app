@@ -95,6 +95,16 @@ def _grant_list(value):
     return tuple(sorted(value))
 
 
+def _books_only(body):
+    # A positive capability handshake, not another data grant. Keep v2's
+    # existing empty set on disk so older devices and stores remain readable.
+    if "booksOnly" not in body:
+        return False
+    if body["booksOnly"] is not True or body.get("grants") != []:
+        raise InvalidGrant("invalid_fields")
+    return True
+
+
 def _is_v2(obj):
     return isinstance(obj, dict) and ("v" in obj or "grants" in obj)
 
@@ -318,7 +328,7 @@ def handle_link(root, raw):
             "revoke": {"v", "action", "device"},
         }[action]
         if action == "issue":
-            if not allowed <= set(body) or not set(body) <= allowed | {"replaceId"}:
+            if not allowed <= set(body) or not set(body) <= allowed | {"replaceId", "booksOnly"}:
                 raise InvalidGrant("invalid_fields")
         elif action == "cancel":
             if not allowed <= set(body) or not set(body) <= allowed | {"ticketId"}:
@@ -354,6 +364,7 @@ def handle_link(root, raw):
                     "pendingIds": sorted(
                         row["ticketId"] for row in state["pending"].values()
                         if "ticketId" in row),
+                    "bookRequests": True,
                     "legacy": active_legacy,
                     "devices": devices,
                     "supported": list(BASE), "extraSupported": list(EXTENDED),
@@ -364,6 +375,7 @@ def handle_link(root, raw):
                     _write_state(root, state)
                 return 200, reply
             if action == "issue":
+                books_only = _books_only(body)
                 grants = _grant_list(body.get("grants"))
                 if "netease" in grants and not state.get("netease", True):
                     return 403, _error("netease_disabled")
@@ -389,6 +401,8 @@ def handle_link(root, raw):
                 return 200, {
                     "v": 2, "code": code, "expiresAt": until,
                     "ticketId": ticket_id, "grants": list(grants),
+                    "bookRequests": True,
+                    **({"booksOnly": True} if books_only else {}),
                     "supported": list(BASE), "extraSupported": list(EXTENDED),
                     "sampleSupported": list(SAMPLE),
                     "unsupported": list(UNSUPPORTED),
@@ -430,7 +444,8 @@ def handle_pair(root, raw):
 
     try:
         body = _decode(raw)
-        if not (set(body) == {"v", "code", "grants"}
+        books_only = _books_only(body)
+        if not (set(body) - {"booksOnly"} == {"v", "code", "grants"}
                 and type(body.get("v")) is int and body["v"] == 2):
             raise InvalidGrant("invalid_fields")
         code = body.get("code")
@@ -465,6 +480,7 @@ def handle_pair(root, raw):
             return 200, {
                 "v": 2, "token": token, "device": device,
                 "grants": list(requested),
+                **({"booksOnly": True} if books_only else {}),
             }
     except InvalidGrant as exc:
         extra = {"unsupported": list(exc.unsupported)} if exc.unsupported else {}
