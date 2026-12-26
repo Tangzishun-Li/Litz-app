@@ -846,7 +846,7 @@ impl Insights {
             return;
         };
         tile(ui, |ui| {
-            sub(ui, format!("{} · 线路与容器", n.name));
+            sub(ui, format!("{} · 设备快照线路与容器", n.name));
             quiet(
                 ui,
                 format!(
@@ -869,7 +869,7 @@ impl Insights {
                     );
                     sub(ui, &r.name);
                     if n.selected == r.id {
-                        ui.label("设备快照线路");
+                        ui.label("当前线路");
                     }
                     if r.local {
                         ui.label("局域网");
