@@ -142,7 +142,7 @@ class FeatureJourneyTest {
         waitText("从手机开始")
         leave()
         waitText("搜索音乐")
-        tap("收藏馆")
+        tap("工具组")
         waitText("未固定到底部",true)
         ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("博客工作室"))
         tap("博客工作室")
