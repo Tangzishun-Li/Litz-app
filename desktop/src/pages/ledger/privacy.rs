@@ -240,6 +240,9 @@ impl Ledger {
         self.cloud_ops.pause();
         self.mirror = Default::default();
     }
+    pub(crate) fn search_blocked(&self) -> bool {
+        self.privacy.blocked()
+    }
     pub(super) fn protected(&self) -> bool {
         self.privacy.required
     }

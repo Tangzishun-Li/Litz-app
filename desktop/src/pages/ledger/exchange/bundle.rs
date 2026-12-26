@@ -220,6 +220,96 @@ fn portable_bill_keeps_its_day_across_time_zones() {
     );
 }
 
+#[test]
+fn portable_transfer_and_schedule_keep_both_accounts_without_a_display_category() {
+    let row = Row {
+        id: "transfer-example".into(),
+        kind: Kind::Transfer,
+        amount: 125_000,
+        currency: "CNY".into(),
+        native: Some(125_000),
+        at: DateTime::parse_from_rfc3339("2026-04-17T04:00:00Z")
+            .unwrap()
+            .to_utc(),
+        category: "转账".into(),
+        account: "合成现金".into(),
+        to_account: "合成银行卡".into(),
+        to_currency: String::new(),
+        to_amount: None,
+        tags: vec![],
+        note: String::new(),
+        no_stats: true,
+        no_budget: true,
+    };
+    let plan = local::Plan {
+        id: "transfer-plan".into(),
+        template: Row {
+            id: "transfer-template".into(),
+            ..row.clone()
+        },
+        cycle: 2,
+        interval: 2,
+        anchor: NaiveDate::from_ymd_opt(2099, 1, 31).unwrap(),
+        until: None,
+        clock: "09:30".into(),
+        index: 0,
+        enabled: true,
+    };
+    let mut source = LocalBook {
+        rows: vec![row],
+        plans: vec![plan],
+        ..Default::default()
+    };
+    source.adopt_labels().unwrap();
+    let portable = Book::from_local(&source).unwrap();
+    assert!(portable.entries[0].category.is_empty());
+    assert!(portable.schedules[0].template.category.is_empty());
+    let mut entry = source.rows[0].clone();
+    entry.kind = Kind::Expense;
+    assert_eq!(entry.portable_category(), "转账");
+
+    for android in [false, true] {
+        let mut data = serde_json::to_value(&portable).unwrap();
+        let caption = if android { "" } else { "转账" };
+        data["entries"][0]["category"] = serde_json::json!(caption);
+        data["schedules"][0]["template"]["category"] = serde_json::json!(caption);
+        if android {
+            // Android derives target currency from the wallet and the clock from the template.
+            data["entries"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("toCurrency");
+            let schedule = &mut data["schedules"][0];
+            schedule["template"]
+                .as_object_mut()
+                .unwrap()
+                .remove("toCurrency");
+            for key in ["originalAnchor", "cursor", "clock"] {
+                schedule.as_object_mut().unwrap().remove(key);
+            }
+        }
+        let decoded: Book = serde_json::from_value(data).unwrap();
+        let (book, _) = decoded.restore("restored".into(), android).unwrap();
+        for value in [&book.rows[0], &book.plans[0].template] {
+            assert_eq!(value.account, "合成现金");
+            assert_eq!(value.to_account, "合成银行卡");
+            assert_eq!(value.received_currency(), "CNY");
+            assert_eq!(value.received(), 125_000);
+            assert!(value.no_stats && value.no_budget && value.category.is_empty());
+        }
+        assert!(!book.plans[0].enabled);
+        assert_eq!(book.plans[0].interval, 2);
+        assert_eq!(book.plans[0].next(), source.plans[0].next());
+    }
+
+    let yaml = super::config_out::export_yaml(&source).unwrap();
+    assert_eq!((yaml.counts.plans, yaml.counts.skipped), (1, 0));
+    let text = std::str::from_utf8(&yaml.bytes).unwrap();
+    let (_, transfer) = text.split_once("recurring_transactions:").unwrap();
+    assert!(transfer.contains("to_account_name") && !transfer.contains("category_name"));
+    assert_eq!(source.rows[0].category, "转账");
+}
+
 impl Entry {
     fn from_local(row: &Row, book: &LocalBook) -> Self {
         Self {
@@ -234,7 +324,7 @@ impl Entry {
                 .to_string(),
             instant: Some(row.at),
             base_amount: row.base(&book.currency),
-            category: row.category.clone(),
+            category: row.portable_category().to_owned(),
             account: row.account.clone(),
             to_account: row.to_account.clone(),
             to_amount: if row.kind == Kind::Transfer {
@@ -265,6 +355,7 @@ impl Entry {
         }
         let transfer = self.kind == Kind::Transfer;
         let target = if transfer {
+            require(self.category.is_empty() || self.category == "转账", BAD)?;
             let account = book.account(&self.to_account).ok_or("转入账户缺失。")?;
             require(
                 self.to_currency
@@ -307,7 +398,11 @@ impl Entry {
             currency: self.currency,
             native: Some(self.base_amount),
             at,
-            category: self.category,
+            category: if transfer {
+                String::new()
+            } else {
+                self.category
+            },
             account: self.account,
             to_account: self.to_account,
             to_amount: transfer.then_some(self.to_amount),
