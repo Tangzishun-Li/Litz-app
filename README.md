@@ -18,13 +18,15 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**安卓升级到 [5.3.13](docs/releases/5.3.13.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.13.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本；升级前请先看[备份范围](docs/privacy.md)，回退前先备份并保留 5.3.12 安装包和资料。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+**安卓升级到 [5.3.14](docs/releases/5.3.14.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.14.apk` 直接覆盖安装。5.3.13 正式版和 5.3.14-preview.1 都可以直接升级。请保留原应用、绑定和资料，升级前先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍在原手机，通用 ZIP 不含这些档案。
+
+**蜜蜂记账**　手机和电脑可以分别管理多本账、查看日历收支、设置预算和周期记账。按需开启[跨端加密流水同步](docs/beecount.md#跨端加密流水同步)。从桌面单账本升级后，首次保存会改用多账本格式。只支持单账本的旧版无法读取，请先看[升级与回滚](desktop/docs/ledger.md#升级与回滚)。
 
 **为什么没收到提醒？**　在 RSS、AI 额度和巡检的提醒设置中展开「提醒记录」，就能看到最近一次处理的时间和原因。巡检超过 90 分钟没有新报告会提示断报，设备仍保留上次采样。
 
 **这台电脑能看什么？**　新版服务支持逐台设备选择同步内容和只读权限。原绑定保留原范围。切换账号时，本机待同步的更改会留在原账号下。音乐收藏时也能看清保存位置，取消本机收藏不影响网易云红心。
 
-**桌面预览版 5.3.13-preview.1**　Windows 和 Mac 可在「同步与互传」核对权限。播放栏、RSS 篇数和设备详情也做了调整。Windows x64 包未做发布者签名，Apple 芯片 Mac 需要 macOS 14 或更高版本，使用临时签名且未经公证。[查看桌面版说明](desktop/README.md) · [查看服务升级要求](docs/grants.md)
+**桌面预览版 5.3.14-preview.2**　Windows 和 Mac 可点开设备查看巡检、备份和 NAS，音乐播放页能展开队列、切换歌词视图。Windows x64 包未做发布者签名，Apple 芯片 Mac 需要 macOS 14 或更高版本，使用临时签名且未经公证。[查看桌面版说明](desktop/README.md) · [查看服务升级要求](docs/grants.md)
 
 **四款橘猫图标**　默认「搓手手」，另有「捧花」「听音乐」「伸懒腰」。手机在 **设置 → 外观与说明 → 应用图标** 切换；Windows 和 Mac 桌面预览版在 **设置 → 常规 → 外观 → 应用图标** 切换；独立 Mac 菜单栏版在 **设置菜单栏 → 应用图标** 切换。选择仅对当前设备生效，不需要网络或账号；启动底图、通知剪影、快捷方式与程序坞的生效边界见 [5.3.12 发布说明](docs/releases/5.3.12.md)。
 
@@ -59,7 +61,7 @@
 
 </details>
 
-[上一版的改动](docs/releases/5.3.12.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
+[上一版的改动](docs/releases/5.3.13.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
 
 **切换预览**　在 **设置 → 应用更新 → 模块预览 → 查看预览版** 手动查询。每次只能安装一个版本，同批的四个预览可以互切。装上 5.3.0 或更新的正式版后仍可查看这些预览，不能再用旧预览覆盖。详见[预览说明与验证记录](docs/preview-updates.md)。
 
@@ -283,7 +285,7 @@
 | 阅读 | 文件夹与收藏、云端书库、目录、搜索、批注、书签、阅读记录、规则订阅、书源和桌面续读。TXT 使用中文原生排版，EPUB 使用 Readium 解析 | 本地文件可离线阅读。联网书源按需添加 |
 | 设备与电脑通道 | 负载曲线、只读进程快照、内存和磁盘、阈值、设备分组、卡片选择。电脑通道可独立关闭 | 自建服务与自有主机采集器。远程桌面另装 RustDesk |
 | [电脑快捷操作](#从手机或-mac-操作-windows-电脑) | 查询状态、启动已有的 RustDesk 服务、切换 Bettbox 模式 | Tailscale 和单独授权的 Windows 电脑助手 |
-| [蜜蜂记账](docs/beecount.md) | 查看收支、租金流水、账户和预算，预览并确认一笔收入或支出 | 自建 BeeCount Cloud 和独立令牌。仅 Android 支持 |
+| [蜜蜂记账](docs/beecount.md) | 管理多本账、查看收支和预算、预览并确认记账 | Android、Windows 和 Mac 均可离线使用本机账本。连接 BeeCount Cloud 需另行授权 |
 | 兴趣馆 | 公开收藏、系统分享、专题、跨年回顾和项目版本动态 | 支持本地清单。平台访问受公开范围和服务限流影响 |
 | RSS | 浏览最新文章、阅读图文、打开时补全短文、标记、发现、简报与文章卡。保留服务诊断、视频订阅和刷新计划 | 本地账号可独立订阅。远端可选 FreshRSS、Google Reader 兼容服务或 Fever。维护功能按网关能力提供 |
 | 节点管理 | 多份订阅的余量、手动到期日、提醒、复制和组合卡片。[自有节点与双行流量卡](docs/owned-nodes.md)可同时查看两台节点的今日用量 | 订阅用量依赖服务商响应头。自有节点依赖已绑定服务提供的汇总 |

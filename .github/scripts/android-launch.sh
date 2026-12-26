@@ -74,6 +74,11 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUIT
     }
     case "${FROM_PREVIEW:-default}" in
         default) ;;
+        integrated)
+            [[ "$SUITE" == signed ]]
+            preview_info=$(python3 -B .github/scripts/release_history.py integrated-prior "$version" "$code")
+            read -r predecessor digest <<< "$preview_info"
+            ;;
         cycle)
             [[ "$SUITE" == signed && "$version:$code" == 5.2.4-music:38 ]]
             echo "$(preview_digest music)  out/test/release.apk" | sha256sum -c -

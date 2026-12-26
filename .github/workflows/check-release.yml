@@ -11,7 +11,7 @@ on:
       from_preview:
         description: Choose a predecessor for v5.3.x or cycle for v5.2.4-music
         type: choice
-        options: [default, music, reader, interests, rss, cycle]
+        options: [default, integrated, music, reader, interests, rss, cycle]
         default: default
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
   check:
     if: github.repository == 'Tangzishun-Li/Litz-app' && inputs.tag != 'preview-matrix' && inputs.tag != 'preview-to-stable'
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 30
     env:
       PUBLIC_TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
@@ -60,6 +60,13 @@ jobs:
           HOSTED_RUNNER: ${{ runner.environment }}
           SUITE: signed
           FROM_PREVIEW: ${{ inputs.from_preview }}
+        run: bash .github/scripts/android-launch.sh
+      - name: Verify the signed integrated preview on a second clean offline device
+        if: steps.assets.outputs.install == 'true' && env.PUBLIC_TAG == 'v5.3.14' && (github.event_name == 'release' || inputs.from_preview == 'default')
+        env:
+          HOSTED_RUNNER: ${{ runner.environment }}
+          SUITE: signed
+          FROM_PREVIEW: integrated
         run: bash .github/scripts/android-launch.sh
   previews:
     if: github.repository == 'Tangzishun-Li/Litz-app' && github.event_name == 'workflow_dispatch' && (inputs.tag == 'preview-matrix' || inputs.tag == 'preview-to-stable')

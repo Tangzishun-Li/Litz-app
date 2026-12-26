@@ -96,7 +96,7 @@ def apple_bundle(tmp, stage, executable, version):
         "CFBundleIdentifier": "site.litzs.desktop.preview",
         "CFBundleExecutable": "Litz", "CFBundleIconFile": "Litz.icns",
         "CFBundleInfoDictionaryVersion": "6.0", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": version.split("-")[0], "CFBundleVersion": "1",
+        "CFBundleShortVersionString": version.split("-")[0], "CFBundleVersion": version.rsplit(".", 1)[1],
         "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",
         "NSLocalNetworkUsageDescription": "经你确认后与局域网设备互传文件，连接自己的媒体库和电脑。",
@@ -119,7 +119,7 @@ def build(dist, target):
     require(not dist.exists() or not any(dist.iterdir()), "Use an empty output folder")
     dist.mkdir(parents=True, exist_ok=True)
     version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text("utf8"), re.M)[1]
-    require(re.fullmatch(r"\d+\.\d+\.\d+-preview\.\d+", version), "Invalid preview version")
+    require(re.fullmatch(r"\d+\.\d+\.\d+-preview\.[1-9]\d{0,3}", version), "Invalid preview version")
     revision = capture("git", "rev-parse", "HEAD")
     require(re.fullmatch("[0-9a-f]{40}", revision), "Missing revision")
     binary = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / (
@@ -166,6 +166,9 @@ def build(dist, target):
             run("ditto", "-x", "-k", archive, extracted)
             app = extracted / "Litz Desktop/Litz Desktop.app"
             run("codesign", "--verify", "--deep", "--strict", app)
+            info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+            require(info["CFBundleShortVersionString"] + "-preview." + info["CFBundleVersion"] == version,
+                    "Unexpected Mac preview version")
             packaged = app / "Contents/MacOS/Litz"
             require((app / "Contents/Resources/Litz.icns").stat().st_size > 0, "Missing app icon")
         else:

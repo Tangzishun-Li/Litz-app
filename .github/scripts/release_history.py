@@ -24,6 +24,7 @@ STABLE = {
     "5.3.11": (50, "5.3.10", "c09776b8259a7e1878e1230365fc7dd07bbfb7df005c743bbf98fc75b3840540"),
     "5.3.12": (51, "5.3.11", "e347c1cb5a6498839d337a51c5bfdccf25a667a57fd5172e2f437f508cab2823"),
     "5.3.13": (52, "5.3.12", "3f50cc3ddd773aa324495823669c11b99b2421d0501882978d9399ddeb417cf0"),
+    "5.3.14": (54, "5.3.13", "61a83cc85f1dc3d878b8f8568bb31fa82e08c8c4918c10e43f99db3b1bbccf04"),
 }
 # 5.3.7 was signed for local testing only. Never fetch it as a public upgrade source.
 TRIALS = {
@@ -44,6 +45,23 @@ def version_row(version, code):
     if not row or str(row[0]) != str(code):
         raise ValueError("Unexpected release name or versionCode. Check release_history.py")
     return row
+
+
+# A preview's normal history row pins its predecessor, not the preview APK.
+SIGNED_PREVIEWS = {
+    "5.3.14-preview.1": "fa3023125187c9d9644c9110538c7831dcdbbdb26d664fcd3836c8125d5308a2",
+}
+
+
+def integrated_prior(version, code):
+    target = version_row(version, code)
+    name = version + "-preview.1"
+    digest = SIGNED_PREVIEWS.get(name, "")
+    source = INTEGRATED.get(name)
+    if (version not in STABLE or not source or source[0] >= target[0] or
+            source[1:] != target[1:] or not re.fullmatch("[0-9a-f]{64}", digest) or digest == source[2]):
+        raise ValueError("Missing signed integrated preview for this release")
+    return name, digest
 
 
 def apk_identity(first_line):
@@ -104,5 +122,7 @@ if __name__ == "__main__":
         print(*preview_target(Path(path).read_text(encoding="utf-8").splitlines()[0]))
     elif command == "prior":
         print(*version_row(*args)[1:])
+    elif command == "integrated-prior":
+        print(*integrated_prior(*args))
     else:
-        raise SystemExit("Expected apk, preview-target or prior")
+        raise SystemExit("Expected apk, preview-target, prior or integrated-prior")
