@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
@@ -27,8 +28,10 @@ internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
     var endpoint by remember { mutableStateOf(preferences.getString("site",null) ?: ServiceProfile.previous("blog")) }
     val phoneSite=if(settings.servicesReady && settings.pairing?.url==PhoneIdentity.HUB) BlogStudio.phoneSite() else null
     LaunchedEffect(phoneSite){ if(endpoint.isBlank() && phoneSite!=null) endpoint=phoneSite }
-    var session by remember { mutableStateOf(BlogStudio.active) }
-    var articles by remember { mutableStateOf(emptyList<Article>()) }
+    val session by BlogStudio.session.collectAsStateWithLifecycle()
+    var documents by remember { mutableStateOf<Pair<BlogStudio, List<Article>>?>(null) }
+    val articles = documents?.takeIf { it.first === session }?.second.orEmpty()
+    var topics by remember { mutableStateOf(false) }
     var local by remember { mutableStateOf(emptyList<Article>()) }
     var editing by remember { mutableStateOf<Article?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -46,13 +49,12 @@ internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
             catch(e:Exception){
                 error=(e as? StudioError)?.message ?: "无法连接工作室，请检查 HTTPS 域名和网络"
             } finally {
-                session=BlogStudio.active
-                if(session==null)articles=emptyList()
+                if(BlogStudio.active==null)documents=null
                 busy=false
             }
         }
     }
-    fun reload()=attempt{articles=session?.articles().orEmpty()}
+    fun reload()=attempt{session?.let { documents = it to it.articles() }}
     LaunchedEffect(active,renew) {if(active)local=Drafts.list(ctx)}
     LaunchedEffect(active) {if(active && session!=null) reload()}
     LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -71,8 +73,8 @@ internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
             Spacer(Modifier.height(16.dp))
             if (session==null && phoneSite!=null) {
                 Button(onClick={ attempt {
-                    articles=BlogStudio.connectPhone(ctx)
-                    session=BlogStudio.active
+                    val rows = BlogStudio.connectPhone(ctx)
+                    BlogStudio.active?.let { documents = it to rows }
                 } },enabled=!busy,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(Foam,Navy)) {
                     Text("用已绑定手机连接博客")
                 }
@@ -87,6 +89,11 @@ internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
         }}
         if(busy)item {LinearProgressIndicator(Modifier.fillMaxWidth())}
         if(error.isNotEmpty()&&!login)item {Notice(error,true)}
+        item {
+            Shortcut(Mark.GRID, "选题工作台", "GitHub Repo Insight  ·  收藏、试用和下期名单", Tide, SoftSea) {
+                if (!busy) topics = true
+            }
+        }
         if(local.isNotEmpty()||articles.isNotEmpty())item{
             OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,shape=RoundedCornerShape(18.dp),
                 leadingIcon={Glyph(Mark.SEARCH)},placeholder={Text("搜索标题、链接名或目录")})
@@ -113,6 +120,7 @@ internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
             }
         } else item { Small("可连接支持 Studio 接口的站点。文章直接发送给你登录的站点。关闭模块后退出会话，本机副本仍会保留。",lines=4) }
     }
+    if (active && topics) TopicDesk { topics = false }
     if(login){
         var pwd by remember { mutableStateOf("") }
         var code by remember { mutableStateOf("") }
@@ -129,9 +137,8 @@ internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
                     try{studio.login(pwd,code)}finally{pwd="";code=""}
                     endpoint=studio.site
                     preferences.edit().putString("site",studio.site).apply()
-                    session=studio
                     login=false
-                    articles=studio.articles()
+                    documents = studio to studio.articles()
                 }},enabled=!busy&&endpoint.isNotBlank()&&pwd.isNotEmpty()){Text(if(busy)"正在连接" else "登录")}
             }
         }

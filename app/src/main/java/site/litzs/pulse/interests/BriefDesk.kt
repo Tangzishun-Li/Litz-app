@@ -31,6 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.Part
+import site.litzs.pulse.data.LocalParts
+import site.litzs.pulse.data.TopicDraft
 import site.litzs.pulse.data.RssRequests
 import site.litzs.pulse.data.SettingsRepository
 import site.litzs.pulse.rss.BRIEF_FEED_TITLE
@@ -71,6 +73,12 @@ internal fun BriefDesk(
     var busy by remember { mutableStateOf(false) }
     var original by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
+    var topic by remember(document.account, document.entryId) { mutableStateOf<TopicDraft?>(null) }
+    val canPlan = Part.BLOG in LocalParts.current
+    fun plan(item: BriefItem) {
+        if (accountCurrent() && Part.INTERESTS.enabled(c) && Part.READ_YOU.enabled(c) && Part.BLOG.enabled(c))
+            TopicSources.repo(item.repo)?.let { topic = TopicDraft(it, TopicSource.RADAR) }
+    }
     val accountRevision by ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
     val briefSession = session?.takeIf { it.account == document.account }
     val mediaAccountCurrent: () -> Boolean =
@@ -340,6 +348,7 @@ internal fun BriefDesk(
                                 style = readingStyle,
                                 onSave = { record(row, pick, true) },
                                 onIgnore = { record(row, pick, false) },
+                                onPlan = if (canPlan) ({ plan(row) }) else null,
                             )
                         }
                     }
@@ -376,6 +385,7 @@ internal fun BriefDesk(
                                     style = readingStyle,
                                     onSave = { record(row, picks[row.key], true) },
                                     onIgnore = { record(row, picks[row.key], false) },
+                                    onPlan = if (canPlan) ({ plan(row) }) else null,
                                 )
                             }
                         }
@@ -384,6 +394,8 @@ internal fun BriefDesk(
             }
         }
     }
+    if (canPlan) topic?.let { TopicDesk(it) { topic = null } }
+    LaunchedEffect(canPlan) { if (!canPlan) topic = null }
     if (help) {
         AlertDialog(
             onDismissRequest = { help = false },
@@ -416,6 +428,7 @@ private fun BriefCard(
     style: ReadingStyle,
     onSave: () -> Unit,
     onIgnore: () -> Unit,
+    onPlan: (() -> Unit)?,
 ) {
     val c = LocalContext.current
     val display = if (item.kind == BriefItemKind.REPOSITORY) item.repo else item.title
@@ -502,6 +515,10 @@ private fun BriefCard(
                     .semantics { contentDescription = "忽略 $display" },
                 enabled = !busy && disposition != BriefDisposition.IGNORED,
             ) { Text(if (disposition == BriefDisposition.IGNORED) "已忽略" else "忽略") }
+            if (onPlan != null && item.kind == BriefItemKind.REPOSITORY)
+                TextButton(onPlan, Modifier.heightIn(min = 48.dp).testTag("brief-plan-$index"), enabled = !busy) {
+                    Text("加入选题")
+                }
         }
     }
 }

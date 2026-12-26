@@ -52,6 +52,8 @@ groups["transport17"] += " ReadingPerformanceTest#previewOnTheRealPageThenResetC
 groups["transport17"] += " ReadingPerformanceTest#keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter"
 groups["transport17"] += " ReadingPerformanceTest#compactEditionPickerKeepsMatchAndActionsAtReducedHeight"
 groups["transport17"] += " LanExchangeTest"
+groups["transport17"] += " RepoTopicTest"
+groups["tools"] += " RepoTopicTest"
 
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.

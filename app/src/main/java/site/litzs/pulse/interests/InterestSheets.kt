@@ -19,6 +19,9 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import site.litzs.pulse.data.LocalParts
+import site.litzs.pulse.data.Part
+import site.litzs.pulse.data.TopicDraft
 import site.litzs.pulse.ui.*
 
 @Composable
@@ -258,6 +261,10 @@ private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
     }
     val valid = groups.size <= 20 && groups.all { it.length <= 40 } && title.isNotBlank()
     val github = item.origin == Origin.GITHUB
+    val repo = if (github && saved && !item.key.startsWith("past:") && Part.BLOG in LocalParts.current)
+        TopicSources.repo(item.url) else null
+    var planning by remember(item) { mutableStateOf(false) }
+    if (planning && repo != null) TopicDesk(remember(repo) { TopicDraft(repo, TopicSource.STARS) }) { planning = false }
     fun open(suffix: String = "") {
         val normal = ShareLinks.parse(item.url, item.imported)
         if (normal == null || normal.key != item.key) {
@@ -285,6 +292,9 @@ private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
                 OutlinedButton(onClick = { open() }) { Text(if (github) "仓库与 README" else "打开原文") }
                 if (github) OutlinedButton(onClick = { open("/releases") }) { Text("版本发布页") }
             }
+        }
+        if (repo != null) OutlinedButton({ planning = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("加入选题工作台")
         }
         PanelBox(color = Paper, pad = 13) {
             if (saved) {
