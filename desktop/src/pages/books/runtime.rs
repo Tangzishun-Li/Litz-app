@@ -636,6 +636,7 @@ impl Cache {
 #[derive(Clone)]
 pub(crate) enum Picture {
     Archive(Arc<Vec<u8>>, String),
+    Pdf(super::pdf::Pages, usize),
     Cover(Cache, String),
     Online(Url, Cache),
 }
@@ -644,6 +645,15 @@ impl Picture {
     fn load(self, cancel: Cancel, large: bool) -> Result<ColorImage, String> {
         let size = if large { 1800 } else { 240 };
         match self {
+            Picture::Pdf(pages, page) => {
+                cancel.check()?;
+                let image = pages.render(page, size)?;
+                cancel.check()?;
+                Ok(ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                ))
+            }
             Picture::Archive(bytes, member) => {
                 decode_bitmap(&content::picture(&bytes, &member)?, size)
             }
@@ -702,6 +712,15 @@ pub(crate) struct Pictures {
 }
 
 impl Pictures {
+    pub(super) fn unreadable(&self, key: &str) -> bool {
+        self.textures
+            .iter()
+            .any(|(id, texture)| id.strip_prefix("true/") == Some(key) && texture.is_none())
+    }
+    pub(super) fn retry(&mut self, key: &str) {
+        self.textures
+            .retain(|(id, texture)| id.strip_prefix("true/") != Some(key) || texture.is_some());
+    }
     pub fn reset(&mut self) {
         *self = Self::default();
     }

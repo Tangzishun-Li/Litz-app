@@ -1,5 +1,6 @@
 mod flow;
 mod formatting;
+pub(super) mod illustrated;
 mod notes;
 use super::{
     content::Document,
@@ -38,6 +39,7 @@ pub(super) struct Session {
     last_tick: i64,
     notes: notes::Notes,
     flow: flow::Flow,
+    images: illustrated::Viewer,
     style: formatting::Editor,
     search_options: formatting::Query,
     jump_byte: usize,
@@ -83,6 +85,7 @@ impl Session {
             last_tick: now_ms(),
             notes: Default::default(),
             flow: Default::default(),
+            images: Default::default(),
             style: Default::default(),
             search_options: Default::default(),
             jump_byte: book.position.anchor.map_or(0, |a| a.1),
@@ -159,6 +162,7 @@ impl Session {
             self.searched = false;
         }
         self.speech.stop();
+        self.images.ready = false;
         self.visible_line = 0;
         self.jump_byte = 0;
         self.flow.reset();
@@ -175,6 +179,13 @@ impl Session {
         self.follow_toc = true;
     }
     fn turn(&mut self, dir: i32, h: f32) -> bool {
+        if self.images.enabled
+            && (self.extent <= 1.
+                || dir > 0 && self.fraction >= 0.999
+                || dir < 0 && self.fraction <= 0.001)
+        {
+            return self.flip_images(dir);
+        }
         if self.flow.active() {
             if self.flow.advance(dir) {
                 self.moved = true;
@@ -318,6 +329,9 @@ impl Session {
                 }
             }
             Panel::Marks => self.marks(ui, book, changes),
+            Panel::Display if illustrated::applies(book) => {
+                illustrated::panel(ui, book, prefs, changes)
+            }
             Panel::Display => {
                 let old = prefs.clone();
                 crate::scroll::vertical()
@@ -472,6 +486,8 @@ impl Session {
         let prefs = &mut current;
         let now = now_ms();
         let initial = (self.page, self.fraction);
+        let drawing = illustrated::applies(book);
+        self.images.enabled = drawing;
         self.reflowed = false;
         if self.deferred_turn != 0 {
             let dir = std::mem::take(&mut self.deferred_turn);
@@ -508,6 +524,14 @@ impl Session {
                     (Panel::Marks, "书签"),
                     (Panel::Display, "排版"),
                 ] {
+                    if drawing && p == Panel::Search {
+                        continue;
+                    }
+                    let title = if drawing && p == Panel::Display {
+                        "看图设置"
+                    } else {
+                        title
+                    };
                     if ui.selectable_label(self.panel == p, title).clicked() {
                         self.toggle(p);
                     }
@@ -521,7 +545,10 @@ impl Session {
                 self.focus = !self.focus;
                 self.panel = Panel::Closed;
             }
-            if !self.focus {
+            if !self.focus && drawing {
+                illustrated::toolbar(ui, book, changes);
+            }
+            if !self.focus && !drawing {
                 if ui.available_size_before_wrap().x < 100. {
                     ui.end_row();
                 }
@@ -548,15 +575,19 @@ impl Session {
                 ui.ctx().request_repaint();
             }
             if book.kind != "CBZ" {
-                if ui.available_size_before_wrap().x < 145. {
-                    ui.end_row();
+                if book.kind == "PDF" {
+                    ui.weak("PDF");
+                } else {
+                    if ui.available_size_before_wrap().x < 145. {
+                        ui.end_row();
+                    }
+                    self.speech.toolbar(
+                        ui,
+                        &self.doc.chapters[self.page].lines,
+                        self.visible_line,
+                        preview,
+                    );
                 }
-                self.speech.toolbar(
-                    ui,
-                    &self.doc.chapters[self.page].lines,
-                    self.visible_line,
-                    preview,
-                );
             }
             if prefs.auto_turn > 0 && ui.button("暂停翻页").clicked() {
                 prefs.auto_turn = 0;
@@ -568,7 +599,11 @@ impl Session {
         self.speech.feedback(ui);
         ui.add_space(8.);
         if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
-            self.panel = Panel::Search;
+            self.panel = if drawing {
+                Panel::Chapters
+            } else {
+                Panel::Search
+            };
             self.focus = false;
             self.focus_find = true;
         }
@@ -577,13 +612,22 @@ impl Session {
             && !ui.ctx().memory(|m| m.any_popup_open())
         {
             let dir = ui.input(|i| {
+                let reverse = drawing && book.illustrated.rtl;
                 if i.key_pressed(Key::PageDown)
-                    || i.key_pressed(Key::ArrowRight)
+                    || i.key_pressed(if reverse {
+                        Key::ArrowLeft
+                    } else {
+                        Key::ArrowRight
+                    })
                     || i.key_pressed(Key::Space) && !i.modifiers.shift
                 {
                     1
                 } else if i.key_pressed(Key::PageUp)
-                    || i.key_pressed(Key::ArrowLeft)
+                    || i.key_pressed(if reverse {
+                        Key::ArrowRight
+                    } else {
+                        Key::ArrowLeft
+                    })
                     || i.key_pressed(Key::Space) && i.modifiers.shift
                 {
                     -1
@@ -596,6 +640,7 @@ impl Session {
             }
         }
         if prefs.auto_turn > 0
+            && (!drawing || self.images.ready)
             && self.panel == Panel::Closed
             && !ui.ctx().wants_keyboard_input()
             && !ui.ctx().memory(|m| m.any_popup_open())
@@ -677,6 +722,10 @@ impl Session {
         );
         let mut toggle = false;
         ui.horizontal_wrapped(|ui| {
+            if drawing {
+                self.image_footer(ui, book, &shown, &mut toggle);
+                return;
+            }
             if ui
                 .add_enabled(self.page > 0, egui::Button::new("上一节"))
                 .clicked()
@@ -790,6 +839,7 @@ impl Session {
                 && ui.input(|i| i.focused)
                 && (!panel_open || !narrow)
                 && (book.web.is_none() || !self.doc.chapters[self.page].lines.is_empty())
+                && (!drawing || self.images.ready)
                 && book.record_time(now, elapsed / 1000)
             {
                 changes.dirty = true;
@@ -838,6 +888,10 @@ impl Session {
         } else {
             Color32::from_rgb(34, 45, 61)
         };
+        if illustrated::applies(book) {
+            self.draw_images(ui, book, prefs, pictures, height, fill);
+            return;
+        }
         if self.paged(ui, book, prefs, height, fill, ink, dark) {
             return;
         }

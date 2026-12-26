@@ -202,7 +202,7 @@ impl Flow {
             )
         }
     }
-    fn wheel(&mut self, ui: &egui::Ui, r: Rect, enabled: bool) -> i32 {
+    pub(super) fn wheel(&mut self, ui: &egui::Ui, r: Rect, enabled: bool) -> i32 {
         if !enabled
             || !ui.rect_contains_pointer(r)
             || ui.ctx().wants_keyboard_input()

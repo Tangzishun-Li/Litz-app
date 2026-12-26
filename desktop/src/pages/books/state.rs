@@ -77,7 +77,7 @@ fn section(id: &str, kind: &str, d: &Document, page: usize) -> String {
             &digest(format!("{}|{}|{}|{}", id, d.chapters.len(), page, leaf.title).as_bytes())
                 [..32]
         ),
-        "EPUB" | "CBZ" if safe_section(&leaf.key) => leaf.key.clone(),
+        "EPUB" | "CBZ" | "PDF" if safe_section(&leaf.key) => leaf.key.clone(),
         _ => String::new(),
     }
 }
@@ -110,6 +110,8 @@ pub(super) struct Book {
     pub cover: String,
     #[serde(skip_serializing_if = "super::journal::Activity::empty")]
     pub activity: super::journal::Activity,
+    #[serde(skip_serializing_if = "super::reader::illustrated::Options::plain")]
+    pub illustrated: super::reader::illustrated::Options,
     pub added: i64,
     pub seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
