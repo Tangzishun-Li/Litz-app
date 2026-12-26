@@ -477,10 +477,40 @@ class BeeJourneyTest {
         val image = syntheticPhoto(1500)
         val sample = localLibrary(hidden = false).active
         val book = sample.copy(entries = listOf(sample.entries.single().copy(receipt = image)))
-        val group = attachmentPackage(book.attachmentZip().inputStream(), book).groups.single()
+        val zip = book.attachmentZip()
+        val group = attachmentPackage(zip.inputStream(), book).groups.single()
         assertEquals(0, group.invalid)
         assertEquals(0, group.converted)
         assertEquals(image, group.images)
+
+        val empty = attachmentPackage(zip.inputStream(), sample).groups.single()
+        assertEquals(0, empty.matched)
+        assertEquals(0, empty.invalid)
+        assertEquals(0, empty.converted)
+        assertEquals(image, empty.images)
+    }
+
+    @Test fun attachmentArchiveConvertsOversizeAndCommentedJpegButKeepsExactLimit() {
+        val sample = localLibrary(hidden = false).active
+        val image = syntheticPhoto(BEE_RECEIPT_MAX_EDGE)
+        val bytes = Base64.decode(image.data, Base64.NO_WRAP)
+        val comment = "synthetic-private-comment".toByteArray()
+        val marker = byteArrayOf(0xff.toByte(), 0xfe.toByte(), 0, (comment.size + 2).toByte()) + comment
+        val annotated = bytes.copyOfRange(0, 2) + marker + bytes.copyOfRange(2, bytes.size)
+        val tagged = BeeReceipt("image/jpeg", Base64.encodeToString(annotated, Base64.NO_WRAP))
+        val oversized = syntheticPhoto(BEE_RECEIPT_MAX_EDGE + 2)
+        val row = sample.entries.single().copy(receipt = image.copy(extra = listOf(tagged, oversized)))
+        val zip = sample.copy(entries = listOf(row)).attachmentZip()
+        val group = attachmentPackage(zip.inputStream(), sample).groups.single()
+        assertEquals(0, group.invalid)
+        assertEquals(2, group.converted)
+        val images = requireNotNull(group.images).images()
+        assertEquals(3, images.size)
+        assertEquals(image, images.first())
+        assertNotEquals(tagged, images[1])
+        val normalized = Base64.decode(images[1].data, Base64.NO_WRAP)
+        assertFalse(normalized.toString(Charsets.ISO_8859_1).contains("synthetic-private-comment"))
+        assertNotEquals(oversized, images.last())
     }
 
     @Test fun lockedSessionDropsFullScreenReceiptBeforeAnotherImageCanAppear() {
