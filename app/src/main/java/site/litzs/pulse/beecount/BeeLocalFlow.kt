@@ -124,7 +124,7 @@ internal fun LocalDetail(ui: BeeLocalState, row: BeeRow) {
             else LocalReceiptPreview(row.receipt)
         }
     }
-    if (ui.hidden) Notice("请先在顶部显示金额，再编辑或复制本笔流水。")
+    if (ui.hidden) Notice(BEE_HIDDEN_EDIT_HINT)
     else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         BeeAction("编辑", Modifier.weight(1f), mark = Mark.EDIT) { ui.open(BeePane.Edit(row)) }
         BeeAction("复制一笔", Modifier.weight(1f), SoftSea, Tide, mark = Mark.COPY) {
@@ -140,9 +140,10 @@ internal fun LocalDetail(ui: BeeLocalState, row: BeeRow) {
 
 @Composable
 internal fun LocalFilter(ui: BeeLocalState) {
+    val hidden = ui.hidden
     var find by remember { mutableStateOf(ui.filter) }
-    var min by remember { mutableStateOf(find.floor?.let(::beePlain).orEmpty()) }
-    var max by remember { mutableStateOf(find.ceiling?.let(::beePlain).orEmpty()) }
+    var min by remember { mutableStateOf(if (hidden) "" else find.floor?.let(::beePlain).orEmpty()) }
+    var max by remember { mutableStateOf(if (hidden) "" else find.ceiling?.let(::beePlain).orEmpty()) }
     val range = find.range
     LocalField("搜索分类、账户、标签或备注", find.query, limit = 150) { find = find.copy(query = it) }
     LocalStrip {
@@ -162,9 +163,12 @@ internal fun LocalFilter(ui: BeeLocalState) {
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        LocalField("最低 · ${ui.book.currency}", min, Modifier.weight(1f), 16, KeyboardType.Decimal) { min = it }
-        LocalField("最高 · ${ui.book.currency}", max, Modifier.weight(1f), 16, KeyboardType.Decimal) { max = it }
+        LocalField("最低 · ${ui.book.currency}", min, Modifier.weight(1f), 16, KeyboardType.Decimal,
+            enabled = !hidden) { min = it }
+        LocalField("最高 · ${ui.book.currency}", max, Modifier.weight(1f), 16, KeyboardType.Decimal,
+            enabled = !hidden) { max = it }
     }
+    if (hidden) Small(BEE_HIDDEN_FILTER_HINT, Copper, lines = 3)
     if (ui.book.accounts.isNotEmpty()) {
         Small("账户")
         LocalStrip {
@@ -207,10 +211,11 @@ internal fun LocalFilter(ui: BeeLocalState) {
     LocalToggle("仅计入统计", find.stats) { find = find.copy(stats = it) }
     LocalToggle("仅计入预算", find.budget) { find = find.copy(budget = it) }
     BeeAction("应用筛选", Modifier.fillMaxWidth()) {
-        val floor = beeUnits(min)
-        val ceiling = beeUnits(max)
-        if (min.isNotBlank() && (floor == null || floor < 0) || max.isNotBlank() && (ceiling == null || ceiling < 0) ||
-            floor != null && ceiling != null && floor > ceiling) ui.problem = "请核对金额范围。"
+        val floor = if (hidden) find.floor else beeUnits(min)
+        val ceiling = if (hidden) find.ceiling else beeUnits(max)
+        if (!hidden && (min.isNotBlank() && (floor == null || floor < 0) ||
+                max.isNotBlank() && (ceiling == null || ceiling < 0) ||
+                floor != null && ceiling != null && floor > ceiling)) ui.problem = "请核对金额范围。"
         else ui.flow(find.copy(query = find.query.trim(), floor = floor, ceiling = ceiling))
     }
     BeeAction("清除全部筛选", Modifier.fillMaxWidth(), Panel, Print) { ui.flow(BeeFind()) }

@@ -82,18 +82,38 @@ internal fun LocalToggle(label: String, checked: Boolean, change: (Boolean) -> U
 @Composable
 internal fun LocalChip(
     label: String, selected: Boolean = false, modifier: Modifier = Modifier, color: Int = 3,
-    icon: Int? = null, click: () -> Unit,
+    icon: Int? = null, enabled: Boolean = true, click: () -> Unit,
 ) {
-    val ink = if (selected) Color.White else beeColors[color]
+    val ink = if (!enabled) Quiet else if (selected) Color.White else beeColors[color]
     Row(
-        modifier.clip(RoundedCornerShape(16.dp)).background(if (selected) beeColors[color] else beeSurfaces[color])
-            .clickable(role = Role.Button, onClick = click).heightIn(min = 44.dp)
+        modifier.clip(RoundedCornerShape(16.dp))
+            .background(if (!enabled) Paper else if (selected) beeColors[color] else beeSurfaces[color])
+            .clickable(enabled = enabled, role = Role.Button, onClick = click).heightIn(min = 44.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
     ) {
         if (icon != null) Glyph(beeIcons[icon], ink, 17.dp)
         Strong(label, 14, ink, lines = 3)
+    }
+}
+
+@Composable
+internal fun LocalSection(label: String, link: String = "", enabled: Boolean = true, click: () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 36.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Strong(label, 18, modifier = Modifier.weight(1f))
+        if (link.isNotEmpty()) Row(
+            Modifier.clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = click)
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Small(link, if (enabled) Lime else Quiet)
+            Spacer(Modifier.width(4.dp))
+            Glyph(Mark.NEXT, if (enabled) Lime else Quiet, 13.dp)
+        }
     }
 }
 

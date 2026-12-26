@@ -492,3 +492,26 @@ impl Table {
         Ok(out)
     }
 }
+
+#[test]
+fn bills_without_order_ids_match_android_even_at_zero_seconds() {
+    // Mirror BeeImportKeyTest. Only the source key must match across devices.
+    let source = "交易时间,收支,金额,币种,分类,账户,备注\n\
+                  2026-04-17 09:06:00,支出,12.30,CNY,餐饮,现金,午餐|A:2\n\
+                  2026-04-17 09:06:00,支出,12.30,CNY,餐饮,现金,午餐|A:2\n\
+                  2026-04-17 09:06:33,支出,12.30,CNY,餐饮,现金,午餐|A:2";
+    let batch = Table::parse(source.as_bytes())
+        .unwrap()
+        .plan(&LocalBook::default())
+        .unwrap();
+    assert_eq!(batch.count, 0);
+    assert_eq!(batch.skipped, 1);
+    let keys: Vec<_> = batch.rows.iter().map(|r| parts(&r.id).unwrap().0).collect();
+    assert_eq!(
+        keys,
+        [
+            "8b7695c1c0829e2995236fbe223e71ab",
+            "c765de32c0a34a55b3dd9a322fa84cc4"
+        ]
+    );
+}

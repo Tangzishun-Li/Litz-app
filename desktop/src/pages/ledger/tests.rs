@@ -50,6 +50,34 @@ fn pending() -> Pending {
     }
 }
 
+fn put_single_page(store: &mut Store, raw: &str) {
+    store.set_secret("ledger.local.v1.0", Some(raw)).unwrap();
+    store.set_secret("ledger.local.v1", Some("1")).unwrap();
+}
+
+fn old_row(
+    id: &str,
+    amount: i64,
+    category: &str,
+    account: &str,
+    tags: &[String],
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "kind": "expense",
+        "amount": amount,
+        "currency": "CNY",
+        "native": amount,
+        "at": "2026-04-17T01:06:00Z",
+        "category": category,
+        "account": account,
+        "note": "旧版合成备注",
+        "tags": tags,
+        "no_stats": false,
+        "no_budget": false
+    })
+}
+
 #[test]
 fn exact_amounts_filter_bounds_and_rent_evidence() {
     for s in [
@@ -250,6 +278,240 @@ fn private_pages_split_only_at_utf8_boundaries_and_corruption_cannot_overwrite()
     assert!(ledger.locked);
     assert!(ledger.act(&ctx, &mut store, Action::New).is_err());
     assert!(store.secret("ledger.local.v1.0").is_some());
+}
+
+#[test]
+fn legacy_v1_actual_json_tab_labels_upgrade_without_early_overwrite() {
+    let mut store = Store::memory();
+    let legacy = r#"{"rows":[{"id":"old-tab","kind":"expense","amount":12300,"currency":"CNY","native":12300,"at":"2026-04-17T01:06:00Z","category":"餐饮\t午餐","account":"现金\t钱包","note":"旧版合成备注","tags":["日常\t标签"],"no_stats":false,"no_budget":false}],"first":17,"budget":500000}"#;
+    put_single_page(&mut store, legacy);
+    let before_index = store.secret("ledger.local.v1");
+    let before_page = store.secret("ledger.local.v1.0");
+    let (book, shelf) = vault::load_library(&store).unwrap();
+    assert_eq!(store.secret("ledger.local.v1"), before_index);
+    assert_eq!(store.secret("ledger.local.v1.0"), before_page);
+    assert_eq!((book.first, book.budget), (17, Some(500_000)));
+    assert_eq!(book.rows.len(), 1);
+    let row = &book.rows[0];
+    assert_eq!(row.id, "old-tab");
+    assert_eq!(row.amount, 12300);
+    assert_eq!(row.category, "餐饮\u{2409}午餐");
+    assert_eq!(row.account, "现金\u{2409}钱包");
+    assert_eq!(row.tags, vec!["日常\u{2409}标签".to_owned()]);
+    assert_eq!(row.note, "旧版合成备注");
+    assert!(book.validate().is_ok());
+    let category = book.category(Kind::Expense, "餐饮\u{2409}午餐").unwrap();
+    assert_eq!(category.name, "餐饮\u{2409}午餐");
+    assert!(super::local::valid_name(&category.name));
+    let account = book.account("现金\u{2409}钱包").unwrap();
+    assert_eq!(account.name, "现金\u{2409}钱包");
+    assert!(super::local::valid_name(&account.name));
+    assert!(book
+        .tags
+        .iter()
+        .any(|tag| tag.name.as_str() == "日常\u{2409}标签"));
+    assert!(book.validate().is_ok());
+
+    vault::save_library(&mut store, &book, &shelf).unwrap();
+    assert_eq!(store.secret("ledger.local.v1").as_deref(), Some("1"));
+    let saved = store.secret("ledger.local.v1.0").unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(parsed["schema"].as_u64(), Some(2));
+    assert!(parsed.get("rows").is_none());
+    assert_eq!(
+        parsed["active"]["rows"][0]["category"].as_str(),
+        Some("餐饮\u{2409}午餐")
+    );
+    assert_eq!(parsed["active"]["rows"][0]["amount"].as_i64(), Some(12300));
+    assert_eq!(parsed["active"]["first"].as_u64(), Some(17));
+    assert!(parsed["active"].get("legacy_expense_categories").is_none());
+    assert!(parsed["active"].get("legacy_accounts").is_none());
+    assert!(parsed["library"]["others"].is_array());
+
+    let (again, shelf2) = vault::load_library(&store).unwrap();
+    assert_eq!(again.rows.len(), 1);
+    assert_eq!(again.rows[0].category, "餐饮\u{2409}午餐");
+    assert_eq!(again.rows[0].account, "现金\u{2409}钱包");
+    assert_eq!(again.rows[0].amount, 12300);
+    assert_eq!(again.rows[0].note, "旧版合成备注");
+    assert_eq!(
+        again
+            .category(Kind::Expense, "餐饮\u{2409}午餐")
+            .unwrap()
+            .name,
+        "餐饮\u{2409}午餐"
+    );
+    assert_eq!(
+        again.account("现金\u{2409}钱包").unwrap().name,
+        "现金\u{2409}钱包"
+    );
+    assert!(shelf2.validate(&again).is_ok());
+    assert!(again.validate().is_ok());
+}
+
+#[test]
+fn legacy_v1_normalization_conflicts_length_and_non_ascii_roundtrip() {
+    let long_tab = format!("{}\t{}", "餐".repeat(29), "饮".repeat(30));
+    let long_literal = format!("{}\u{2409}{}", "餐".repeat(29), "饮".repeat(30));
+    let account = "现金\t钱包".to_owned();
+    let account_literal = "现金\u{2409}钱包".to_owned();
+    let rows = serde_json::json!([
+        old_row(
+            "old-tab",
+            12300,
+            "餐饮\t午餐",
+            &account,
+            &["日常\t标签".to_owned()]
+        ),
+        old_row(
+            "old-literal",
+            4560,
+            "餐饮\u{2409}午餐",
+            &account_literal,
+            &["日常\u{2409}标签".to_owned()]
+        ),
+        old_row(
+            "old-long-tab",
+            7890,
+            &long_tab,
+            "钱包\t测试",
+            &["标签\t名称".to_owned()]
+        ),
+        old_row(
+            "old-long-literal",
+            1110,
+            &long_literal,
+            "钱包\t测试",
+            &["标签\u{2409}名称".to_owned()]
+        )
+    ]);
+    let legacy = serde_json::json!({
+        "rows": rows,
+        "first": 1,
+        "budget": null
+    })
+    .to_string();
+    let mut store = Store::memory();
+    put_single_page(&mut store, &legacy);
+    let (book, shelf) = vault::load_library(&store).unwrap();
+    let tab_category = "餐饮\u{2409}午餐~2".to_owned();
+    let literal_category = "餐饮\u{2409}午餐".to_owned();
+    let long_tab_name = format!("{long_literal}~2");
+    let tab_account = "现金\u{2409}钱包~2".to_owned();
+    let literal_account = "现金\u{2409}钱包".to_owned();
+    let common_account = "钱包\u{2409}测试".to_owned();
+    assert!(book.validate().is_ok());
+    assert_eq!(book.rows.len(), 4);
+    assert_eq!(book.rows[0].category, tab_category);
+    assert_eq!(book.rows[0].account, tab_account);
+    assert_eq!(book.rows[0].tags, vec!["日常\u{2409}标签~2".to_owned()]);
+    assert_eq!(book.rows[1].category, literal_category);
+    assert_eq!(book.rows[1].account, literal_account);
+    assert_eq!(book.rows[1].tags, vec!["日常\u{2409}标签".to_owned()]);
+    assert_eq!(book.rows[2].category, long_tab_name);
+    assert_eq!(book.rows[2].account, common_account);
+    assert_eq!(book.rows[2].tags, vec!["标签\u{2409}名称~2".to_owned()]);
+    assert_eq!(book.rows[3].category, long_literal);
+    assert_eq!(book.rows[3].account, common_account);
+    assert_eq!(book.rows[3].tags, vec!["标签\u{2409}名称".to_owned()]);
+    assert_eq!(book.rows[0].amount, 12300);
+    assert_eq!(book.rows[1].amount, 4560);
+
+    let first = book.category(Kind::Expense, &tab_category).unwrap();
+    let second = book.category(Kind::Expense, &literal_category).unwrap();
+    assert_ne!(first.name, second.name);
+    assert!(super::local::valid_name(&first.name));
+    assert!(super::local::valid_name(&second.name));
+    assert_eq!(second.name, "餐饮\u{2409}午餐");
+    let long_first = book.category(Kind::Expense, &long_tab_name).unwrap();
+    let long_second = book.category(Kind::Expense, &long_literal).unwrap();
+    assert_ne!(long_first.name, long_second.name);
+    assert!(super::local::valid_name(&long_first.name));
+    assert!(super::local::valid_name(&long_second.name));
+    assert!(long_first.name.chars().count() <= 64);
+    assert_eq!(long_second.name, long_literal);
+    assert_ne!(
+        book.account(&tab_account).unwrap().name,
+        book.account(&literal_account).unwrap().name
+    );
+    assert!(book
+        .account(&tab_account)
+        .is_some_and(|a| super::local::valid_name(&a.name)));
+    assert!(book
+        .account(&literal_account)
+        .is_some_and(|a| super::local::valid_name(&a.name)));
+    let tags: Vec<_> = book.tags.iter().map(|tag| tag.name.clone()).collect();
+    assert!(tags.iter().any(|tag| tag.as_str() == "日常\u{2409}标签"));
+    assert!(tags.iter().any(|tag| tag.as_str() == "日常\u{2409}标签~2"));
+    assert!(tags.iter().all(|tag| super::local::valid_name(tag)));
+
+    let w = Window::new(day("2026-04-01"), 1, Zone::Local).unwrap();
+    let account_name = book.account(&tab_account).unwrap().name.clone();
+    let found = book
+        .find(
+            w,
+            &Filter {
+                kind: Some(Kind::Expense),
+                category: first.name.clone(),
+                account: account_name.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(found.total, 1);
+    assert_eq!(found.rows[0].id, "old-tab");
+    // Each expense debits only the account that originally owned it.
+    let balances = book.balances(None);
+    let balance = |name: &str| balances.iter().find(|b| b.label == name).unwrap().amount;
+    assert_eq!(balance(&account_name), -12_300);
+    assert_eq!(balance(&literal_account), -4_560);
+    assert_eq!(balance(&common_account), -(7_890 + 1_110));
+
+    vault::save_library(&mut store, &book, &shelf).unwrap();
+    let (again, shelf2) = vault::load_library(&store).unwrap();
+    assert!(shelf2.validate(&again).is_ok());
+    assert_eq!(again.rows[2].category, long_tab_name);
+    assert_ne!(
+        again.category(Kind::Expense, &long_tab_name).unwrap().name,
+        again.category(Kind::Expense, &long_literal).unwrap().name
+    );
+    assert_eq!(
+        again
+            .category(Kind::Expense, &literal_category)
+            .unwrap()
+            .name,
+        "餐饮\u{2409}午餐"
+    );
+    assert_ne!(
+        again.category(Kind::Expense, &tab_category).unwrap().name,
+        literal_category
+    );
+    assert!(again.account(&tab_account).is_some());
+    assert!(again.account(&literal_account).is_some());
+    assert_ne!(
+        again.account(&tab_account).unwrap().name,
+        again.account(&literal_account).unwrap().name
+    );
+}
+
+#[test]
+fn invalid_new_labels_stay_rejected_after_migration() {
+    let mut fresh = LocalBook::default();
+    let mut row = sample_row();
+    row.id = "bad-new".into();
+    row.category = "非法\t分类".into();
+    assert!(fresh.save(row, false).is_err());
+    assert!(fresh.rows.is_empty());
+
+    let mut store = Store::memory();
+    fresh.save(sample_row(), false).unwrap();
+    vault::save(&mut store, &fresh).unwrap();
+    assert!(vault::load_library(&store).is_ok());
+    let mut data: serde_json::Value =
+        serde_json::from_str(&store.secret("ledger.local.v1.0").unwrap()).unwrap();
+    data["active"]["rows"][0]["category"] = serde_json::json!("非法\t分类");
+    put_single_page(&mut store, &data.to_string());
+    assert!(vault::load_library(&store).is_err());
 }
 
 fn paint(ledger: &mut Ledger, store: &mut Store, width: f32, query: &str) {

@@ -1,16 +1,27 @@
 package site.litzs.pulse
 
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.AnnotatedString
+import java.io.File
+import java.time.LocalDateTime
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.beecount.*
+import site.litzs.pulse.data.Part
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -46,6 +57,70 @@ class BeeJourneyTest {
     private fun inList(tag: String) {
         scrollTo(hasTestTag(tag))
         ui.onNodeWithTag(tag).assertIsEnabled().performClick()
+        ui.waitForIdle()
+    }
+
+    private fun localLibrary(hidden: Boolean): BeeLibrary {
+        val now = LocalDateTime.now().withSecond(0).withNano(0)
+        val cash = BeeWallet("合成现金", "CNY", initial = requireNotNull(beeUnits("1234.56")),
+            type = "现金", rate = "1", icon = 0, color = 3)
+        val card = BeeWallet("合成信用卡", "CNY", initial = requireNotNull(beeUnits("-500.00")),
+            type = "信用卡", rate = "1", icon = 0, color = 1)
+        val food = BeeCategory("餐饮", kind = "expense", budget = 0)
+        val rent = BeeCategory("房租", kind = "expense", budget = requireNotNull(beeUnits("2500.78")))
+        val entry = BeeRow(kind = "expense", amount = requireNotNull(beeUnits("88.88")),
+            currency = "CNY", date = now, category = "餐饮", account = "合成现金", note = "合成流水备注")
+        val rule = BeePeriodical(
+            template = BeeRow(kind = "expense", amount = requireNotNull(beeUnits("777.70")),
+                currency = "CNY", date = now, category = "房租", account = "合成现金", note = "周期合成备注"),
+            frequency = "每月", next = now.toLocalDate().plusDays(10), id = "rule-synthetic-1",
+        )
+        val book = BeeBookData(
+            id = "book-synthetic-1", name = "合成账本", currency = "CNY", startDay = 1,
+            budget = requireNotNull(beeUnits("5000")), entries = listOf(entry), accounts = listOf(cash, card),
+            categories = listOf(food, rent), schedules = listOf(rule),
+        )
+        return BeeLibrary(books = listOf(book), activeId = book.id, hidden = hidden)
+    }
+
+    private fun withLocalVault(hidden: Boolean, block: () -> Unit) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("sections_v3", 0)
+        val hadPart = prefs.contains(Part.BEECOUNT.name)
+        val oldPart = prefs.getBoolean(Part.BEECOUNT.name, false)
+        val file = File(context.noBackupFilesDir, "bee-local-v1.bin")
+        val backup = File(file.path + ".bak")
+        val old = if (file.exists()) file.readBytes() else null
+        val oldBackup = if (backup.exists()) backup.readBytes() else null
+        try {
+            prefs.edit().putBoolean(Part.BEECOUNT.name, true).commit()
+            file.delete()
+            backup.delete()
+            runBlocking { BeeLocalVault.save(context, localLibrary(hidden)) }
+            block()
+        } finally {
+            if (old != null) file.writeBytes(old) else file.delete()
+            if (oldBackup != null) backup.writeBytes(oldBackup) else backup.delete()
+            if (hadPart) prefs.edit().putBoolean(Part.BEECOUNT.name, oldPart).commit()
+            else prefs.edit().remove(Part.BEECOUNT.name).commit()
+        }
+    }
+
+    private fun openLocalArea(area: String) {
+        ui.onNodeWithTag("bee-local-tabs").performScrollToNode(hasTestTag("bee-local-area-$area"))
+        ui.onNodeWithTag("bee-local-area-$area").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        ui.waitForIdle()
+    }
+
+    // The list remembers its offset per tab. A budget action and a tab can both read “设置”.
+    private fun localRow(text: String): SemanticsNodeInteraction {
+        val list = hasTestTag("bee-local-list")
+        ui.onNode(list).performScrollToNode(hasText(text))
+        return ui.onNode(hasText(text) and hasAnyAncestor(list))
+    }
+
+    private fun closeLocalSheet() {
+        ui.onNodeWithContentDescription("关闭").performClick()
         ui.waitForIdle()
     }
 
@@ -247,5 +322,168 @@ class BeeJourneyTest {
         assertTrue(fake.calls("list_transactions").isEmpty())
         assertTrue(fake.writes.isEmpty())
         assertNotNull(fake.saved!!.pending)
+    }
+
+    @Test fun localHiddenModeLocksPrefilledEditorsAndRestoresOriginalData() {
+        withLocalVault(hidden = true) {
+            ui.setContent { BeeLocalDesk(0L, {}, {}) }
+            waitFor(hasText("合成账本"))
+            assertTrue(ui.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isNotEmpty())
+            ui.onNodeWithContentDescription("显示金额").assertExists()
+            ui.onNodeWithText("记一笔").performClick()
+            waitFor(hasText("确认记入本机"))
+            ui.onAllNodes(hasSetTextAction()).onFirst().assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(""))
+            )
+            ui.onAllNodesWithText("合成流水备注").assertCountEquals(0)
+            ui.onAllNodesWithText("周期合成备注").assertCountEquals(0)
+            closeLocalSheet()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("确认记入本机").fetchSemanticsNodes().isEmpty() }
+            openLocalArea("REPEAT")
+            waitFor(hasText("周期记账"))
+            waitFor(hasText(BEE_HIDDEN_EDIT_HINT))
+            localRow("新建").assertIsEnabled()
+            localRow("编辑").assertIsNotEnabled()
+            ui.onAllNodesWithText("周期合成备注").assertCountEquals(0)
+            ui.onAllNodesWithText("777.70", substring = true).assertCountEquals(0)
+            openLocalArea("BUDGET")
+            waitFor(hasText("每月总预算"))
+            waitFor(hasText(BEE_HIDDEN_EDIT_HINT))
+            localRow("修改").assertIsNotEnabled()
+            ui.onAllNodesWithText("5000.00", substring = true).assertCountEquals(0)
+            localRow("调整").assertIsNotEnabled()
+            ui.onAllNodesWithText("2500.78", substring = true).assertCountEquals(0)
+            localRow("设置").assertIsEnabled()
+            openLocalArea("MONEY")
+            waitFor(hasText("我的账户"))
+            waitFor(hasText(BEE_HIDDEN_EDIT_HINT))
+            localRow("合成现金").assertExists()
+            ui.onAllNodesWithContentDescription("编辑合成现金").assertCountEquals(0)
+            ui.onAllNodesWithText("1234.56", substring = true).assertCountEquals(0)
+            assertTrue(ui.onAllNodesWithText("先显示金额").fetchSemanticsNodes().isNotEmpty())
+            ui.onNodeWithContentDescription("显示金额").performClick()
+            ui.waitUntil(15_000) {
+                ui.onAllNodes(hasContentDescription("隐藏金额"))
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
+            ui.waitForIdle()
+            ui.onNodeWithTag("bee-local-list").performScrollToNode(hasContentDescription("编辑合成现金"))
+            ui.onNodeWithContentDescription("编辑合成现金").performClick()
+            waitFor(hasText("编辑账户"))
+            ui.onNode(hasSetTextAction() and hasText("1234.56")).assertExists()
+            closeLocalSheet()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("编辑账户").fetchSemanticsNodes().isEmpty() }
+            openLocalArea("REPEAT")
+            localRow("编辑").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            waitFor(hasText("编辑周期记账"))
+            ui.onNode(hasSetTextAction() and hasText("777.70")).assertExists()
+            ui.onNode(hasSetTextAction() and hasText("周期合成备注")).assertExists()
+            closeLocalSheet()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("编辑周期记账").fetchSemanticsNodes().isEmpty() }
+            openLocalArea("BUDGET")
+            localRow("修改").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            waitFor(hasSetTextAction() and hasText("5000.00"))
+            closeLocalSheet()
+            ui.waitUntil(8_000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+            localRow("调整").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            waitFor(hasSetTextAction() and hasText("2500.78"))
+            closeLocalSheet()
+        }
+    }
+
+    @Test fun localHiddenModeHidesAndLocksExistingFilterAmountPrefill() {
+        withLocalVault(hidden = false) {
+            ui.setContent { BeeLocalDesk(0L, {}, {}) }
+            waitFor(hasText("合成账本"))
+            openLocalArea("FLOW")
+            waitFor(hasText("筛选与搜索"))
+            ui.onNodeWithText("筛选与搜索").performClick()
+            waitFor(hasText("筛选流水"))
+            ui.onAllNodes(hasSetTextAction())[1].performScrollTo().performTextReplacement("12.34")
+            ui.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement("98.76")
+            ui.onNodeWithText("应用筛选").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            waitFor(hasText("金额区间"))
+            ui.onNodeWithContentDescription("隐藏金额").performClick()
+            ui.waitUntil(15_000) {
+                ui.onAllNodes(hasContentDescription("显示金额"))
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
+            waitFor(hasText("筛选与搜索"))
+            ui.onNodeWithText("筛选与搜索").performClick()
+            waitFor(hasText(BEE_HIDDEN_FILTER_HINT))
+            ui.onAllNodesWithText("12.34").assertCountEquals(0)
+            ui.onAllNodesWithText("98.76").assertCountEquals(0)
+            ui.onNodeWithText("应用筛选").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            waitFor(hasText("金额区间"))
+            ui.onNodeWithContentDescription("显示金额").performClick()
+            ui.waitUntil(15_000) {
+                ui.onAllNodes(hasContentDescription("隐藏金额"))
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
+            ui.waitForIdle()
+            waitFor(hasText("筛选与搜索"))
+            ui.onNodeWithText("筛选与搜索").performClick()
+            waitFor(hasText("筛选流水"))
+            waitFor(hasSetTextAction() and hasText("12.34"))
+            ui.onNode(hasSetTextAction() and hasText("98.76")).assertExists()
+            closeLocalSheet()
+        }
+    }
+
+    @Test fun localOpenGuardBlocksPrefilledPanesUntilAmountsAreShown() {
+        withLocalVault(hidden = true) {
+            lateinit var state: BeeLocalState
+            ui.setContent {
+                val context = LocalContext.current.applicationContext
+                val scope = rememberCoroutineScope()
+                state = remember { BeeLocalState(context, scope) }
+                LaunchedEffect(state) { state.load(useDefault = true) }
+                Box(Modifier.fillMaxSize())
+            }
+            ui.waitUntil(15_000) { state.library != null && !state.busy }
+            ui.waitForIdle()
+            val book = state.book
+            val existing = BeePane.Edit(rule = book.schedules.single(), repeat = true)
+            val wallet = BeePane.Wallet(book.accounts.first())
+            val reconcile = BeePane.Reconcile(book.accounts.first())
+            val entry = BeePane.Edit(row = book.entries.single())
+            val total = BeePane.Limit()
+            val category = BeePane.Limit(book.categories.first { it.budget > 0L })
+            val blankEntry = BeePane.Edit()
+            val blankWallet = BeePane.Wallet()
+            ui.runOnIdle {
+                assertTrue(state.requiresVisibleAmounts(existing))
+                assertTrue(state.requiresVisibleAmounts(entry))
+                assertTrue(state.requiresVisibleAmounts(reconcile))
+                assertTrue(state.requiresVisibleAmounts(wallet))
+                assertTrue(state.requiresVisibleAmounts(total))
+                assertTrue(state.requiresVisibleAmounts(category))
+                assertFalse(state.requiresVisibleAmounts(blankEntry))
+                assertFalse(state.requiresVisibleAmounts(blankWallet))
+                for (pane in listOf(existing, entry, wallet, reconcile, total, category)) {
+                    state.open(pane)
+                    assertNull(state.pane)
+                    assertEquals(BEE_HIDDEN_EDIT_HINT, state.problem)
+                }
+                state.open(blankEntry)
+                assertEquals(blankEntry, state.pane)
+                state.back()
+                assertNull(state.pane)
+                state.open(blankWallet)
+                assertEquals(blankWallet, state.pane)
+                state.back()
+                state.togglePrivacy()
+            }
+            ui.waitUntil(15_000) { state.hidden == false && !state.busy }
+            ui.waitForIdle()
+            ui.runOnIdle {
+                for (pane in listOf(existing, entry, wallet, reconcile, total, category)) {
+                    assertFalse(state.requiresVisibleAmounts(pane))
+                    state.open(pane)
+                    assertEquals(pane, state.pane)
+                    state.back()
+                }
+            }
+        }
     }
 }

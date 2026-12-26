@@ -1,7 +1,13 @@
 //! Only desktop private storage is used here. No shared sync records.
-use super::{cloud::Pending, local::Library, model::*, wire::Login};
+use super::{
+    cloud::Pending,
+    local::{valid_name, Library},
+    model::*,
+    wire::Login,
+};
 use crate::shared::Store;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 const CONNECTION: &str = "ledger.connection.v1";
 const INDEX: &str = "ledger.local.v1";
@@ -9,6 +15,81 @@ const PAGE_BYTES: usize = 512 * 1024;
 const MAX_PAGES: usize = 64;
 fn slot(i: usize) -> String {
     format!("{INDEX}.{i}")
+}
+
+// V1 allowed control characters inside otherwise valid labels. Convert all
+// references together, before adopting the labels, so reports and renames use
+// the same names as the catalogue. Never repair malformed v2 data this way.
+fn migrate_v1_names<'a>(
+    refs: impl Iterator<Item = &'a mut String>,
+    reserved: impl Iterator<Item = &'a String>,
+) {
+    let names: Vec<_> = refs.filter(|s| !s.is_empty()).collect();
+    let mut used: BTreeSet<String> = reserved.cloned().collect();
+    let mut aliases = BTreeMap::<String, String>::new();
+    for name in &names {
+        if valid_name(name) {
+            used.insert((**name).clone());
+        } else if name.trim() == name.as_str() && name.chars().count() <= 60 {
+            aliases.entry((**name).clone()).or_default();
+        }
+    }
+    // Reserve every literal name first. A real "␉" and a pasted tab must stay
+    // distinct, regardless of row order, including after saving and reopening.
+    for (raw, target) in &mut aliases {
+        let mut visible = String::new();
+        for c in raw.chars() {
+            match c {
+                '\0'..='\u{1f}' => visible.push(char::from_u32(0x2400 + c as u32).unwrap()),
+                '\u{7f}' => visible.push('␡'),
+                c if c.is_control() => visible.push_str(&format!("⟦{:02X}⟧", c as u32)),
+                c => visible.push(c),
+            }
+        }
+        let mut index = 1;
+        loop {
+            let suffix = if index == 1 {
+                String::new()
+            } else {
+                format!("~{index}")
+            };
+            let mut candidate: String = visible.chars().take(64 - suffix.len()).collect();
+            candidate.push_str(&suffix);
+            if valid_name(&candidate) && used.insert(candidate.clone()) {
+                *target = candidate;
+                break;
+            }
+            index += 1;
+        }
+    }
+    for name in names {
+        if let Some(target) = aliases.get(name.as_str()) {
+            name.clone_from(target);
+        }
+    }
+}
+
+fn convert_legacy_labels(book: &mut LocalBook) {
+    migrate_v1_names(
+        book.rows.iter_mut().map(|r| &mut r.account),
+        book.accounts.iter().map(|a| &a.name),
+    );
+    for kind in [Kind::Expense, Kind::Income] {
+        migrate_v1_names(
+            book.rows
+                .iter_mut()
+                .filter(|r| r.kind == kind)
+                .map(|r| &mut r.category),
+            book.categories
+                .iter()
+                .filter(|c| c.kind == kind)
+                .map(|c| &c.name),
+        );
+    }
+    migrate_v1_names(
+        book.rows.iter_mut().flat_map(|r| &mut r.tags),
+        book.tags.iter().map(|t| &t.name),
+    );
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -124,7 +205,7 @@ pub fn load_library(store: &Store) -> Result<(LocalBook, Library)> {
         }
         Err(_) => {
             let original: Original = serde_json::from_str(&data).map_err(|_| STORAGE)?;
-            let v1 = LocalBook {
+            let mut v1 = LocalBook {
                 rows: original.rows,
                 first: original.first,
                 budget: original.budget,
@@ -137,6 +218,7 @@ pub fn load_library(store: &Store) -> Result<(LocalBook, Library)> {
                     .all(|r| r.currency == "CNY" && r.kind != Kind::Transfer),
                 STORAGE,
             )?;
+            convert_legacy_labels(&mut v1);
             (v1, Library::default())
         }
     };

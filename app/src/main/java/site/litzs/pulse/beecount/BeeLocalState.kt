@@ -11,6 +11,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
 
+internal const val BEE_HIDDEN_EDIT_HINT = "金额和备注已隐藏。轻点账本旁的眼睛，恢复显示后即可编辑。"
+internal const val BEE_HIDDEN_FILTER_HINT = "金额已隐藏。恢复显示后可查看和修改筛选范围。"
+
 internal enum class BeeArea(val title: String) {
     HOME("概览"), FLOW("流水"), DAYS("日历"), MONEY("资产"), REPORT("统计"), BUDGET("预算"),
     REPEAT("周期"), BOOKS("账本"), GROUPS("分类"), LABELS("标签"), DATA("数据"), SETUP("设置"),
@@ -78,6 +81,7 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         private set
     var source by mutableStateOf(BeeArea.HOME)
     var pane by mutableStateOf<BeePane?>(null)
+        private set
     var status by mutableStateOf("")
     var problem by mutableStateOf("")
     var busy by mutableStateOf(false)
@@ -124,10 +128,27 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         pane = null
     }
 
+    internal fun requiresVisibleAmounts(edit: BeePane): Boolean {
+        val current = library ?: return false
+        if (!current.hidden) return false
+        val active = current.active
+        return when (edit) {
+            is BeePane.Edit -> edit.row != null || edit.rule != null || edit.note.isNotBlank()
+            is BeePane.Wallet -> edit.wallet != null
+            is BeePane.Reconcile -> true
+            is BeePane.Limit -> (edit.category?.budget ?: active.budget) > 0L
+            else -> false
+        }
+    }
+
     fun open(edit: BeePane) {
         if (busy) return
         problem = ""
         status = ""
+        if (requiresVisibleAmounts(edit)) {
+            problem = BEE_HIDDEN_EDIT_HINT
+            return
+        }
         pane = edit
     }
 

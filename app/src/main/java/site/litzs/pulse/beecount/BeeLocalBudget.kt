@@ -41,10 +41,13 @@ internal fun LazyListScope.localBudget(ui: BeeLocalState) {
     val book = ui.book
     val range = BeeDates.month(ui.month, book.startDay)
     val usage = book.budgetUsage(range)
+    if (ui.hidden) item { Notice(BEE_HIDDEN_EDIT_HINT) }
     item {
         LocalMonth(ui)
         PanelBox {
-            Section("每月总预算", if (book.budget > 0) "修改" else "设置") { ui.open(BeePane.Limit()) }
+            val edit = BeePane.Limit()
+            LocalSection("每月总预算", if (book.budget > 0) "修改" else "设置",
+                enabled = !ui.requiresVisibleAmounts(edit)) { ui.open(edit) }
             if (book.budget > 0L) LocalLimit(ui, book.budget, usage.getValue(""), range)
             else Small("设置每月额度后，可查看剩余金额和日均可用金额。", lines = 4)
             LocalStrip {
@@ -60,7 +63,9 @@ internal fun LazyListScope.localBudget(ui: BeeLocalState) {
     val groups = book.categories.filter { it.kind == "expense" }.sortedByDescending { it.budget > 0 }
     items(groups, key = { "budget-${it.name}" }) { cat ->
         PanelBox(pad = 13) {
-            Section(cat.label, if (cat.budget > 0) "调整" else "设置") { ui.open(BeePane.Limit(cat)) }
+            val edit = BeePane.Limit(cat)
+            LocalSection(cat.label, if (cat.budget > 0) "调整" else "设置",
+                enabled = !ui.requiresVisibleAmounts(edit)) { ui.open(edit) }
             val spent = usage[cat.name] ?: 0L
             if (cat.budget > 0) LocalLimit(ui, cat.budget, spent, range)
             LocalPair("查看计入预算的流水", ui.mask(spent)) {
@@ -91,6 +96,7 @@ internal fun LocalBudgetEditor(ui: BeeLocalState, group: BeeCategory?) {
 
 internal fun LazyListScope.localRules(ui: BeeLocalState) {
     val book = ui.book
+    if (ui.hidden) item { Notice(BEE_HIDDEN_EDIT_HINT) }
     item {
         Section("周期记账", "新建") { ui.open(BeePane.Edit(repeat = true)) }
         Small("按本机时区执行。系统后台任务可能延迟，打开本机账本会补记。只登记收支，不发起转账或付款。", lines = 5)
@@ -137,7 +143,8 @@ internal fun LazyListScope.localRules(ui: BeeLocalState) {
                         }
                     }
                 }
-                LocalChip("编辑", color = 2) { ui.open(BeePane.Edit(rule = rule, repeat = true)) }
+                val edit = BeePane.Edit(rule = rule, repeat = true)
+                LocalChip("编辑", color = 2, enabled = !ui.requiresVisibleAmounts(edit)) { ui.open(edit) }
                 LocalChip("删除", color = 1) {
                     ui.confirm("删除此周期任务？已生成的流水会保留。") {
                         ui.update(book.copy(schedules = book.schedules - rule), "周期任务已删除")
@@ -163,7 +170,7 @@ internal fun LocalPreferences(ui: BeeLocalState) {
         PanelBox {
             Strong("显示与隐私", 17)
             LocalToggle("隐藏金额和流水备注", data.hidden) { ui.togglePrivacy() }
-            Small("此开关用于浏览摘要和流水。主动打开编辑、导入导出等功能时会显示必要的原始内容。", lines = 5)
+            Small("隐藏后仍可浏览掩码摘要和新增空白流水；修改已有金额、预算、账户、周期任务或导入导出前，请先点账本旁的眼睛恢复显示。", lines = 6)
             Spacer(Modifier.height(8.dp))
             LocalChip("自定义首页卡片") { ui.open(BeePane.Cards) }
         }

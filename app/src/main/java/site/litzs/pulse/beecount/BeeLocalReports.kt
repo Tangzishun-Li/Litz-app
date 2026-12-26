@@ -106,11 +106,12 @@ internal fun LazyListScope.localHome(ui: BeeLocalState) {
                 val due = book.schedules.filter { it.active }.sortedBy { it.next }.take(3)
                 if (due.isEmpty()) Small("设置工资、房租或订阅续费，每期自动记入本机。", lines = 3)
                 due.forEach { rule ->
+                    val edit = BeePane.Edit(rule = rule, repeat = true)
+                    val openRule: (() -> Unit)? = if (ui.requiresVisibleAmounts(edit)) null else ({ ui.open(edit) })
                     LocalPair("${rule.next} · ${rule.template.title}",
-                        ui.mask(rule.template.amount, rule.template.currency)) {
-                        ui.open(BeePane.Edit(rule = rule, repeat = true))
-                    }
+                        ui.mask(rule.template.amount, rule.template.currency), tap = openRule)
                 }
+                if (due.isNotEmpty() && ui.hidden) Small(BEE_HIDDEN_EDIT_HINT, lines = 4)
             }
         }
     }

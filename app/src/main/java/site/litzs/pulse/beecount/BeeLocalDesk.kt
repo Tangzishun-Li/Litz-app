@@ -86,10 +86,13 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
                     it.offset + it.size <= tabs.layoutInfo.viewportEndOffset })
                 tabs.scrollToItem(ui.area.ordinal)
         }
-        LazyRow(Modifier.fillMaxWidth(), state = tabs, contentPadding = PaddingValues(horizontal = 15.dp),
+        LazyRow(Modifier.fillMaxWidth().testTag("bee-local-tabs"), state = tabs,
+            contentPadding = PaddingValues(horizontal = 15.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(BeeArea.entries) { item ->
-                LocalChip(item.title, selected = ui.area == item, color = if (ui.area == item) 0 else 5) {
+                LocalChip(item.title, selected = ui.area == item,
+                    modifier = Modifier.testTag("bee-local-area-${item.name}"),
+                    color = if (ui.area == item) 0 else 5) {
                     ui.select(item)
                 }
             }
@@ -116,7 +119,7 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
         val list = lists.getValue(ui.area)
         LaunchedEffect(ui.filter, ui.ordering) { if (ui.area == BeeArea.FLOW) list.scrollToItem(0) }
         LazyColumn(
-            state = list, modifier = Modifier.weight(1f).fillMaxWidth().imePadding(),
+            state = list, modifier = Modifier.weight(1f).fillMaxWidth().imePadding().testTag("bee-local-list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
@@ -172,7 +175,9 @@ private fun LocalSheet(ui: BeeLocalState, panel: BeePane) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
                             .padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
                             verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                            when (panel) {
+                            if (ui.requiresVisibleAmounts(panel)) {
+                                Notice(BEE_HIDDEN_EDIT_HINT, true)
+                            } else when (panel) {
                                 is BeePane.Edit -> LocalEditor(ui, panel)
                                 is BeePane.Detail -> LocalDetail(ui, panel.row)
                                 is BeePane.Wallet -> LocalWalletEditor(ui, panel.wallet)

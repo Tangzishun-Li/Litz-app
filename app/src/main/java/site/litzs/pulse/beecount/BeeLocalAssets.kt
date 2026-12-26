@@ -28,6 +28,7 @@ internal fun LazyListScope.localAssets(ui: BeeLocalState) {
             Small("按账户余额正负分别汇总。未指定账户的流水不计入资产，外币按账户当前汇率折算。", Cloud, lines = 4)
         }
     }
+    if (ui.hidden) item { Notice(BEE_HIDDEN_EDIT_HINT) }
     item { Section("我的账户", "新建账户") { ui.open(BeePane.Wallet()) } }
     if (book.accounts.isEmpty()) item {
         Notice("可分别添加现金、微信、银行卡和信用卡。负债请输入负的初始余额。")
@@ -42,14 +43,20 @@ internal fun LazyListScope.localAssets(ui: BeeLocalState) {
                     Strong(wallet.name, 17, lines = 2)
                     Small("${wallet.type} · ${wallet.currency}")
                 }
-                Tool(Mark.EDIT, "编辑${wallet.name}", bg = Paper) { ui.open(BeePane.Wallet(wallet)) }
+                val edit = BeePane.Wallet(wallet)
+                if (ui.requiresVisibleAmounts(edit)) {
+                    Small("先显示金额", Copper, Modifier.padding(8.dp), lines = 2)
+                } else {
+                    Tool(Mark.EDIT, "编辑${wallet.name}", bg = Paper) { ui.open(edit) }
+                }
             }
             Strong(ui.mask(balance, wallet.currency), 22, if (balance < 0) Copper else Tide, lines = 2)
             if (wallet.currency != book.currency)
                 Small(if (ui.hidden) "折合 ••••" else "折合 ${ui.mask(beeConverted(balance, wallet.rate))} · 汇率 ${wallet.rate}")
             LocalStrip {
                 LocalChip("流水") { ui.flow(BeeFind(account = wallet.name)) }
-                LocalChip("对账", color = 2) { ui.open(BeePane.Reconcile(wallet)) }
+                val reconcile = BeePane.Reconcile(wallet)
+                LocalChip("对账", color = 2, enabled = !ui.requiresVisibleAmounts(reconcile)) { ui.open(reconcile) }
                 if (index > 0) LocalChip("上移", color = 0) { ui.update(book.copy(accounts = book.accounts.reposition(index, index - 1))) }
                 if (index < book.accounts.lastIndex)
                     LocalChip("下移", color = 0) { ui.update(book.copy(accounts = book.accounts.reposition(index, index + 1))) }
