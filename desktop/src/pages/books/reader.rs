@@ -1,3 +1,5 @@
+mod flow;
+mod notes;
 use super::{
     content::Document,
     runtime::{accent, action, surface, tabs, Picture, Pictures},
@@ -29,10 +31,19 @@ pub(super) struct Session {
     extent: f32,
     delta: f32,
     panel: Panel,
-    focus: bool,
+    pub(super) focus: bool,
     next_turn: i64,
     last_tick: i64,
-    note: String,
+    notes: notes::Notes,
+    flow: flow::Flow,
+    jump_byte: usize,
+    excerpt: Option<flow::Anchor>,
+    deferred_turn: i32,
+    reflowed: bool,
+    moved: bool,
+    body_width: f32,
+    body_height: f32,
+    jump_chapter: usize,
     query: String,
     focus_find: bool,
     searched: bool,
@@ -65,13 +76,26 @@ impl Session {
             focus: false,
             next_turn: 0,
             last_tick: now_ms(),
-            note: String::new(),
+            notes: Default::default(),
+            flow: Default::default(),
+            jump_byte: book.position.anchor.map_or(0, |a| a.1),
+            excerpt: None,
+            deferred_turn: 0,
+            reflowed: false,
+            moved: false,
+            body_width: 0.,
+            body_height: 0.,
+            jump_chapter: page + 1,
             query: String::new(),
             focus_find: false,
             searched: false,
             hits: vec![],
             find: None,
-            jump: None,
+            jump: if book.position.finished {
+                None
+            } else {
+                book.position.anchor.map(|a| a.0)
+            },
             last_saved: 0,
             toc_filter: String::new(),
             follow_toc: true,
@@ -83,6 +107,7 @@ impl Session {
     pub fn remote(&mut self, book: &Book) {
         let (page, fraction) = book.position.resolve(&book.id, &book.kind, &self.doc);
         self.show_page(page, fraction);
+        self.moved = false;
         self.last_saved = 0;
     }
     pub fn back(&mut self) -> bool {
@@ -107,6 +132,11 @@ impl Session {
         }
         self.speech.stop();
         self.visible_line = 0;
+        self.jump_byte = 0;
+        self.flow.reset();
+        self.moved = true;
+        self.jump_chapter = page + 1;
+        self.deferred_turn = 0;
         self.page = page;
         self.fraction = fraction;
         self.extent = 0.;
@@ -117,6 +147,20 @@ impl Session {
         self.follow_toc = true;
     }
     fn turn(&mut self, dir: i32, h: f32) -> bool {
+        if self.flow.active() {
+            if self.flow.advance(dir) {
+                self.moved = true;
+                return true;
+            }
+            if dir > 0 && self.page + 1 < self.doc.chapters.len() {
+                self.show_page(self.page + 1, 0.);
+            } else if dir < 0 && self.page > 0 {
+                self.show_page(self.page - 1, 1.);
+            } else {
+                return false;
+            }
+            return true;
+        }
         if dir > 0 && (self.fraction >= 0.999 || self.extent <= 1.) {
             if self.page + 1 >= self.doc.chapters.len() {
                 return false;
@@ -237,83 +281,45 @@ impl Session {
                 });
                 if let Some(idx) = page {
                     self.show_page(idx, 0.);
-                }
-            }
-            Panel::Marks => {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.note)
-                        .char_limit(1200)
-                        .hint_text("记一句话，也可留空")
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(3),
-                );
-                if action(ui, "保存书签").clicked() && book.marks.len() < 2000 {
-                    let title = self.doc.chapters[self.page].title.clone();
-                    book.marks.insert(
-                        0,
-                        Bookmark {
-                            position: Position::at_page(
-                                &book.id,
-                                &book.kind,
-                                &self.doc,
-                                self.page,
-                                self.fraction,
-                                now_ms(),
-                            ),
-                            title,
-                            note: std::mem::take(&mut self.note),
-                        },
-                    );
-                    changes.dirty = true;
-                }
-                if book.marks.len() >= 2000 {
-                    ui.weak("已达到 2000 条上限");
-                }
-                let mut remove = None;
-                crate::scroll::vertical().id_salt("notes").show(ui, |ui| {
-                    for (i, m) in book.marks.iter().enumerate() {
-                        ui.separator();
-                        if ui
-                            .link(format!("{} · {}%", m.title, m.position.percent))
-                            .clicked()
-                        {
-                            let (page, ratio) = m.position.resolve(&book.id, &book.kind, &self.doc);
-                            self.show_page(page, ratio);
-                        }
-                        if !m.note.is_empty() {
-                            ui.label(&m.note);
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.small_button("复制").clicked() {
-                                ui.ctx().copy_text(m.note.clone());
-                            }
-                            if ui.small_button("移除书签").clicked() {
-                                remove = Some(i);
-                            }
-                        });
+                    if ui.ctx().screen_rect().width() < 780. {
+                        self.panel = Panel::Closed;
                     }
-                });
-                if let Some(index) = remove {
-                    book.marks.remove(index);
-                    changes.dirty = true;
                 }
             }
+            Panel::Marks => self.marks(ui, book, changes),
             Panel::Display => {
                 let old = prefs.clone();
                 crate::scroll::vertical()
                     .id_salt("book_preferences")
                     .show(ui, |ui| {
+                        ui.strong("阅读方式");
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, name) in ["自动", "滚动", "单页", "双页"].iter().enumerate()
+                            {
+                                ui.selectable_value(&mut prefs.mode, i as u8, *name);
+                            }
+                        });
+                        ui.weak("自动在宽屏上左右连读。图文混排、超长章或窄小窗口保留滚动。");
+                        ui.checkbox(&mut prefs.wheel, "分页时用滚轮翻页");
                         ui.label("字号");
                         ui.add(egui::Slider::new(&mut prefs.font, 14.0..=38.0).step_by(1.));
                         ui.label("行距");
                         ui.add(egui::Slider::new(&mut prefs.leading, 1.1..=2.4).step_by(0.05));
                         ui.label("行宽");
                         ui.add(egui::Slider::new(&mut prefs.width, 360.0..=1160.0).step_by(10.));
+                        ui.label("左右留白");
+                        ui.add(egui::Slider::new(&mut prefs.margin, 12.0..=88.).step_by(2.));
+                        ui.label("段距");
+                        ui.add(egui::Slider::new(&mut prefs.paragraph, 0.0..=2.4).step_by(0.1));
+                        ui.label("字距");
+                        ui.add(egui::Slider::new(&mut prefs.tracking, 0.0..=4.).step_by(0.25));
+                        ui.checkbox(&mut prefs.justify, "两端对齐");
                         ui.label("纸色");
                         tabs(ui).show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                for (i, name) in
-                                    ["跟随", "纸白", "暖黄", "深夜"].into_iter().enumerate()
+                                for (i, name) in ["跟随", "纸白", "暖黄", "深夜", "松绿", "雾蓝"]
+                                    .into_iter()
+                                    .enumerate()
                                 {
                                     ui.selectable_value(&mut prefs.paper, i as u8, name);
                                 }
@@ -337,13 +343,22 @@ impl Session {
                     || prefs.leading != old.leading
                     || prefs.width != old.width
                     || prefs.indent != old.indent
+                    || prefs.margin != old.margin
+                    || prefs.paragraph != old.paragraph
+                    || prefs.tracking != old.tracking
+                    || prefs.justify != old.justify
+                    || prefs.mode != old.mode
                 {
+                    if !self.flow.active() && self.pending.is_none() && self.fraction > 0. {
+                        self.jump = Some(self.visible_line);
+                    }
                     self.pending = Some(self.fraction);
                     self.extent = 0.;
                     changes.dirty = true;
                 }
                 if prefs.paper != old.paper
                     || prefs.keys != old.keys
+                    || prefs.wheel != old.wheel
                     || prefs.auto_turn != old.auto_turn
                 {
                     self.next_turn = 0;
@@ -436,6 +451,20 @@ impl Session {
     ) -> bool {
         let now = now_ms();
         let initial = (self.page, self.fraction);
+        self.reflowed = false;
+        if self.deferred_turn != 0 {
+            let dir = std::mem::take(&mut self.deferred_turn);
+            self.turn(dir, ui.available_height() - 112.);
+        }
+        if !ui.ctx().wants_keyboard_input() && !ui.ctx().memory(|m| m.any_popup_open()) {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11)) {
+                self.focus = !self.focus;
+                self.panel = Panel::Closed;
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::D)) {
+                self.quick_mark(book, changes);
+            }
+        }
         let mut leave = false;
         let n = self.doc.chapters.len();
         ui.horizontal_wrapped(|ui| {
@@ -462,15 +491,43 @@ impl Session {
             }
             if ui
                 .selectable_label(self.focus, if self.focus { "退出专注" } else { "专注" })
+                .on_hover_text("F11 切换专注视图")
                 .clicked()
             {
                 self.focus = !self.focus;
                 self.panel = Panel::Closed;
             }
+            if !self.focus {
+                if ui.available_size_before_wrap().x < 100. {
+                    ui.end_row();
+                }
+                egui::ComboBox::from_id_salt("reading_mode")
+                    .width(86.)
+                    .selected_text(
+                        ["自动排版", "滚动", "单页", "双页"]
+                            .get(prefs.mode as usize)
+                            .copied()
+                            .unwrap_or("自动排版"),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (i, name) in ["自动排版", "滚动", "单页", "双页"].iter().enumerate()
+                        {
+                            if ui
+                                .selectable_value(&mut prefs.mode, i as u8, *name)
+                                .changed()
+                            {
+                                changes.dirty = true;
+                            }
+                        }
+                    });
+            }
             if book.web.is_some() && ui.button("离线缓存").clicked() {
                 self.cache_range = 10;
             }
             if book.kind != "CBZ" {
+                if ui.available_size_before_wrap().x < 145. {
+                    ui.end_row();
+                }
                 self.speech.toolbar(
                     ui,
                     &self.doc.chapters[self.page].lines,
@@ -490,7 +547,10 @@ impl Session {
             self.focus = false;
             self.focus_find = true;
         }
-        if prefs.keys && !ui.ctx().wants_keyboard_input() {
+        if prefs.keys
+            && !ui.ctx().wants_keyboard_input()
+            && !ui.ctx().memory(|m| m.any_popup_open())
+        {
             let dir = ui.input(|i| {
                 if i.key_pressed(Key::PageDown)
                     || i.key_pressed(Key::ArrowRight)
@@ -512,6 +572,8 @@ impl Session {
         }
         if prefs.auto_turn > 0
             && self.panel == Panel::Closed
+            && !ui.ctx().wants_keyboard_input()
+            && !ui.ctx().memory(|m| m.any_popup_open())
             && self.speech.paragraph().is_none()
             && !self.failed
             && ui.input(|i| i.focused)
@@ -532,12 +594,22 @@ impl Session {
         } else {
             self.next_turn = 0;
         }
-        let height = (ui.available_height() - 54.).max(100.);
+        let height = (ui.available_height()
+            - if ui.available_width() < 680. {
+                91.
+            } else {
+                54.
+            })
+        .max(100.);
         let narrow = ui.available_width() < 620.;
         let panel_open = self.panel != Panel::Closed;
         ui.horizontal_top(|ui| {
             if panel_open {
-                let width = if narrow { ui.available_width() } else { 242. };
+                let width = if narrow {
+                    ui.available_width()
+                } else {
+                    (ui.available_width() * 0.24).clamp(262., 330.)
+                };
                 ui.allocate_ui_with_layout(
                     Vec2::new(width, height),
                     Layout::top_down(Align::Min),
@@ -557,12 +629,20 @@ impl Session {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(w);
+                        self.notes.index(self.page, book);
                         self.paper(ui, prefs, book, pictures, height);
                     },
                 );
             }
         });
         ui.add_space(4.);
+        if let Some(anchor) = self.excerpt.take() {
+            self.start_excerpt(book, anchor);
+            ui.ctx().request_repaint();
+        }
+        if self.deferred_turn != 0 {
+            ui.ctx().request_repaint();
+        }
         let shown = Position::at_page(
             &book.id,
             &book.kind,
@@ -585,7 +665,7 @@ impl Session {
                 shown.percent
             };
             ui.label(
-                RichText::new(format!("{} / {}   ·   {}%", self.page + 1, n, percent))
+                RichText::new(format!("第 {} / {} 节  ·  {}%", self.page + 1, n, percent))
                     .size(14.)
                     .color(accent(ui)),
             );
@@ -603,13 +683,51 @@ impl Session {
             {
                 toggle = true;
             }
+            if self.flow.active() && (!panel_open || !narrow) {
+                if ui.available_size_before_wrap().x < 272. {
+                    ui.end_row();
+                }
+                if ui
+                    .add_enabled(
+                        self.page > 0 || self.fraction > 0.,
+                        egui::Button::new("上一页"),
+                    )
+                    .clicked()
+                {
+                    self.deferred_turn = -1;
+                    ui.ctx().request_repaint();
+                }
+                ui.label(RichText::new(self.flow.label()).size(14.));
+                if ui
+                    .add_enabled(
+                        self.page + 1 < n || self.flow.has_next(),
+                        egui::Button::new("下一页"),
+                    )
+                    .clicked()
+                {
+                    self.deferred_turn = 1;
+                    ui.ctx().request_repaint();
+                }
+            }
+            if !self.focus && ui.available_size_before_wrap().x > 164. && n > 1 {
+                ui.label("跳到");
+                ui.add(
+                    egui::DragValue::new(&mut self.jump_chapter)
+                        .range(1..=n)
+                        .suffix(" 节"),
+                );
+                if ui.button("前往").clicked() {
+                    self.show_page(self.jump_chapter - 1, 0.);
+                }
+            }
         });
         if toggle && book.position.finished {
             self.show_page(0, 0.);
         }
         if toggle
             || initial.0 != self.page
-            || (initial.1 - self.fraction).abs() > 0.0001
+            || self.moved
+            || (!self.reflowed && (initial.1 - self.fraction).abs() > 0.0001)
             || (book.position.at == 0 && self.pending.is_none())
         {
             let finished = toggle && !book.position.finished;
@@ -621,7 +739,9 @@ impl Session {
                 self.fraction,
                 now,
             );
+            book.position.anchor = self.flow.anchor();
             if finished {
+                book.position.anchor = None;
                 book.position.finished = true;
                 book.position.percent = 100;
             }
@@ -629,6 +749,7 @@ impl Session {
             changes.dirty = true;
             self.next_turn = 0;
         }
+        self.moved = false;
         if self.last_saved > 0
             && self.last_saved == book.position.at
             && !book.position.external
@@ -662,6 +783,10 @@ impl Session {
         let dark = prefs.paper == 3 || prefs.paper == 0 && ui.visuals().dark_mode;
         let fill = if dark {
             Color32::from_rgb(30, 38, 52)
+        } else if prefs.paper == 4 {
+            Color32::from_rgb(223, 237, 223)
+        } else if prefs.paper == 5 {
+            Color32::from_rgb(229, 239, 247)
         } else if prefs.paper == 2 {
             Color32::from_rgb(250, 241, 218)
         } else {
@@ -672,7 +797,20 @@ impl Session {
         } else {
             Color32::from_rgb(34, 45, 61)
         };
+        if self.paged(ui, book, prefs, height, fill, ink, dark) {
+            return;
+        }
         let w = ui.available_width();
+        let measure = (w - 2. * prefs.margin).max(80.).min(prefs.width);
+        if self.body_width != measure || self.body_height != height {
+            if self.pending.is_none() && self.jump.is_none() && self.fraction > 0. {
+                self.jump = Some(self.visible_line);
+            }
+            self.body_width = measure;
+            self.body_height = height;
+            self.pending = Some(self.fraction);
+        }
+        self.reflowed = self.pending.is_some();
         let page = &self.doc.chapters[self.page];
         let pending = self.pending;
         let mut first = None;
@@ -695,7 +833,7 @@ impl Session {
                         ui.scroll_with_delta(Vec2::new(0., -self.delta));
                     }
                     ui.vertical_centered(|ui| {
-                        ui.set_width((w - 60.).max(80.).min(prefs.width));
+                        ui.set_width(measure.min(ui.available_width()));
                         ui.add_space(20.);
                         if book.kind != "CBZ" {
                             ui.label(
@@ -707,6 +845,7 @@ impl Session {
                         }
                         ui.add_space(18.);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
                             let mut figures = page.pictures.iter().peekable();
                             for (i, line) in page
                                 .lines
@@ -761,33 +900,26 @@ impl Session {
                                 let Some(line) = line else {
                                     break;
                                 };
-                                let label = if prefs.indent {
-                                    format!("　　{line}")
-                                } else {
-                                    line.clone()
-                                };
-                                let mut text = RichText::new(label)
-                                    .size(prefs.font)
-                                    .line_height(Some(prefs.font * prefs.leading))
-                                    .color(ink);
-                                if self.speech.paragraph() == Some(i)
-                                    || self.find.and_then(|n| self.hits.get(n))
-                                        == Some(&(self.page, i))
-                                {
-                                    text = text.background_color(if dark {
-                                        Color32::from_rgb(59, 82, 92)
-                                    } else {
-                                        Color32::from_rgb(218, 241, 230)
-                                    });
+                                let mark = self.notes.marker(
+                                    i,
+                                    self.speech.paragraph() == Some(i)
+                                        || self.find.and_then(|n| self.hits.get(n))
+                                            == Some(&(self.page, i)),
+                                    dark,
+                                );
+                                let job =
+                                    flow::paragraph(line, prefs, ui.available_width(), ink, mark);
+                                let r = ui.add(egui::Label::new(job).wrap().selectable(true));
+                                if notes::paragraph_menu(&r, line) {
+                                    self.excerpt = Some((i, 0));
                                 }
-                                let r = ui.add(egui::Label::new(text).wrap().selectable(true));
                                 if first.is_none() && ui.is_rect_visible(r.rect) {
                                     first = Some(i);
                                 }
                                 if self.jump == Some(i) || jumping == Some(i) {
                                     r.scroll_to_me(Some(Align::Center));
                                 }
-                                ui.add_space(prefs.font * 0.38);
+                                ui.add_space(prefs.font * prefs.paragraph);
                             }
                             if book.web.is_some() && page.lines.is_empty() {
                                 if self.failed {

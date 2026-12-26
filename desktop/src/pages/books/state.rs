@@ -13,6 +13,8 @@ pub(super) struct Position {
     pub percent: u8,
     pub finished: bool,
     pub ratio: f32,
+    /// Paragraph and byte within its original UTF-8 text. Local to desktop reflow.
+    pub anchor: Option<(usize, usize)>,
     pub at: i64,
     // Imported Android progress has no desktop pixels.
     pub external: bool,
@@ -30,6 +32,7 @@ impl Position {
             percent,
             finished: false,
             ratio,
+            anchor: None,
             at,
             external: false,
         }
@@ -85,6 +88,8 @@ pub(super) struct Bookmark {
     pub position: Position,
     pub title: String,
     pub note: String,
+    pub excerpt: String,
+    pub color: u8,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -167,6 +172,12 @@ pub(super) struct Preferences {
     pub keys: bool,
     pub auto_turn: u64,
     pub indent: bool,
+    pub mode: u8,
+    pub margin: f32,
+    pub paragraph: f32,
+    pub tracking: f32,
+    pub justify: bool,
+    pub wheel: bool,
 }
 
 impl Default for Preferences {
@@ -179,6 +190,12 @@ impl Default for Preferences {
             keys: true,
             auto_turn: 0,
             indent: false,
+            mode: 0,
+            margin: 30.,
+            paragraph: 0.60,
+            tracking: 0.,
+            justify: false,
+            wheel: true,
         }
     }
 }
@@ -278,6 +295,7 @@ impl Shelf {
                 at: c.modified_ms,
                 external: true,
                 ratio: 0.,
+                anchor: None,
             };
             if let Some(b) = self.book_mut(id) {
                 b.position = pos;
