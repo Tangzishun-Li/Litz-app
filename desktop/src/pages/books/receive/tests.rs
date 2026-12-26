@@ -504,3 +504,49 @@ fn restart_discards_the_session_and_only_reaps_unlocked_receives() {
     drop(live);
     assert!(stage.read(&id, 1024).is_err());
 }
+
+#[test]
+fn phone_reception_closes_before_imports_and_clears_the_session_on_exit() {
+    use super::super::Tab;
+    use crate::shared::Context;
+
+    let opened = || Receiver {
+        open: true,
+        identity: "test-device".into(),
+        session: "test-session".into(),
+        ..Receiver::default()
+    };
+    let assert_closed = |receiver: &Receiver| {
+        assert!(!receiver.open);
+        assert!(receiver.session.is_empty());
+        assert!(receiver.identity.is_empty());
+    };
+    let mut books = Books {
+        tab: Tab::Imports,
+        receiver: opened(),
+        ..Books::default()
+    };
+    assert!(books.back());
+    assert_closed(&books.receiver);
+    assert!(books.tab == Tab::Imports);
+    assert!(books.back());
+    assert!(books.tab == Tab::Shelf);
+    assert!(!books.back());
+
+    books.receiver = opened();
+    books.leave_page();
+    assert_closed(&books.receiver);
+
+    let mut store = Store::memory();
+    let mut cx = Context {
+        store: &mut store,
+        query: "",
+        navigate: None,
+        notice: None,
+    };
+    books.receiver = opened();
+    books.source_group = "合成分组".into();
+    books.deactivate(&mut cx);
+    assert_closed(&books.receiver);
+    assert!(books.source_group.is_empty());
+}
