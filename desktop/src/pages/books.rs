@@ -17,6 +17,7 @@ pub(crate) mod runtime;
 mod state;
 
 mod journal;
+mod kindle;
 mod pdf;
 mod text;
 

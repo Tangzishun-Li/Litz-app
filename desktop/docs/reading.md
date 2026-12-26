@@ -40,7 +40,7 @@
 
 ### 格式和书源
 
-- 支持 UTF-8、带字节序标记的 UTF-16 与 GB18030 文本，另可读 EPUB、CBZ、漫画 ZIP、Markdown、HTML 和 FB2。文本与 Markdown 使用标题分节。EPUB 使用书脊顺序，呈现正文和能识别的书内图片。Markdown、HTML 和 FB2 以文字阅读为主，暂不还原网页样式。Windows 和 macOS 上的 PDF 使用本机系统引擎逐页显示，支持双页和缩放。需要密码的 PDF、受保护内容解锁和脚本执行不在支持范围内。
+- 支持 UTF-8、带字节序标记的 UTF-16 与 GB18030 文本，另可读 EPUB、CBZ、漫画 ZIP、Markdown、HTML、FB2 及[未加密的 MOBI、AZW 和 AZW3 文字书](reading-room.md#kindle-文字书)。文本与 Markdown 使用标题分节。EPUB 使用书脊顺序，呈现正文和能识别的书内图片。Markdown、HTML 和 FB2 以文字阅读为主，暂不还原网页样式。Windows 和 macOS 上的 PDF 使用本机系统引擎逐页显示，支持双页和缩放。需要密码的 PDF、受保护内容解锁和脚本执行不在支持范围内。
 - 单本上限 128 MiB，文本上限 24 MiB，HTML 与 FB2 上限 8 MiB。「找书」可从带文件扩展名的公开 HTTPS 直链下载已获授权的书，限 32 MiB。
 - 「书源 → 导入书源」可预览阅读格式的 JSON 文件、粘贴内容或 HTTPS 清单。可按名称、网址正则分组，导入时也能追加分组。已有书源可编辑分组、启停、点赞或点踩。支持同站 HTTPS、GET 和部分 CSS 选择规则。依赖 JavaScript、登录、跨站取文或其他规则语法的源可能无法使用。
 - 「订阅」可保存公开 HTTPS 书源清单，预览后选择导入。「找书」默认只查优先的一个已启用书源，还能按订阅、分组、指定书源或只查书架。点结果里的来源可预览目录和试读。详见[书源订阅与试读](book-sources.md)。
