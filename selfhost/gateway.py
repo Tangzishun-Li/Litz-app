@@ -368,9 +368,13 @@ class Gateway:
             return result(start, 200, gateway_status.read())
         if audience == "seoul" and path == "/desktop/link":
             check(secure_entry(env) and method == "POST", 401)
+            binding = getattr(handler, "verified_binding", None)
+            check(binding is not None, 401)
+            scope = None
             if desktop_grants.is_v2_body(handler.verified_body):
-                desktop_music.sync_scope(self.root, self.db)
-            status, reply = desktop.link(self.root, handler.verified_body)
+                scope = desktop_music.sync_scope(self.root, self.db, defer=True)
+            status, reply = desktop.link(self.root, handler.verified_body,
+                                         phone=(self.phone[audience], binding), netease_scope=scope)
             return result(start, status, reply)
         if audience=="seoul" and path.startswith("/library/"):
             code,data=library_store.route(self.root,path,method,handler.verified_body)

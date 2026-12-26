@@ -103,8 +103,8 @@ def disable(root):
         desktop_grants.disable_netease_locked(root)
 
 
-def sync_scope(root, owner):
-    """Keep the desktop grant store aligned with the current NetEase binding."""
+def sync_scope(root, owner, *, defer=False):
+    """For /desktop/link only, defer grant changes until the phone is locked."""
 
     try:
         with owner.connect() as conn:
@@ -116,12 +116,15 @@ def sync_scope(root, owner):
     if not any(key in rows for key in
                ("netease_changing", "netease_bound", "netease_scope")):
         return
+    scope = rows.get("netease_scope") or ""
+    if ("netease_changing" in rows or rows.get("netease_bound") != "1"
+            or not re.fullmatch("[0-9a-f]{32}", scope)):
+        scope = ""
+    if defer:
+        return scope
     try:
-        if "netease_changing" in rows:
-            desktop_grants.invalidate_netease_generation(root, "")
-        elif (rows.get("netease_bound") == "1"
-              and re.fullmatch("[0-9a-f]{32}", rows.get("netease_scope") or "")):
-            desktop_grants.sync_netease_scope(root, rows["netease_scope"])
+        if scope:
+            desktop_grants.sync_netease_scope(root, scope)
         else:
             # Missing legacy generation or unbound account: old v2 netease
             # grants/pending tickets cannot survive into another account.
