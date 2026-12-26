@@ -40,7 +40,7 @@ internal fun MusicLibrary(
     val revision by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
     var order by rememberSaveable { mutableStateOf(SongOrder.TITLE) }
     var sorting by remember { mutableStateOf(false) }
-    var origin by rememberSaveable { mutableStateOf(MusicOrigin.ALL) }
+    var origin by rememberSaveable { mutableStateOf(MusicOrigin.PHONE) }
     var term by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(false) }
     var group by remember { mutableStateOf<LibraryGroup?>(null) }
@@ -82,7 +82,7 @@ internal fun MusicLibrary(
     }
     LaunchedEffect(reselections, facet, grid) { reselections.collect { toTop() } }
     LaunchedEffect(term, origin) {
-        if (term.isNotEmpty() || origin != MusicOrigin.ALL) toTop()
+        if (term.isNotEmpty() || origin != MusicOrigin.PHONE) toTop()
     }
     val searchReturn = rememberLocalReturn(active && filter) { filter = false; term = "" }
     Column(Modifier.fillMaxSize().localReturn(searchReturn).padding(horizontal = 16.dp).testTag("music-catalog")) {
@@ -108,7 +108,7 @@ internal fun MusicLibrary(
                     }
                     DropdownMenu(sourceMenu, { sourceMenu = false }) {
                         MusicOrigin.entries.forEach { option ->
-                            DropdownMenuItem({ Text(option.title) }, { origin = option; sourceMenu = false })
+                            DropdownMenuItem({ Text(option.title) }, { origin = option; toTop(); sourceMenu = false })
                         }
                     }
                 }

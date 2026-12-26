@@ -147,6 +147,9 @@ impl Music {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("飞牛音乐").size(22.).strong());
             ui.label(RichText::new(connected).weak().size(13.));
+            if link(ui, "网易云歌单点播").clicked() {
+                self.go(Tab::Cloud);
+            }
             if link(ui, "刷新").clicked() {
                 refresh = true;
             }

@@ -254,6 +254,7 @@ fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureH
 enum Quick {
     Library,
     Bookmark,
+    Downloads,
     Handoff,
 }
 fn shortcut(ui: &mut Ui, kind: Quick, sub: &str) -> bool {
@@ -266,7 +267,15 @@ fn shortcut(ui: &mut Ui, kind: Quick, sub: &str) -> bool {
                 rgb(158, 69, 61)
             },
         ),
-        Quick::Bookmark => ("本机收藏", accent(ui)),
+        Quick::Bookmark => ("自建歌单", accent(ui)),
+        Quick::Downloads => (
+            "下载管理",
+            if ui.visuals().dark_mode {
+                rgb(255, 198, 138)
+            } else {
+                rgb(156, 88, 25)
+            },
+        ),
         Quick::Handoff => (
             "手机接续",
             if ui.visuals().dark_mode {
@@ -313,6 +322,22 @@ fn shortcut(ui: &mut Ui, kind: Quick, sub: &str) -> bool {
                     c + vec2(7., -9.),
                     c + vec2(7., 9.),
                     c + vec2(0., 4.5),
+                ],
+                pen,
+            ));
+        }
+        Quick::Downloads => {
+            line(&p, c + vec2(0., -9.), c + vec2(0., 4.), color, 1.8);
+            p.add(Shape::line(
+                vec![c + vec2(-5., -1.), c + vec2(0., 4.), c + vec2(5., -1.)],
+                pen,
+            ));
+            p.add(Shape::line(
+                vec![
+                    c + vec2(-9., 4.),
+                    c + vec2(-9., 9.),
+                    c + vec2(9., 9.),
+                    c + vec2(9., 4.),
                 ],
                 pen,
             ));
@@ -593,7 +618,7 @@ impl Music {
         self.art.track(t, self.db.stats.get(&t.id), p, false)
     }
 
-    fn local_card(&mut self, ui: &mut Ui, height: f32) {
+    pub(super) fn local_card(&mut self, ui: &mut Ui, height: f32) {
         let width = ui.available_width();
         let tight = width < 515.;
         let draw = width > 395.;
@@ -661,7 +686,7 @@ impl Music {
         }
     }
 
-    pub(super) fn home(&mut self, ui: &mut Ui) {
+    pub(super) fn dropped_files(&mut self, ui: &Ui) {
         let dropped = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -670,7 +695,10 @@ impl Music {
                 .collect::<Vec<_>>()
         });
         self.tasks.dropped(dropped);
-        let available = ui.available_height();
+    }
+
+    pub(super) fn home(&mut self, ui: &mut Ui) {
+        self.dropped_files(ui);
         let h = (ui.available_width() * 0.207).clamp(127., 178.);
         crate::scroll::vertical()
             .id_salt(("music.home", self.view.value()))
@@ -683,13 +711,13 @@ impl Music {
                     .map(|e| format!("{} · {} 首", e.place, e.count))
                     .unwrap_or_else(|| {
                         if items.is_empty() {
-                            "接续手机或打开歌单".into()
+                            "打开网易云歌单".into()
                         } else {
                             "选择一张歌单".into()
                         }
                     });
                 let server = if self.remote.profile.is_some() {
-                    "浏览专辑和歌曲"
+                    "在线听 · 浏览已入库歌曲"
                 } else {
                     "连接我的音乐库"
                 };
@@ -724,7 +752,7 @@ impl Music {
                 };
                 let waiting = self.incoming.pending.len();
                 let sync = if waiting == 0 {
-                    "跨设备同步".to_string()
+                    "队列与进度".to_string()
                 } else {
                     format!("{waiting} 条待确认")
                 };
@@ -732,14 +760,15 @@ impl Music {
                     (Quick::Library, list, Tab::Cloud),
                     (
                         Quick::Bookmark,
-                        format!("{} 首", self.db.hearts.len()),
-                        Tab::Hearts,
+                        format!("{} 张歌单", self.db.playlists.len()),
+                        Tab::Lists,
                     ),
+                    (Quick::Downloads, "本机离线副本".into(), Tab::Offline),
                     (Quick::Handoff, sync, Tab::Handoff),
                 ];
-                let cols: usize = if available_width >= 650. {
-                    3
-                } else if available_width >= 380. {
+                let cols: usize = if available_width >= 760. {
+                    4
+                } else if available_width >= 304. {
                     2
                 } else {
                     1
@@ -773,12 +802,12 @@ impl Music {
                 }
                 ui.spacing_mut().item_spacing = vec2(9., 7.);
                 if self.db.tracks.is_empty() {
-                    let reserved = if available_width < 600. {
-                        h * 2. + 72.
-                    } else {
-                        h + 135.
-                    };
-                    self.local_card(ui, (available - reserved).clamp(146., 264.));
+                    ui.horizontal_wrapped(|ui| {
+                        muted(ui, "可在「本机」添加音乐文件，或直接拖到这里。");
+                        if link(ui, "本地音乐").clicked() {
+                            self.go(Tab::Local);
+                        }
+                    });
                     return;
                 }
                 let recent = self.db.recent(false);
