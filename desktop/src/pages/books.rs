@@ -41,6 +41,7 @@ enum Event {
     Jacket(String, String),
     Folder(shelf_ui::Folder),
     Review(imports::Review),
+    LibraryBook(Book),
     Read(String, Document),
     Chapters(String, Vec<(usize, Vec<String>)>),
     Sources(Vec<Source>, usize),
@@ -279,6 +280,17 @@ impl Books {
         match event {
             Event::Folder(listing) => self.rack.folder = Some(listing),
             Event::Review(review) => self.imports.review(review),
+            Event::LibraryBook(book) => {
+                let known = self.shelf.book(&book.id).is_some_and(Book::local);
+                self.message = if self.consume_import(book) {
+                    "已保存到书架，可继续选择其他书籍"
+                } else if known {
+                    "书架上已有相同版本，保留原有进度和笔记"
+                } else {
+                    "书架已满，整理后重试"
+                }
+                .into();
+            }
             Event::Jacket(id, hash) => {
                 if let Some(draft) = self.rack.edit.as_mut().filter(|d| d.id == id) {
                     draft.extra.image = hash;
