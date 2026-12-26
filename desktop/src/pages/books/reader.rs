@@ -40,6 +40,7 @@ pub(super) struct Session {
     flow: flow::Flow,
     images: illustrated::Viewer,
     style: formatting::Editor,
+    text_editor: Option<super::text::Editor>,
     search_options: formatting::Query,
     jump_byte: usize,
     excerpt: Option<flow::Anchor>,
@@ -85,6 +86,7 @@ impl Session {
             flow: Default::default(),
             images: Default::default(),
             style: Default::default(),
+            text_editor: None,
             search_options: Default::default(),
             jump_byte: book.position.anchor.map_or(0, |a| a.1),
             excerpt: None,
@@ -119,6 +121,9 @@ impl Session {
         self.last_saved = 0;
     }
     pub fn back(&mut self) -> bool {
+        if self.text_editor.take().is_some() {
+            return true;
+        }
         if self.style.preview {
             self.style.preview = false;
             return true;
@@ -469,6 +474,24 @@ impl Session {
         changes: &mut Changes,
         preview: bool,
     ) -> bool {
+        if let Some(editor) = &mut self.text_editor {
+            self.last_tick = now_ms();
+            match editor.ui(ui, book, &self.doc, preview) {
+                super::text::Action::Stay => {}
+                super::text::Action::Leave => self.text_editor = None,
+                super::text::Action::Apply(doc) => {
+                    self.save_on_leave(book, changes);
+                    let doc = self
+                        .text_editor
+                        .take()
+                        .unwrap()
+                        .apply(book, &self.doc, *doc);
+                    *self = Self::open(book, doc);
+                    changes.dirty = true;
+                }
+            }
+            return false;
+        }
         let mut current = self.style.active(book, settings).clone();
         let prefs = &mut current;
         let now = now_ms();
@@ -531,6 +554,21 @@ impl Session {
             {
                 self.focus = !self.focus;
                 self.panel = Panel::Closed;
+            }
+            if !self.focus
+                && self.doc.text.raw.is_some()
+                && ui
+                    .add_enabled(
+                        self.notes.draft.is_none() && !self.style.preview,
+                        egui::Button::new("文字工具"),
+                    )
+                    .on_disabled_hover_text("请先处理正在编辑的笔记或排版预览")
+                    .clicked()
+            {
+                self.speech.stop();
+                self.panel = Panel::Closed;
+                self.next_turn = 0;
+                self.text_editor = Some(super::text::Editor::new(book, &self.doc));
             }
             if !self.focus && drawing {
                 illustrated::toolbar(ui, book, changes);
