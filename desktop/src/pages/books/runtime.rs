@@ -680,6 +680,15 @@ pub(crate) struct Pictures {
 }
 
 impl Pictures {
+    pub(super) fn unreadable(&self, key: &str) -> bool {
+        self.textures
+            .iter()
+            .any(|(id, texture)| id.strip_prefix("true/") == Some(key) && texture.is_none())
+    }
+    pub(super) fn retry(&mut self, key: &str) {
+        self.textures
+            .retain(|(id, texture)| id.strip_prefix("true/") != Some(key) || texture.is_some());
+    }
     pub fn reset(&mut self) {
         *self = Self::default();
     }
