@@ -4,6 +4,7 @@ mod catalog;
 mod content;
 pub(crate) mod markup;
 mod reader;
+mod receive;
 mod sources;
 pub(crate) mod speech;
 pub(crate) use content::{decode, digest, read_binary};
@@ -40,6 +41,7 @@ enum Event {
 #[derive(Default)]
 pub struct Books {
     shelf: Shelf,
+    receiver: receive::Receiver,
     cache: Option<Cache>,
     initialized: bool,
     invalid: bool,
@@ -136,6 +138,7 @@ impl Books {
                 Ok(event) => self.completed(event),
             }
         }
+        self.receive_tick(ctx, cx.store);
         let now = now_ms();
         if self.changes.dirty && now - self.previous_save > 300 {
             self.save(cx);
@@ -172,12 +175,14 @@ impl Books {
         self.task.clear();
     }
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        self.receiver = Default::default();
         self.stop();
         self.close_book();
         self.pictures.reset();
         self.save(cx);
     }
     pub fn leave_page(&mut self) {
+        self.receiver = Default::default();
         if let Some(r) = self.reader.as_mut() {
             r.speech.stop();
         }
@@ -192,6 +197,10 @@ impl Books {
         }
     }
     pub fn back(&mut self) -> bool {
+        if self.receiver.open {
+            self.receiver = Default::default();
+            return true;
+        }
         if self.pending_removal.take().is_some() || self.editing.take().is_some() {
             return true;
         }
@@ -476,6 +485,14 @@ impl Books {
             ui.label(&self.message);
             return;
         }
+        if self.receiver.open {
+            if let Some(cache) = &self.cache {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.receiver.ui(ui, cx.store, cache);
+                });
+            }
+            return;
+        }
         if self.job.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -537,6 +554,9 @@ impl Books {
             });
             if action(ui, "导入书籍").clicked() {
                 self.import_files(&ctx, cx, None);
+            }
+            if ui.add_enabled(self.job.is_none(), egui::Button::new("接收手机原书")).clicked() {
+                self.receiver.open = true;
             }
         });
         ui.add_space(12.);

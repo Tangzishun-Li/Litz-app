@@ -1,0 +1,293 @@
+"""Offline, synthetic two-device / two-original gateway acceptance tests."""
+import base64
+import hashlib
+import hmac
+import io
+import json
+import os
+import secrets
+import unittest
+import zipfile
+from unittest.mock import patch
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.asymmetric import ec
+
+import desktop
+import desktop_books as api
+import library_store
+import manage
+import test_library_store
+import test_permissions
+from test_device_access import signed
+
+
+def b64(data):
+    return base64.b64encode(data).decode()
+
+
+def public(private=None):
+    key = (private or ec.generate_private_key(ec.SECP256R1())).public_key()
+    return b64(key.public_bytes(serialization.Encoding.X962,
+                                serialization.PublicFormat.UncompressedPoint))
+
+
+class Originals(unittest.TestCase):
+    send = test_permissions.DesktopGrantTests.send
+    signed_link = test_permissions.DesktopGrantTests.signed_link
+    link = test_permissions.DesktopGrantTests.link
+    pair = test_permissions.DesktopGrantTests.pair
+    enroll = test_permissions.DesktopGrantTests.enroll
+    issue = test_permissions.DesktopGrantTests.issue
+    put = test_library_store.LibraryTest.put
+    publish = test_library_store.LibraryTest.publish
+
+    def setUp(self):
+        test_permissions.DesktopGrantTests.setUp(self)
+        self.owner = self.root
+        self.win, self.wid = self.enroll(["usage"])
+        self.mac, self.mid = self.enroll(["monitor"])
+        self.data = b"A" * library_store.CHUNK + "甲".encode()
+        self.a = self.put(self.data)
+        self.b = self.put("乙".encode())
+        self.head = self.put(b"encrypted library index")
+        self.publish("", self.head, [self.a, self.b])
+        self.windows = self.request(self.win)
+        self.macos = self.request(self.mac)
+        self.grant = {**self.windows, "action": "allow", "head": self.head, "blob": self.a,
+                      "size": len(self.data), "peer": public(), "nonce": b64(secrets.token_bytes(12)),
+                      "box": b64(secrets.token_bytes(256))}
+        self.session = dict(session=self.windows["session"])
+        self.target = dict(**self.session, blob=self.a)
+
+    def mobile(self, data, *, key=None, scheme="https", audience="seoul"):
+        body = data if isinstance(data, bytes) else library_store.encode({"v": 1, **data})
+        headers = signed(key or self.phone, api.PHONE, body, audience=audience).headers
+        env = {"HTTP_" + k.upper().replace("-", "_"): val
+               for k, val in headers.items() if k.startswith("X-")}
+        return self.send("/pulse-edge" + api.PHONE, "POST", body, scheme=scheme, **env)
+
+    def computer(self, action, payload, token=None, **extra):
+        body = payload if isinstance(payload, bytes) else library_store.encode({"v": 1, **payload})
+        return self.send(api.PREFIX + action, "POST", body,
+                         HTTP_AUTHORIZATION="Bearer " + (token or self.win), **extra)
+
+    def request(self, token):
+        code, raw = self.computer("request", {"public": public()}, token)
+        self.assertEqual(200, code, raw)
+        return json.loads(raw)
+
+    def approve(self):
+        self.assertEqual(200, self.mobile(self.grant)[0])
+
+    def revoke(self):
+        self.assertEqual(200, self.mobile(dict(action="revoke", device=self.wid, **self.session))[0])
+
+    def books(self, token, row):
+        status, raw = self.computer("list", {"session": row["session"]}, token)
+        self.assertEqual(200, status)
+        return json.loads(raw)["books"]
+
+    def test_only_windows_may_receive_a_then_finish_exactly_once(self):
+        self.assertEqual([], self.books(self.win, self.windows))
+        self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+        self.approve()
+        self.assertEqual([], self.books(self.mac, self.macos))
+        books = self.books(self.win, self.windows)
+        self.assertEqual([{k: self.grant[k] for k in ("peer", "nonce", "box", "blob", "size")}], books)
+        for token, sid, blob in [(self.mac, self.macos["session"], self.a),
+                                 (self.mac, self.windows["session"], self.a),
+                                 (self.win, self.windows["session"], self.b),
+                                 (self.win, self.windows["session"], self.head),
+                                 (self.win, self.windows["session"], "0" * 64)]:
+            self.assertEqual((403, b""), self.computer("chunk", dict(index=0, session=sid, blob=blob), token))
+        blocks = []
+        for index in (0, 0, 1):
+            code, raw = self.computer("chunk", dict(**self.target, index=index))
+            self.assertEqual(200, code)
+            self.assertEqual(hashlib.sha256(raw[32:]).digest(), raw[:32])
+            blocks.append(raw[32:])
+        self.assertEqual(blocks[0], blocks[1])
+        self.assertEqual(self.data, b"".join(blocks[1:]))
+        self.assertEqual(200, self.computer("finish", self.target)[0])
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+        self.assertEqual((403, b""), self.computer("list", self.session))
+        self.assertEqual([], self.books(self.mac, self.macos))
+
+    def test_android_format_envelope_and_nested_original_round_trip(self):
+        def archive(name, data):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as bundle:
+                bundle.writestr(name, data)
+            return stream.getvalue()
+
+        def entry(data, name):
+            with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                self.assertEqual([name], bundle.namelist())
+                return bundle.read(name)
+
+        # LibraryBooks.saveOriginal and ArchiveCipher.seal use one key per header.
+        original = "甲的合成阅读内容。\n".encode()
+        index_key = secrets.token_bytes(32)
+        header = b"LITZBAK1" + secrets.token_bytes(24)
+        obj_key = hmac.digest(index_key, b"litz-book-v1" + header, "sha256")
+        segments = bytearray(header)
+        for seq, part in enumerate((archive("original", original), b"")):
+            counter = seq.to_bytes(4, "big")
+            length = len(part).to_bytes(4, "big")
+            segments.extend(length)
+            segments.extend(AESGCM(obj_key).encrypt(header[-8:] + counter, part, header + counter + length))
+        outer = archive("litz-v1.enc", bytes(segments))
+        blob = self.put(outer)
+        head = self.put(b"synthetic current index")
+        self.publish(self.head, head, [blob, self.b])
+        win, mac, phone = [ec.generate_private_key(ec.SECP256R1()) for _ in range(3)]
+        code, raw = self.computer("request", {"public": public(win)})
+        self.assertEqual(200, code)
+        reg = json.loads(raw)
+        peer = public(phone)
+        nonce = secrets.token_bytes(12)
+        aad = "\n".join(("litz-desktop-book-v1", self.wid, reg["session"], str(reg["expires"]),
+                         reg["public"], peer, blob, str(len(outer)))).encode("ascii")
+
+        def cipher(local, remote):
+            material = ec.EllipticCurvePublicKey.from_encoded_point(
+                ec.SECP256R1(), base64.b64decode(remote))
+            secret = local.exchange(ec.ECDH(), material)
+            return AESGCM(HKDF(hashes.SHA256(), 32, nonce, aad).derive(secret))
+
+        fields = library_store.encode(dict(key=b64(obj_key), title="甲", ext="txt",
+                                           length=len(original), hash=hashlib.sha256(original).hexdigest()))
+        box = cipher(phone, reg["public"]).encrypt(nonce, fields, aad)
+        grant = dict(reg, action="allow", head=head, blob=blob, size=len(outer),
+                     peer=peer, nonce=b64(nonce), box=b64(box))
+        self.assertEqual(200, self.mobile(grant)[0])
+        self.assertEqual([], self.books(self.mac, self.macos))
+        ticket, = self.books(self.win, reg)
+        for forbidden in (head, self.b, b64(obj_key), b64(index_key), "甲"):
+            self.assertNotIn(forbidden, json.dumps(ticket, ensure_ascii=False))
+        encrypted = base64.b64decode(ticket["box"])
+        with self.assertRaises(InvalidTag):
+            cipher(mac, peer).decrypt(nonce, encrypted, aad)
+        with self.assertRaises(InvalidTag):
+            cipher(win, peer).decrypt(nonce, encrypted, aad + b"x")
+        ref = json.loads(cipher(win, peer).decrypt(nonce, encrypted, aad))
+        target = dict(session=reg["session"], blob=blob)
+        code, raw = self.computer("chunk", dict(target, index=0))
+        self.assertEqual(200, code)
+        self.assertEqual(hashlib.sha256(raw[32:]).digest(), raw[:32])
+        self.assertEqual(blob, hashlib.sha256(raw[32:]).hexdigest())
+        decoded = entry(raw[32:], "litz-v1.enc")
+        key = AESGCM(base64.b64decode(ref["key"]))
+        offset = 32
+        chunks = []
+        for seq in range(2):
+            counter = seq.to_bytes(4, "big")
+            count = decoded[offset:offset+4]
+            end = offset + 20 + int.from_bytes(count, "big")
+            chunks.append(key.decrypt(decoded[24:32] + counter, decoded[offset+4:end],
+                                      decoded[:32] + counter + count))
+            offset = end
+        self.assertEqual((len(decoded), b""), (offset, chunks[-1]))
+        content = entry(chunks[0], "original")
+        self.assertEqual((original, ref["length"], ref["hash"]),
+                         (content, len(content), hashlib.sha256(content).hexdigest()))
+        self.assertEqual(200, self.computer("finish", target)[0])
+
+    def test_signed_owner_and_transport_only(self):
+        self.assertEqual(401, self.mobile(self.grant, key=ec.generate_private_key(ec.SECP256R1()))[0])
+        self.assertEqual(401, self.mobile(self.grant, audience="hub")[0])
+        self.assertEqual(401, self.mobile(self.grant, scheme="http")[0])
+        self.assertEqual(401, self.send("/pulse-edge" + api.PHONE, "POST", b"{}")[0])
+        legacy = desktop.issue(self.root)
+        self.assertEqual((403, b""), self.computer("request", {"public": public()}, legacy))
+        for extra in (dict(QUERY_STRING="x"), dict(HTTP_TRANSFER_ENCODING="chunked"), dict(scheme="http")):
+            self.assertIn(self.computer("list", self.session, **extra)[0], (400, 401))
+        self.assertEqual(401, self.send("/pulse-edge/library/get/" + self.a + "/0",
+                                        HTTP_AUTHORIZATION="Bearer " + self.win)[0])
+
+    def test_reject_ambiguous_paths_wrong_types_and_stale_versions(self):
+        for change in ({"device": self.mid}, {"public": public()}, {"expires": 0},
+                       {"size": True}, {"size": len(self.data) + 1}, {"size": api.MAX_BYTES + 1},
+                       {"blob": self.head}, {"blob": "../x"}, {"head": "1" * 64},
+                       {"nonce": "?"}, {"peer": b64(bytes(65))}, {"box": "x"},
+                       {"path": "secret"}, {"v": True}, {"master": "never"}):
+            self.assertIn(self.mobile({**self.grant, **change})[0], (400, 403, 409), change.keys())
+        self.assertEqual(400, self.mobile(b'{"v":1,"action":"list","action":"allow"}')[0])
+        self.assertEqual(400, self.computer("request", b'{"v":1,"public":false}')[0])
+        self.approve()
+        self.assertEqual(409, self.mobile(self.grant)[0])
+        for index in (False, -1, 2, 260, "0", 0.0):
+            self.assertEqual(400, self.computer("chunk", dict(index=index, **self.target))[0])
+        self.assertEqual(400, self.computer("chunk", dict(index=0, path="a", **self.target))[0])
+        self.publish(self.head, self.put(b"new index"), [self.a, self.b])
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+        self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+
+    def test_revoke_while_reading_discards_bytes_and_cannot_resurrect(self):
+        self.approve()
+        read = api._chunk
+
+        def late(*args):
+            data = read(*args)
+            self.revoke()
+            return data
+
+        with patch.object(api, "_chunk", late):
+            self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+        self.assertEqual((403, b""), self.mobile(self.grant))
+        self.assertEqual([], self.books(self.mac, self.macos))
+        self.assertEqual([], self.books(self.win, self.request(self.win)))
+
+    def test_disconnect_replaced_session_and_device_withdrawal_are_scoped(self):
+        self.approve()
+        current = self.request(self.win)
+        self.assertEqual((403, b""), self.computer("close", self.session))
+        self.assertEqual([], self.books(self.win, current))
+        self.assertEqual(200, self.computer("close", dict(session=current["session"]))[0])
+        self.assertEqual(200, self.link(v=2, action="revoke", device=self.wid)[0])
+        self.assertEqual((403, b""), self.computer("request", dict(public=public())))
+        self.assertEqual([], self.books(self.mac, self.macos))
+
+    def test_revoke_parent_device_or_rotate_owner(self):
+        self.approve()
+        self.assertEqual(200, self.link(v=2, action="revoke", device=self.wid)[0])
+        self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))
+        self.assertEqual([self.mid], [r["device"] for r in json.loads(
+            self.mobile(dict(action="list"))[1])["devices"]])
+        self.assertEqual([], self.books(self.mac, self.macos))
+
+    def test_changed_owner_and_disabled_policy_fail_closed(self):
+        self.approve()
+        other = ec.generate_private_key(ec.SECP256R1())
+        body = manage.pair(self.root, replace=True).encode()
+        self.assertEqual((403, b""), self.computer("list", self.session))
+        self.assertTrue(self.app.phone["hub"].verify(signed(other, "/device/activate", body)))
+        self.assertEqual(401, self.mobile(dict(action="list"))[0])
+        self.assertEqual([], json.loads(self.mobile(dict(action="list"), key=other)[1])["devices"])
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+        manage.revoke(self.root)
+        self.assertEqual((403, b""), self.computer("request", dict(public=public())))
+
+    def test_expiry_and_private_state(self):
+        self.approve()
+        path = self.root / api.STATE
+        raw = path.read_bytes()
+        self.assertNotIn(self.win.encode(), raw)
+        self.assertNotIn(self.b.encode(), raw)
+        if os.name == "posix":
+            self.assertEqual(0, path.stat().st_mode & 0o077)
+        with patch.object(api.time, "time", return_value=self.windows["expires"]):
+            self.assertEqual((403, b""), self.computer("list", self.session))
+        self.assertEqual((403, b""), self.computer("finish", self.target))
+        path.write_bytes(b"{")
+        self.assertNotEqual(200, self.computer("request", dict(public=public()))[0])
+
+    def test_altered_length_never_served(self):
+        self.approve()
+        (self.root / "library-v1" / (self.a + ".blob")).write_bytes(b"truncated")
+        self.assertEqual((403, b""), self.computer("chunk", dict(index=0, **self.target)))

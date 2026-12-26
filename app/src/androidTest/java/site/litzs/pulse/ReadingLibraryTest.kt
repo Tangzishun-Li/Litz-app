@@ -39,6 +39,13 @@ class ReadingLibraryTest {
         }
     }
 
+    @Test fun singleOriginalIsBoundToOneComputerAndVersion(): Unit = runBlocking {
+        val a = local("甲-单本授权.txt", "甲-单本授权\n这是甲的合成正文。")
+        val b = local("乙-未授权.txt", "乙-未授权\n这是乙的合成正文。")
+        try { verifyDesktopBookApproval(c, a, b) }
+        finally { ReaderStore.remove(c, a); ReaderStore.remove(c, b) }
+    }
+
     @Test fun olderLibraryIsPromotedOnlyOnExplicitWriteAndAFutureOneRemainsIntact():Unit=runBlocking {
         val legacy=File.createTempFile("v1-", ".zip",c.cacheDir)
         val dest=File.createTempFile("v2-", ".book",c.cacheDir)

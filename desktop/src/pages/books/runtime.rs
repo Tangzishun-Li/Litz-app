@@ -606,6 +606,38 @@ impl Cache {
         file.extend_from_slice(&sealed);
         persist(&self.dir.join(id), &file, cancel)
     }
+    // A phone transfer prepares a normal encrypted cache in an isolated
+    // directory on this volume. Dropping its handle removes unfinished files.
+    pub(super) fn staging(&self) -> Result<(tempfile::TempDir, Self), String> {
+        let error = "无法准备书房临时目录";
+        std::fs::create_dir_all(&self.dir).map_err(|_| error)?;
+        if !self.dir.symlink_metadata().map_err(|_| error)?.file_type().is_dir() {
+            return Err(error.into());
+        }
+        let dir = tempfile::tempdir_in(&self.dir).map_err(|_| error)?;
+        let cache = Self {
+            dir: dir.path().to_owned(),
+            secret: self.secret.clone(),
+        };
+        Ok((dir, cache))
+    }
+    pub(super) fn install(&self, dir: &tempfile::TempDir, hash: &str) -> Result<(), String> {
+        if !hex_id(hash, 64) || dir.path().parent() != Some(self.dir.as_path()) {
+            return Err("原件目录无效".into());
+        }
+        std::fs::rename(dir.path().join(hash), self.dir.join(hash))
+            .map_err(|_| "原件入库失败，已保留原书")?;
+        let cover = dir.path().join("covers").join(hash);
+        if cover.is_file() {
+            let destination = self.dir.join("covers");
+            if std::fs::create_dir_all(&destination).is_ok()
+                && destination.symlink_metadata().is_ok_and(|m| m.file_type().is_dir())
+            {
+                let _ = std::fs::rename(cover, destination.join(hash));
+            }
+        }
+        Ok(())
+    }
     pub fn prune(&self) {
         prune_images(&self.dir);
     }
