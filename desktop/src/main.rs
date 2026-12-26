@@ -132,8 +132,28 @@ impl Desktop {
     }
 }
 
+// A wheel notch is 40 logical points in egui. Move about three RSS text
+// lines per notch while preserving fractional input and the horizontal axis.
+#[cfg(windows)]
+fn speed_up_vertical_wheel(events: &mut [egui::Event]) {
+    for event in events {
+        if let egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta,
+            modifiers,
+        } = event
+        {
+            if !(modifiers.shift || modifiers.ctrl || modifiers.command || modifiers.mac_cmd) {
+                delta.y *= 2.5;
+            }
+        }
+    }
+}
+
 impl eframe::App for Desktop {
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        speed_up_vertical_wheel(&mut input.events);
         if self.smoke.is_some() {
             input
                 .events
@@ -316,4 +336,32 @@ fn write_capture(path: PathBuf, shot: &egui::ColorImage) -> Result<(), Box<dyn s
         image::ExtendedColorType::Rgba8,
     )?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn vertical_wheel_scales_only_line_scrolling() {
+    use egui::{
+        vec2, Event, Modifiers,
+        MouseWheelUnit::{Line, Page, Point},
+    };
+    let wheel = |unit, modifiers, y| Event::MouseWheel {
+        unit,
+        delta: vec2(0.5, y),
+        modifiers,
+    };
+    let mut events = [
+        wheel(Line, Modifiers::NONE, -1.),
+        wheel(Line, Modifiers::NONE, 0.5),
+        wheel(Line, Modifiers::SHIFT, -1.),
+        wheel(Line, Modifiers::CTRL, -1.),
+        wheel(Line, Modifiers::COMMAND, -1.),
+        wheel(Point, Modifiers::NONE, 2.),
+        wheel(Page, Modifiers::NONE, 1.),
+    ];
+    let original = events.clone();
+    speed_up_vertical_wheel(&mut events);
+    assert_eq!(events[0], wheel(Line, Modifiers::NONE, -2.5));
+    assert_eq!(events[1], wheel(Line, Modifiers::NONE, 1.25));
+    assert_eq!(events[2..], original[2..]);
 }
