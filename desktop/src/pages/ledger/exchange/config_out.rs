@@ -331,6 +331,7 @@ fn check_plan(
 ) -> std::result::Result<Timing, Skip> {
     let row = &plan.template;
     let transfer = row.kind == Kind::Transfer;
+    let category = row.portable_category();
     if row.currency != book.currency
         || row.native.is_some_and(|v| v != row.amount)
         || (transfer && (row.received_currency() != row.currency || row.received() != row.amount))
@@ -345,7 +346,7 @@ fn check_plan(
         || row.tags.len() > 32
         || row.tags.iter().collect::<BTreeSet<_>>().len() != row.tags.len()
         || (transfer
-            && (!row.category.is_empty()
+            && (!category.is_empty()
                 || row.account.is_empty()
                 || row.to_account.is_empty()
                 || row.account == row.to_account))
@@ -359,10 +360,7 @@ fn check_plan(
     if [&row.account, &row.to_account].into_iter().any(|name| {
         !name.is_empty()
             && names.accounts.get(name.as_str()).copied() != Some(row.currency.as_str())
-    }) || (!row.category.is_empty()
-        && !names
-            .categories
-            .contains(&(type_name(row.kind), row.category.as_str())))
+    }) || (!category.is_empty() && !names.categories.contains(&(type_name(row.kind), category)))
         || row
             .tags
             .iter()
@@ -420,10 +418,10 @@ fn write_plan(
         _ => {}
     }
     for (key, value) in [
-        ("category_name", &row.category),
-        ("account_name", &row.account),
-        ("to_account_name", &row.to_account),
-        ("note", &row.note),
+        ("category_name", row.portable_category()),
+        ("account_name", row.account.as_str()),
+        ("to_account_name", row.to_account.as_str()),
+        ("note", row.note.as_str()),
     ] {
         if !value.is_empty() {
             out.quoted(key, value)?;

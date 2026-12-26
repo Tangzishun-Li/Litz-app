@@ -291,6 +291,7 @@ impl Shell {
         }
         let before = self.prefs.clone();
         let previous = self.current;
+        let ledger_was_blocked = self.ledger_search_blocked();
         self.shortcuts(ctx);
         self.sidebar(ctx);
         self.top(ctx);
@@ -386,6 +387,11 @@ impl Shell {
                     }
                 });
             });
+        // A timeout is detected in prepare(), while immediate lock is a page
+        // action. Repaint the header without the prior query before presenting it.
+        if self.scrub_ledger_search(ledger_was_blocked, self.ledger_search_blocked()) {
+            ctx.request_discard("ledger search cleared on lock");
+        }
         self.palette(ctx);
         self.widgets(ctx);
         if self.prefs.focus_time && !self.store.is_preview() {

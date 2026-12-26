@@ -146,6 +146,7 @@ internal fun beeOriginalImage(bytes: ByteArray): BeeReceipt? = runCatching {
     val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts))
     val out = ByteArrayOutputStream()
     try {
+        require(maxOf(bitmap.width, bitmap.height) <= BEE_RECEIPT_MAX_EDGE)
         require(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out))
     } finally { bitmap.recycle() }
     require(out.size() in 1..1_200_000)
