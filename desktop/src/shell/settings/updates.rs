@@ -115,9 +115,11 @@ impl Panel {
                     if ui.button("检查更新").clicked() {
                         self.offer = None;
                         let previews = self.previews;
-                        self.start(ui, "正在检查发行记录和发布清单…", move || {
-                            Reply::Checked(catalog::check(target, previews))
-                        });
+                        self.start(
+                            ui,
+                            "正在检查发行记录和发布清单…",
+                            move || Reply::Checked(catalog::check(target, previews)),
+                        );
                     }
                 });
                 if self.previews {
