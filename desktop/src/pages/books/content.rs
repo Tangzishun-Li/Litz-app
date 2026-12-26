@@ -146,7 +146,7 @@ fn plain_chapters(src: &str, markdown: bool) -> Result<Vec<Chapter>> {
     Ok(chapters)
 }
 
-fn supported_image(name: &str) -> bool {
+pub(super) fn supported_image(name: &str) -> bool {
     matches!(
         name.rsplit('.')
             .next()
@@ -224,6 +224,15 @@ pub(super) fn picture(bytes: &[u8], key: &str) -> Result<Vec<u8>> {
     capped(item, 16 * MIB)
 }
 
+pub(super) fn natural(s: &str) -> String {
+    static DIGITS: OnceLock<Regex> = OnceLock::new();
+    let rx = DIGITS.get_or_init(|| Regex::new("[0-9]+").unwrap());
+    rx.replace_all(&s.to_lowercase(), |n: &regex::Captures<'_>| {
+        format!("{:0>12}", &n[0])
+    })
+    .into_owned()
+}
+
 fn comic(bytes: &[u8]) -> Result<Document> {
     let zip = archive(bytes)?;
     let mut names: Vec<_> = zip
@@ -239,14 +248,7 @@ fn comic(bytes: &[u8]) -> Result<Document> {
     if names.len() > CHAPTER_LIMIT {
         return Err("漫画页数过多".into());
     }
-    names.sort_by_cached_key(|s| {
-        static DIGITS: OnceLock<Regex> = OnceLock::new();
-        let rx = DIGITS.get_or_init(|| Regex::new("[0-9]+").unwrap());
-        rx.replace_all(&s.to_lowercase(), |n: &regex::Captures<'_>| {
-            format!("{:0>12}", &n[0])
-        })
-        .into_owned()
-    });
+    names.sort_by_cached_key(|s| natural(s));
     let chapters = names
         .iter()
         .enumerate()
