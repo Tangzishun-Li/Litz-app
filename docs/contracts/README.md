@@ -6,6 +6,7 @@
 
 | 边界 | 现有依据 | 改动时要保留的行为 |
 | --- | --- | --- |
+| 应用更新 | [跨端发布清单 v1](release-manifest.md) | 逐包区分正式版与预览，独立核对公开附件，保留系统签名和安装确认 |
 | 模块与宿主 | [Part](../../app/src/main/java/site/litzs/pulse/data/Sections.kt) 与 [RefreshPlan](../../app/src/main/java/site/litzs/pulse/widget/RefreshPlan.kt) | 不随显示名称更改既有标识。停用后取消本模块的在途工作和调度，再次启用不产生重复任务 |
 | 书房与书库 | [同步与冲突处理](../library.md) | 书籍、来源、文件夹和进度的合并条件分开验证。恢复旧快照不能静默覆盖更新的阅读进度 |
 | 音乐与 NAS | [续播](../music.md) 与 [飞牛协议和部署](../../selfhost/fnos/README.md) | 播放队列和入库任务独立。网络中断不删除本地歌单，切换地址不改变同一条队列记录的身份 |

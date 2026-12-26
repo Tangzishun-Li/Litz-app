@@ -114,7 +114,8 @@ def main():
     check_sources(paths())
     for script in ("check-docs.py", "test-plan.py", "test_release_history.py", "test_docker_ci.py"):
         subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(script))], check=True)
-    subprocess.run([sys.executable, "-B", "tools/test_release_gallery.py"], check=True)
+    for test in ("tools/test_release_gallery.py", "tools/test_release_manifest.py", "selfhost/test_update_cache.py"):
+        subprocess.run([sys.executable, "-B", test], check=True)
     print("Preflight done. Android, lint, service and device verification still run on GitHub.")
 
 

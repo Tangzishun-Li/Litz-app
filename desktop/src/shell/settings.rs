@@ -1,3 +1,5 @@
+mod updates;
+
 use super::{
     navigation::MOD,
     pages::{Page, DEFAULT_DOCK, MODULES},
@@ -16,11 +18,13 @@ pub(super) enum Section {
     Modules,
     Cards,
     Keys,
+    Updates,
 }
 
 #[derive(Default)]
 pub(super) struct Settings {
     pub section: Section,
+    updates: updates::Panel,
     pub setup: super::provision::Import,
     login: Option<Result<Login, &'static str>>,
     clear: bool,
@@ -53,6 +57,7 @@ impl Shell {
                     }
                     for (section, title) in [
                         (Section::General, "常规"),
+                        (Section::Updates, "应用更新"),
                         (Section::Modules, if narrow { "模块" } else { "模块与入口" }),
                         (
                             Section::Cards,
@@ -92,6 +97,7 @@ impl Shell {
             Section::Modules => self.modules(ui),
             Section::Cards => self.cards(ui),
             Section::Keys => self.keys(ui),
+            Section::Updates => self.settings.updates.show(ui, self.store.is_preview()),
         });
     }
 
