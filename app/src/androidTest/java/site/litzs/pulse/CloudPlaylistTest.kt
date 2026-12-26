@@ -935,9 +935,9 @@ class CloudPlaylistTest {
         assertTrue(changes.isEmpty())
         ui.onNodeWithTag("playlist-follow").performClick()
         tap("仅同步新增歌曲")
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("立即检查").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("只检查新增").fetchSemanticsNodes().isNotEmpty() }
         frame("follow")
-        tap("立即检查")
+        tap("只检查新增")
         tap("暂停检查", true)
         tap("恢复检查", true)
         tap("关闭同步", true)
@@ -993,8 +993,11 @@ class CloudPlaylistTest {
             ui.onNodeWithText(label).performScrollTo().performClick()
         }
         ui.onNodeWithTag("playlist-follow").performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("playlist-scan").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("playlist-scan").assertIsDisplayed()
         tap("按本次扫描核对歌单")
-        tap("补齐到飞牛  ·  2 首")
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("playlist-repair").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("补齐到飞牛  ·  2 首").assertIsDisplayed().performClick()
         assertFalse(calls.contains("repair"))
         ui.onNodeWithText("确认补齐").performClick()
         ui.waitUntil(10000) { calls.contains("repair") }

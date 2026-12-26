@@ -116,6 +116,11 @@ internal fun PlaylistFollow(
         val result = info
         val active = result?.state == "active"
         val paused = result?.state == "paused"
+        val catalog = result?.catalog
+        val audit = result?.audit
+        val canScan = catalog?.capable == true && catalog.online && !catalog.busy
+        val canRepair = canScan && catalog?.usable == true && audit != null && audit.fill > 0 &&
+            audit.proof.isNotEmpty() && result?.queuePaused == false && !paused
         val label = when {
             busy -> "检查中"
             result?.queuePaused == true -> "队列暂停"
@@ -201,8 +206,10 @@ internal fun PlaylistFollow(
                             if (result.issue.isNotEmpty()) Text(syncIssue(result.issue), color = Copper)
                             if (result.queuePaused) Text("入库队列已暂停，请先在入库任务里恢复。", color = Copper)
                             if (result.catalog != null) {
-                                BackupCheck(result, watching, ::perform) { confirming = true }
+                                BackupCheck(result, watching, ::perform, canRepair)
                                 HorizontalDivider()
+                            } else {
+                                Text("当前网关只能检查新增歌曲，无法核对飞牛文件。请更新音乐服务后再补齐整张歌单。", color = Copper)
                             }
                             if (active || paused) {
                                 Strong("新增歌曲自动入库", 16, Print)
@@ -216,7 +223,11 @@ internal fun PlaylistFollow(
                             } else {
                                 Text("若只想同步今后新增的歌曲，请选「仅同步新增歌曲」。已有歌曲不会自动补齐，请确认拥有下载权限。")
                             }
-                            Text("飞牛在线时，服务器约每 30 分钟检查一次。退出手机应用后照常同步。")
+                            if (canScan && !watching && !result.queuePaused) {
+                                if (active) TextButton({ perform("check") }) { Text("只检查新增") }
+                                if (result.state == "off") TextButton({ perform("start") }) { Text("仅同步新增歌曲") }
+                            }
+                            Text("飞牛在线时，服务器约每 30 分钟检查一次新增歌曲。退出手机应用后照常同步。")
                             if (!watching && chooseHistory != null) {
                                 Text("补齐历史时自行勾选，再点「交给飞牛」。")
                                 OutlinedButton({
@@ -254,11 +265,18 @@ internal fun PlaylistFollow(
                     confirming -> Button({ perform("repair") }) {
                         Text(if (active) "确认补齐" else "补齐并同步新增")
                     }
+                    canRepair -> Button({ confirming = true }, Modifier.testTag("playlist-repair")) {
+                        Text("补齐到飞牛  ·  " + audit?.fill + " 首")
+                    }
+                    catalog?.busy == true -> TextButton({ perform("state") }) { Text("刷新进度") }
+                    canScan -> Button({ perform("scan") }, Modifier.testTag("playlist-scan")) {
+                        Text(if (catalog?.usable == true) "重新扫描飞牛" else "扫描飞牛，核对缺歌")
+                    }
                     result?.state == "off" && !result.queuePaused -> Button({ perform("start") }) {
                         Text("仅同步新增歌曲")
                     }
                     result?.state == "active" && !result.queuePaused -> Button({ perform("check") }) {
-                        Text(if (result.issue.isBlank()) "立即检查" else "重试检查")
+                        Text("只检查新增")
                     }
                     else -> TextButton({ perform("state") }) { Text("刷新状态") }
                 }
@@ -268,7 +286,7 @@ internal fun PlaylistFollow(
 }
 
 @Composable
-private fun BackupCheck(result: FollowState, watching: Boolean, run: (String) -> Unit, confirm: () -> Unit) {
+private fun BackupCheck(result: FollowState, watching: Boolean, run: (String) -> Unit, canRepair: Boolean) {
     val scan = result.catalog ?: return
     val audit = result.audit
     Strong("整张歌单备份", 17, Print)
@@ -277,9 +295,9 @@ private fun BackupCheck(result: FollowState, watching: Boolean, run: (String) ->
         LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(if (scan.state == "pending") "等待飞牛领取扫描任务" else "已扫描 " + scan.received + " 首")
         Text(if (watching) "扫描完成后自动核对歌单，不会自动下载。" else "扫描仍在进行，稍后可刷新进度。")
-        if (!watching) OutlinedButton({ run("state") }) { Text("刷新进度") }
         return
     }
+    if (!scan.online || !scan.capable) TextButton({ run("state") }) { Text("刷新接收端状态") }
     if (scan.updated > 0L) Text("曲库扫描  " + followTime(scan.updated), color = Quiet)
     if (!scan.usable) {
         if (audit != null) {
@@ -305,18 +323,14 @@ private fun BackupCheck(result: FollowState, watching: Boolean, run: (String) ->
                 audit.examples.forEach { Small(it, lines = 2) }
             }
         }
-        if (audit.fill > 0 && audit.proof.isNotEmpty() && !result.queuePaused && result.state != "paused") {
-            Button(confirm, Modifier.fillMaxWidth().testTag("playlist-repair")) {
-                Text("补齐到飞牛  ·  " + audit.fill + " 首")
-            }
-        }
+        if (audit.fill > 0) Text("待补齐 " + audit.fill + " 首。入队后仍需等待飞牛写入。", color = Copper)
         if (audit.found == audit.total) Text("本次扫描已匹配整张歌单。", color = Tide)
     }
     if (scan.usable) OutlinedButton({ run("inspect") }, Modifier.fillMaxWidth()) { Text("按本次扫描核对歌单") }
     if (scan.capable) {
         if (!scan.usable) Text("扫描接收目录和已挂载曲库，只上传曲目信息。补齐前会再次确认。")
-        OutlinedButton({ run("scan") }, Modifier.fillMaxWidth().testTag("playlist-scan")) {
-            Text(if (scan.usable) "重新扫描飞牛" else "扫描飞牛，核对缺歌")
+        if (canRepair) OutlinedButton({ run("scan") }, Modifier.fillMaxWidth().testTag("playlist-scan")) {
+            Text("重新扫描飞牛")
         }
     } else {
         Text("请在飞牛接收端启用曲库扫描，连接后再刷新。")
