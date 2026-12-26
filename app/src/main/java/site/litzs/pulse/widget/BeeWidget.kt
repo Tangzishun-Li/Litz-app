@@ -46,7 +46,7 @@ class BeeWidget : AppWidgetProvider() {
         const val NEW = "site.litzs.pulse.NEW_BEE_LOCAL"
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val lock = Mutex()
-        private val publication = Any()
+        private val publication = BeeWidgetPublication()
         private fun component(c: Context) = ComponentName(c, BeeWidget::class.java)
         private fun prefs(c: Context) = c.getSharedPreferences("bee_widget_visibility", 0)
         fun ids(c: Context) = AppWidgetManager.getInstance(c).getAppWidgetIds(component(c)).sorted()
@@ -69,7 +69,7 @@ class BeeWidget : AppWidgetProvider() {
                     runCatching { prefs(app).edit().clear().commit() }
                     runCatching {
                         val manager = AppWidgetManager.getInstance(app)
-                        val hidden = lockedViews(app)
+                        val hidden = coveredViews(app)
                         ids(app).forEach { id -> runCatching { manager.updateAppWidget(id, hidden) } }
                     }
                 }
@@ -77,6 +77,23 @@ class BeeWidget : AppWidgetProvider() {
             WidgetListChanges.invalidate()
             refresh(app)
         }
+
+        internal fun invalidate(before: BeeLibrary?, saved: BeeLibrary) = publication.invalidate(
+            hidden = saved.hidden, switched = before?.activeId != saved.activeId,
+        )
+
+        // IO only, after releasing the vault. Serialize with any send already in progress.
+        internal fun afterSave(c: Context, ticket: BeeWidgetPublication.Ticket, saved: BeeLibrary) {
+            runCatching {
+                publication.coverIfNeeded {
+                    AppWidgetManager.getInstance(c).updateAppWidget(component(c), coveredViews(c))
+                }
+            }
+            if (ticket !== publication.current) return
+            val book = if (!saved.hidden && Part.BEECOUNT.enabled(c) && !BeePrivacy.enabled(c)) saved.active else null
+            scope.launch { refreshNow(c, ticket) { book } }
+        }
+
         fun refresh(c: Context) {
             val app = c.applicationContext
             scope.launch { refreshNow(app) }
@@ -92,22 +109,37 @@ class BeeWidget : AppWidgetProvider() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        private fun lockedViews(c: Context) = RemoteViews(c.packageName, R.layout.widget_bee).apply {
+        private fun coveredViews(c: Context) = RemoteViews(c.packageName, R.layout.widget_bee).apply {
+            val on = Part.BEECOUNT.enabled(c)
+            val locked = on && BeePrivacy.enabled(c)
             setTextViewText(R.id.bee_period, "蜜蜂记账")
-            setTextViewText(R.id.bee_headline, "记账锁已开启")
-            setTextViewText(R.id.bee_detail, "验证身份后打开账本")
-            setTextViewText(R.id.bee_quick, "＋ 记一笔")
+            setTextViewText(R.id.bee_headline, when {
+                !on -> "模块已停用"
+                locked -> "记账锁已开启"
+                else -> "本期收支  ••••"
+            })
+            setTextViewText(R.id.bee_detail, when {
+                !on -> "前往设置重新启用"
+                locked -> "验证身份后打开账本"
+                else -> "打开本机账本"
+            })
+            setTextViewText(R.id.bee_quick, if (on) "＋ 记一笔" else "设置")
             setOnClickPendingIntent(R.id.bee_panel, link(c, OPEN))
             setOnClickPendingIntent(R.id.bee_quick, link(c, NEW))
         }
 
-        private suspend fun refreshNow(c: Context) = lock.withLock {
+        private suspend fun refreshNow(
+            c: Context, ticket: BeeWidgetPublication.Ticket = publication.current,
+            read: suspend () -> BeeBookData? = { BeeLocalVault.read(c)?.takeUnless { it.hidden }?.active },
+        ) = lock.withLock {
+            if (ticket !== publication.current) return@withLock
             val manager = AppWidgetManager.getInstance(c)
             val cards = ids(c)
             if (cards.isEmpty()) return@withLock
             val book = if (Part.BEECOUNT.enabled(c) && !BeePrivacy.enabled(c) && cards.any { mode(c, it) != 0 }) {
-                runCatching { BeeLocalVault.read(c)?.takeUnless { it.hidden }?.active }.getOrNull()
+                runCatching { read() }.getOrNull()
             } else null
+            if (ticket !== publication.current) return@withLock
             val today = LocalDate.now()
             val totals = runCatching { book?.totals(today) }.getOrNull()
             val summary by lazy { book?.let { BeeActivitySummary(it, today) } }
@@ -168,10 +200,10 @@ class BeeWidget : AppWidgetProvider() {
                     setOnClickPendingIntent(R.id.bee_panel, link(c, OPEN, display))
                     setOnClickPendingIntent(R.id.bee_quick, link(c, NEW, if (display == 7) 7 else 0))
                 }
-                synchronized(publication) {
+                publication.publish(ticket) {
                     runCatching {
                         if (BeePrivacy.enabled(c) && Part.BEECOUNT.enabled(c)) {
-                            manager.updateAppWidget(id, lockedViews(c))
+                            manager.updateAppWidget(id, coveredViews(c))
                         } else if (display == 0 || Part.BEECOUNT.enabled(c) && mode(c, id) == display) {
                             manager.updateAppWidget(id, views)
                         }

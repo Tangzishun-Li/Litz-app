@@ -79,7 +79,8 @@ internal object BeeLocalVault {
             check(Part.BEECOUNT.enabled(context))
             ensureActive.invoke()
         }
-        synchronized(lock) {
+        val app = context.applicationContext
+        val (committed, ticket) = synchronized(lock) {
             guard()
             val file = file(context)
             val current = load(file)
@@ -122,9 +123,13 @@ internal object BeeLocalVault {
             }
             // Some platform versions report a failed AtomicFile rename only in logcat.
             check(load(file)?.revision == saved.revision)
-            afterWrite(context.applicationContext, saved)
-            saved
+            val ticket = BeeWidget.invalidate(current, saved)
+            // A secondary UI failure must never invite the user to submit a committed row twice.
+            runCatching { BeeLocalSchedule.update(app, saved) }
+            saved to ticket
         }
+        runCatching { BeeWidget.afterSave(app, ticket, committed) }
+        committed
     }
 
     // A reminder can fire while the user is typing. Rebase only notification markers,
@@ -134,10 +139,4 @@ internal object BeeLocalVault {
             revision = before.revision, remindedOn = before.remindedOn, notified = before.notified,
             cardNotifiedOn = before.cardNotifiedOn,
         ) == before
-
-    private fun afterWrite(context: Context, saved: BeeLibrary) {
-        // A secondary UI failure must never invite the user to submit a committed row twice.
-        runCatching { BeeLocalSchedule.update(context, saved) }
-        runCatching { BeeWidget.refresh(context) }
-    }
 }
