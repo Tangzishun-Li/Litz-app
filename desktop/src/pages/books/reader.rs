@@ -24,6 +24,7 @@ pub(super) struct Session {
     pub failed: bool,
     pub retry: bool,
     pub cache_range: usize,
+    pub want_editions: bool,
     fraction: f32,
     pending: Option<f32>,
     extent: f32,
@@ -57,6 +58,7 @@ impl Session {
             failed: false,
             retry: false,
             cache_range: 0,
+            want_editions: false,
             fraction: frac,
             pending: Some(frac),
             delta: 0.,
@@ -79,6 +81,17 @@ impl Session {
             speech: Default::default(),
             visible_line: 0,
         }
+    }
+    pub(super) fn current_paragraph(&self) -> Option<&str> {
+        self.doc
+            .chapters
+            .get(self.page)?
+            .lines
+            .get(self.visible_line)
+            .map(String::as_str)
+    }
+    pub(super) fn locate_paragraph(&mut self, line: usize) {
+        self.jump = Some(line);
     }
     pub fn remote(&mut self, book: &Book) {
         let (page, fraction) = book.position.resolve(&book.id, &book.kind, &self.doc);
@@ -469,6 +482,10 @@ impl Session {
             }
             if book.web.is_some() && ui.button("离线缓存").clicked() {
                 self.cache_range = 10;
+            }
+            if book.web.is_some() && ui.button("换源").clicked() {
+                self.want_editions = true;
+                ui.ctx().request_repaint();
             }
             if book.kind != "CBZ" {
                 self.speech.toolbar(

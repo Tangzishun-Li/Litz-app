@@ -109,6 +109,8 @@ pub(super) struct Book {
     pub marks: Vec<Bookmark>,
     pub web: Option<super::catalog::Serial>,
     pub track: super::serial::Tracking,
+    #[serde(skip_serializing_if = "super::editions::History::empty")]
+    pub editions: super::editions::History,
 }
 
 impl Book {
