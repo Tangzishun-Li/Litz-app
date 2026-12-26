@@ -23,13 +23,18 @@ internal sealed class BeePane(val title: String) {
     data class Edit(
         val row: BeeRow? = null, val repeat: Boolean = false, val rule: BeePeriodical? = null,
         val category: String = "", val note: String = "", val day: LocalDate? = null,
-        val nonce: String = beeId(),
+        val nonce: String = beeId(), val duplicate: Boolean = false, val continueEntry: Boolean = false,
+        val repayment: BeeWallet? = null,
     ) : BeePane(when {
         repeat -> if (rule != null) "编辑周期记账" else "新建周期记账"
-        row == null -> "记一笔"
+        row == null || duplicate -> "记一笔"
         else -> "编辑流水"
     })
     data class Detail(val row: BeeRow) : BeePane("流水详情")
+    data class Lens(val category: BeeCategory? = null, val tag: BeeLocalTag? = null) :
+        BeePane(if (tag != null) "标签详情" else "分类详情")
+    data class Move(val ids: Set<String>) : BeePane("跨账本移动")
+    data class Poster(val range: BeeDates, val annual: Boolean) : BeePane("生成分享卡片")
     data class Wallet(val wallet: BeeWallet? = null) : BeePane(if (wallet == null) "新建账户" else "编辑账户")
     data class Reconcile(val wallet: BeeWallet) : BeePane("余额对账")
     data class Book(val book: BeeBookData? = null) : BeePane(if (book == null) "新建账本" else "账本资料")
@@ -49,26 +54,33 @@ internal data class BeeFind(
     val rent: Boolean = false, val includeChildren: Boolean = false, val stats: Boolean = false,
     val budget: Boolean = false, val onlyReceipts: Boolean = false, val groupKind: String = "",
     val uncategorized: Boolean = false, val unassigned: Boolean = false,
+    val advanced: BeeAdvanced = BeeAdvanced(),
 ) {
     fun rows(book: BeeBookData): List<BeeRow> {
         val children = if (includeChildren && category.isNotEmpty()) book.categories
             .filter { it.parent == category && (kind.isBlank() || it.kind == kind) }.map { it.name }.toSet() else emptySet()
+        val terms = when {
+            query.isBlank() -> emptyList()
+            advanced.everyWord -> query.trim().split(Regex("\\s+")).distinct()
+            else -> listOf(query.trim())
+        }
         return book.entries.filter { row ->
             (range == null || row.day in range) &&
                 (kind.isBlank() || row.kind == kind) &&
                 (groupKind.isBlank() || row.kind == groupKind) &&
                 (category.isBlank() || category == row.category || row.category in children) &&
                 (account.isBlank() || row.account == account || row.toAccount == account) &&
-                (!uncategorized || row.category.isEmpty()) && (!unassigned || row.account.isEmpty()) &&
+                (!uncategorized || !row.transfer && row.category.isEmpty()) && (!unassigned || row.account.isEmpty()) &&
                 (tag.isBlank() || tag in row.tags) &&
                 (floor == null || row.baseAmount >= floor) && (ceiling == null || row.baseAmount <= ceiling) &&
                 (!stats || row.counted) && (!budget || row.budgeted) &&
                 (!onlyReceipts || row.receipt != null) &&
                 (!rent || !row.transfer && (row.category + row.tags.joinToString(" ") + row.note)
                     .let { "租金" in it || "房租" in it || it.contains("rent", true) }) &&
-                (query.isBlank() || listOf(row.note, row.account, row.toAccount, row.category, row.tags.joinToString(" "))
-                    .any { it.contains(query, ignoreCase = true) })
-        }
+                terms.all { term ->
+                    if (advanced.noteOnly) row.note.contains(term, ignoreCase = true) else beeQuery(row, term)
+                }
+        }.let { advanced.filter(book, it) }
     }
 }
 
@@ -91,6 +103,10 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
     var day by mutableStateOf(LocalDate.now())
     var filter by mutableStateOf(BeeFind())
     var selection by mutableStateOf(setOf<String>())
+    var walletFocus by mutableStateOf("")
+    var assetUnit by mutableStateOf("")
+    var showHiddenWallets by mutableStateOf(false)
+    var queryHistory by mutableStateOf(emptyList<String>())
     var ordering by mutableIntStateOf(0)
     var reportSpan by mutableIntStateOf(2)
     var reportDate by mutableStateOf(LocalDate.now())
@@ -109,7 +125,7 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         return (if (currency == "CNY") "¥" else "$currency ") + value.toPlainString()
     }
 
-    fun togglePrivacy() { save(data.copy(hidden = !hidden), "") }
+    fun togglePrivacy() { queryHistory = emptyList(); save(data.copy(hidden = !hidden), "") }
 
     fun select(target: BeeArea) {
         if (busy) return
@@ -133,7 +149,8 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         if (!current.hidden) return false
         val active = current.active
         return when (edit) {
-            is BeePane.Edit -> edit.row != null || edit.rule != null || edit.note.isNotBlank()
+            is BeePane.Edit -> edit.row != null || edit.rule != null || edit.repayment != null || edit.note.isNotBlank()
+            is BeePane.Book -> edit.book != null && (edit.book.cover.isNotBlank() || edit.book.coverImage != null)
             is BeePane.Wallet -> edit.wallet != null
             is BeePane.Reconcile -> true
             is BeePane.Limit -> (edit.category?.budget ?: active.budget) > 0L
@@ -157,12 +174,17 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         when {
             pane != null -> { pane = null; problem = "" }
             selection.isNotEmpty() -> selection = emptySet()
+            area == BeeArea.MONEY && walletFocus.isNotEmpty() -> walletFocus = ""
             area == BeeArea.FLOW -> select(source)
             else -> select(BeeArea.HOME)
         }
     }
 
     private fun resetBook() {
+        queryHistory = emptyList()
+        walletFocus = ""
+        assetUnit = ""
+        showHiddenWallets = false
         today = LocalDate.now()
         day = today
         month = MonthWindow.current(today, book.startDay)
@@ -195,7 +217,10 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
                     problem = "未能更新默认账本或周期任务。已打开原资料，请核对后重试。"
                     saved
                 }
-                if (count > 0 && problem.isEmpty()) status = "已补记 $count 笔周期流水"
+                if (problem.isEmpty()) {
+                    status = BeeLocalSchedule.conflictNotice(data)
+                        ?: if (count > 0) "已补记 $count 笔周期流水" else ""
+                }
                 stale = false
                 area = BeeArea.HOME
                 pane = null
@@ -222,13 +247,14 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         scope.launch {
             try {
                 val old = book
-                val updated = BeeLocalVault.save(app, next, previous = data)
+                val previous = data
+                val updated = BeeLocalVault.save(app, next, previous = previous)
                 library = updated
                 if (old.id != book.id || old.startDay != book.startDay) {
                     resetBook()
                     area = BeeArea.HOME
                 }
-                status = message
+                status = BeeLocalSchedule.conflictNotice(updated, previous) ?: message
                 selection = emptySet()
                 pane = null
                 busy = false

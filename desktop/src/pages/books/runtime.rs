@@ -606,6 +606,28 @@ impl Cache {
         file.extend_from_slice(&sealed);
         persist(&self.dir.join(id), &file, cancel)
     }
+    /// Used only after an explicit confirmation of the selected chapter range.
+    pub(super) fn discard_chapter(&self, id: &str, cancel: &Cancel) -> Result<(), String> {
+        if self.dir.file_name() != Some(std::ffi::OsStr::new("chapters"))
+            || !hex_id(id, 64)
+            || !self.dir.is_absolute()
+        {
+            return Err("范围无效".into());
+        }
+        let path = self.dir.join(id);
+        if !self
+            .dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && super::shelf_ui::regular(&m))
+            || !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && super::shelf_ui::regular(&m))
+        {
+            return Err("章节路径已改变".into());
+        }
+        cancel.check()?;
+        std::fs::remove_file(path).map_err(|_| "未能清理本章缓存".into())
+    }
     pub fn prune(&self) {
         prune_images(&self.dir);
     }
@@ -614,6 +636,7 @@ impl Cache {
 #[derive(Clone)]
 pub(crate) enum Picture {
     Archive(Arc<Vec<u8>>, String),
+    Pdf(super::pdf::Pages, usize),
     Cover(Cache, String),
     Online(Url, Cache),
 }
@@ -622,6 +645,15 @@ impl Picture {
     fn load(self, cancel: Cancel, large: bool) -> Result<ColorImage, String> {
         let size = if large { 1800 } else { 240 };
         match self {
+            Picture::Pdf(pages, page) => {
+                cancel.check()?;
+                let image = pages.render(page, size)?;
+                cancel.check()?;
+                Ok(ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                ))
+            }
             Picture::Archive(bytes, member) => {
                 decode_bitmap(&content::picture(&bytes, &member)?, size)
             }
@@ -680,6 +712,15 @@ pub(crate) struct Pictures {
 }
 
 impl Pictures {
+    pub(super) fn unreadable(&self, key: &str) -> bool {
+        self.textures
+            .iter()
+            .any(|(id, texture)| id.strip_prefix("true/") == Some(key) && texture.is_none())
+    }
+    pub(super) fn retry(&mut self, key: &str) {
+        self.textures
+            .retain(|(id, texture)| id.strip_prefix("true/") != Some(key) || texture.is_some());
+    }
     pub fn reset(&mut self) {
         *self = Self::default();
     }

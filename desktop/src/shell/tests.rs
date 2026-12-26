@@ -24,6 +24,9 @@ fn dock_swaps_hides_and_recovers_without_erasing_data() {
 
 #[test]
 fn root_routes_are_unique_and_non_disableable() {
+    assert_eq!(Page::Library.id(), "library");
+    assert_eq!(Page::Library.title(), "工具组");
+    assert_eq!(Page::Interests.title(), "兴趣馆");
     let mut store = Store::memory();
     for p in Page::all() {
         assert_eq!(Page::parse(p.id()), Some(p));
@@ -347,7 +350,7 @@ fn home_prioritizes_real_content_and_shows_continue_entries() {
             .collect::<Vec<_>>()
     };
     let empty = texts(&mut app);
-    assert!(empty.iter().any(|text| text.contains("从收藏馆开始")));
+    assert!(empty.iter().any(|text| text.contains("从工具组开始")));
     assert!(!empty.iter().any(|text| text == "可用内容"));
 
     app.store
@@ -469,4 +472,33 @@ fn navigation_keeps_reading_turning_unified_widgets_and_device_ops_discoverable(
     assert!(Devices.matches("设备详情") && Devices.matches("网关") && Devices.matches("巡检"));
     assert_eq!(Devices.section(), Ai.section());
     assert!(Settings.matches("统一小组件") && Settings.matches("设备与巡检"));
+}
+
+#[test]
+fn ledger_lock_clears_private_query_and_draft_without_disabling_navigation() {
+    let (ctx, mut app) = fixture();
+    app.enable(Ledger, true);
+    app.go(Ledger);
+    app.open(Ledger, "合成账目 123".into(), true);
+    let size = [840., 780.];
+    frame(&ctx, &mut app, size, vec![]);
+    frame(&ctx, &mut app, size, vec![key(Key::K, Modifiers::COMMAND)]);
+    let draft = app.search.as_mut().unwrap();
+    assert_eq!(draft.draft, "合成账目 123");
+    draft.draft = "还有未提交的合成查询".into();
+    assert!(!app.scrub_ledger_search(false, false));
+    assert!(app.scrub_ledger_search(false, true));
+    assert!(app.query.is_empty());
+    assert!(app.search.is_none());
+    assert!(app
+        .history
+        .iter()
+        .all(|(page, q)| *page != Ledger || q.is_empty()));
+    frame(&ctx, &mut app, size, vec![key(Key::K, Modifiers::COMMAND)]);
+    assert!(app.search.as_ref().unwrap().draft.is_empty());
+    assert!(!app.scrub_ledger_search(true, true));
+    assert!(app.search.is_some());
+    app.open(Home, "其他页面".into(), true);
+    assert!(!app.scrub_ledger_search(false, true));
+    assert_eq!(app.query, "其他页面");
 }

@@ -242,6 +242,7 @@ pub struct Catalog {
 
 #[derive(Default, Clone)]
 pub struct Filter {
+    pub extra: super::operations::Criteria,
     pub kind: Option<Kind>,
     pub rent: bool,
     pub text: String,
@@ -305,6 +306,16 @@ pub struct Row {
     pub no_budget: bool,
 }
 impl Row {
+    // The desktop editor used a display label here. Portable transfers carry
+    // only their two accounts. Do not erase a real category on an ordinary bill.
+    pub(super) fn portable_category(&self) -> &str {
+        if self.kind == Kind::Transfer && self.category == "转账" {
+            ""
+        } else {
+            &self.category
+        }
+    }
+
     pub fn rent(&self) -> Option<String> {
         if self.kind == Kind::Transfer {
             return None;

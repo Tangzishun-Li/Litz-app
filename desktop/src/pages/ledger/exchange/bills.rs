@@ -3,7 +3,7 @@ use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
-pub const FIELDS: [&str; 19] = [
+pub const FIELDS: [&str; 22] = [
     "交易时间",
     "收支",
     "金额",
@@ -23,15 +23,18 @@ pub const FIELDS: [&str; 19] = [
     "交易状态",
     "交易对方",
     "商品",
+    "二级分类",
+    "转出账户",
+    "附件",
 ];
-const ALIAS: [&str; 19] = [
-    "时间|日期|账单时间|交易日期|创建时间|date|happened_at",
+const ALIAS: [&str; 22] = [
+    "时间|日期|账单时间|交易日期|创建时间|date|time|happened_at",
     "收/支|收入/支出|类型|方向|type|tx_type",
     "金额(元)|交易金额|amount",
     "currency",
     "交易分类|交易类型|category",
-    "支付方式|收/付款方式|付款方式|转出账户|account",
-    "to_account",
+    "支付方式|收/付款方式|付款方式|account",
+    "to_account|toaccount",
     "tags",
     "说明|note",
     "exclude_from_stats",
@@ -44,7 +47,23 @@ const ALIAS: [&str; 19] = [
     "当前状态|状态",
     "对方",
     "商品说明|商品名称",
+    "子分类|subcategory",
+    "fromaccount|from_account",
+    "attachments",
 ];
+const ORIGINAL: [&str; 5] = [
+    "类型,分类,二级分类,金额,币种,账户,转出账户,转入账户,备注,时间,标签,附件",
+    "類型,分類,二級分類,金額,幣種,帳戶,轉出帳戶,轉入帳戶,備註,時間,標籤,附件",
+    "Type,Category,Subcategory,Amount,Currency,Account,From Account,To Account,Note,Time,Tags,Attachments",
+    "유형,카테고리,하위 카테고리,금액,Currency,계정,출금 계정,입금 계정,메모,시간,태그,첨부파일",
+    "Тип,Категория,Подкатегория,Сумма,Валюта,Счёт,Счёт списания,Счёт зачисления,Заметка,Время,Теги,Вложения",
+];
+pub(super) fn original_head(header: &[String]) -> bool {
+    header.len() == 12
+        && ORIGINAL
+            .iter()
+            .any(|head| head.split(',').eq(header.iter().map(String::as_str)))
+}
 pub const MAX: usize = 16 * 1024 * 1024;
 const BAD: &str = "请核对表头，时间、收支和金额为必填，字段不能重复。";
 
@@ -60,6 +79,16 @@ pub struct Batch {
     pub skipped: usize,
     pub count: usize,
     pub errors: Vec<(usize, &'static str)>,
+    pub categories: Vec<local::Category>,
+    pub attachments: BTreeMap<String, Vec<String>>,
+}
+impl Batch {
+    pub(super) fn apply(self, book: &mut LocalBook) -> Result<()> {
+        book.categories.extend(self.categories);
+        book.rows.extend(self.rows);
+        book.adopt_labels()?;
+        book.validate()
+    }
 }
 fn mapping(header: &[String]) -> Vec<Option<usize>> {
     let keys = header
@@ -142,7 +171,54 @@ pub fn csv(book: &LocalBook) -> Result<Vec<u8>> {
     Ok(data.into_bytes())
 }
 
-fn date(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {
+pub fn original_csv(book: &LocalBook) -> Result<Vec<u8>> {
+    let mut data = format!("\u{feff}{}\r\n", ORIGINAL[0]);
+    for row in &book.rows {
+        let transfer = row.kind == Kind::Transfer;
+        let parent = book
+            .category(row.kind, &row.category)
+            .map_or("", |c| c.parent.as_str());
+        let amount = number(row.amount, if row.amount % 100 == 0 { 2 } else { 4 });
+        let when = Zone::Local
+            .show(row.at)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let tags = row.tags.join(",");
+        let fields = [
+            row.kind.label(),
+            if !parent.is_empty() {
+                parent
+            } else {
+                &row.category
+            },
+            if !parent.is_empty() {
+                &row.category
+            } else {
+                ""
+            },
+            &amount,
+            &row.currency,
+            if transfer { "" } else { &row.account },
+            if transfer { &row.account } else { "" },
+            &row.to_account,
+            &row.note,
+            &when,
+            &tags,
+            "",
+        ];
+        data.push_str(
+            &fields
+                .iter()
+                .map(|s| quote(s))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        data.push_str("\r\n");
+        require(data.len() <= MAX, "文件超过 16 MiB，请改用完整备份。")?;
+    }
+    Ok(data.into_bytes())
+}
+pub(super) fn date(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {
     let text = s.replace('/', "-").replace('T', " ");
     let value = if let Ok(serial) = text.parse::<f64>() {
         require((1000.0..=99999.0).contains(&serial), WHEN)?;
@@ -191,8 +267,14 @@ fn sum(s: &str) -> Result<Amount> {
     require(v > 0, "金额须大于零")?;
     Ok(v)
 }
-fn digest(s: impl AsRef<[u8]>) -> String {
+pub(super) fn digest(s: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(s.as_ref()))
+}
+fn legs(row: &Row) -> [(&str, &str); 2] {
+    [
+        (&row.account, &row.currency),
+        (&row.to_account, row.received_currency()),
+    ]
 }
 fn fingerprint(r: &Row) -> Result<String> {
     let mut value = r.clone();
@@ -295,7 +377,26 @@ pub fn undo_groups(book: &LocalBook) -> BTreeMap<String, Vec<String>> {
 
 impl Table {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let mut all = super::sheet::parse(bytes)?;
+        Self::from_rows(super::sheet::parse(bytes)?, false)
+    }
+    pub(super) fn portable(bytes: &[u8]) -> Result<Self> {
+        Self::from_rows(super::sheet::portable(bytes)?, true)
+    }
+    fn from_rows(mut all: Vec<Vec<String>>, portable: bool) -> Result<Self> {
+        if all.first().is_some_and(|h| original_head(h)) {
+            return Ok(Self {
+                header: all.remove(0),
+                rows: all,
+                offset: 2,
+                columns: [
+                    9, 0, 3, 4, 1, 5, 7, 10, 8, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 2, 6, 11,
+                ]
+                .into_iter()
+                .map(|n| usize::try_from(n).ok())
+                .collect(),
+            });
+        }
+        require(!portable, "无法识别原版账单表头，请重新导出完整数据。")?;
         let (index, columns) = all
             .iter()
             .take(100)
@@ -313,13 +414,23 @@ impl Table {
     }
 
     pub fn plan(&self, book: &LocalBook) -> Result<Batch> {
+        self.plan_with(book, None)
+    }
+    pub(super) fn plan_with(
+        &self,
+        book: &LocalBook,
+        actual: Option<&BTreeMap<usize, Amount>>,
+    ) -> Result<Batch> {
         require(
             self.columns[..3].iter().all(Option::is_some)
                 && self.columns.iter().flatten().collect::<HashSet<_>>().len()
                     == self.columns.iter().flatten().count(),
             BAD,
         )?;
-        let source = if self.header.iter().any(|h| h == "本位币金额") {
+        let original = original_head(&self.header);
+        let source = if original {
+            "beecount"
+        } else if self.header.iter().any(|h| h == "本位币金额") {
             "litz"
         } else if self.header.iter().any(|h| h == "当前状态") {
             "wechat"
@@ -338,12 +449,25 @@ impl Table {
             .filter_map(|id| parts(id).map(|p| p.0.to_owned()))
             .collect::<HashSet<_>>();
         let batch = &uuid::Uuid::new_v4().simple().to_string()[..24];
+        let mut ranks = BTreeMap::<String, usize>::new();
+        let mut parents: BTreeMap<_, _> = book
+            .categories
+            .iter()
+            .map(|c| ((c.kind.label(), c.name.clone()), c.parent.clone()))
+            .collect();
+        let mut assigned: BTreeMap<_, _> = book
+            .accounts
+            .iter()
+            .map(|a| (a.name.clone(), a.currency.clone()))
+            .collect();
         let mut out = Batch {
             rows: vec![],
             ignored: 0,
             skipped: 0,
             count: 0,
             errors: vec![],
+            categories: vec![],
+            attachments: BTreeMap::new(),
         };
         for (index, row) in self.rows.iter().enumerate() {
             let get = |i: usize| {
@@ -352,27 +476,35 @@ impl Table {
                     .map_or("", |s| s.trim());
                 if source == "litz" {
                     text.strip_prefix('\'').unwrap_or(text)
-                } else if text == "/" {
+                } else if !original && text == "/" {
                     ""
                 } else {
                     text
                 }
             };
-            if matches!(
-                get(1),
-                "不计收支" | "不计入收支" | "中性交易" | "其他" | "不计收支项"
-            ) || ["失败", "关闭", "已撤销", "已取消", "待付款"]
-                .iter()
-                .any(|s| get(16).contains(*s))
+            if !original
+                && (matches!(
+                    get(1),
+                    "不计收支" | "不计入收支" | "中性交易" | "其他" | "不计收支项"
+                ) || ["失败", "关闭", "已撤销", "已取消", "待付款"]
+                    .iter()
+                    .any(|s| get(16).contains(*s)))
             {
                 out.ignored += 1;
                 continue;
             }
             let build = || -> Result<Row> {
+                require(!original || row.len() == 12, "原版账单列数不完整")?;
                 let kind = match get(1).to_lowercase().as_str() {
-                    "支出" | "expense" | "付款" | "出" => Kind::Expense,
-                    "收入" | "income" | "收款" | "入" => Kind::Income,
-                    "转账" | "transfer" => Kind::Transfer,
+                    "支出" | "expense" | "付款" | "出" | "지출" | "расход" => {
+                        Kind::Expense
+                    }
+                    "收入" | "income" | "收款" | "入" | "수입" | "доход" => {
+                        Kind::Income
+                    }
+                    "转账" | "轉帳" | "transfer" | "이체" | "перевод" => {
+                        Kind::Transfer
+                    }
                     _ => return Err("收支类型未知"),
                 };
                 let transfer = kind == Kind::Transfer;
@@ -389,16 +521,24 @@ impl Table {
                 require(local::currency_code(&currency), "币种无效")?;
                 let (to_currency, to_amount) = if transfer {
                     let target = if get(15).is_empty() {
-                        currency.clone()
+                        assigned
+                            .get(get(6))
+                            .cloned()
+                            .unwrap_or_else(|| currency.clone())
                     } else {
                         get(15).to_ascii_uppercase()
                     };
                     require(local::currency_code(&target), "转入币种无效")?;
+                    let incoming = actual
+                        .and_then(|map| map.get(&(index + self.offset)))
+                        .copied();
                     require(
-                        target == currency || !get(13).is_empty(),
+                        target == currency || !get(13).is_empty() || incoming.is_some(),
                         "跨币转账缺少实际到账金额",
                     )?;
-                    let received = if get(13).is_empty() {
+                    let received = if let Some(value) = incoming {
+                        value
+                    } else if get(13).is_empty() {
                         amount
                     } else {
                         sum(get(13))?
@@ -416,6 +556,8 @@ impl Table {
                     };
                 let category = if transfer {
                     ""
+                } else if !get(19).is_empty() {
+                    get(19)
                 } else if !get(4).is_empty() {
                     get(4)
                 } else if kind == Kind::Expense {
@@ -424,7 +566,11 @@ impl Table {
                     "其他收入"
                 };
                 let mut labels = vec![];
-                for tag in get(7).split('|').map(str::trim).filter(|s| !s.is_empty()) {
+                for tag in get(7)
+                    .split(if original { ',' } else { '|' })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     let tag = if source == "litz" {
                         tag.replace("%7C", "|").replace("%25", "%")
                     } else {
@@ -448,7 +594,12 @@ impl Table {
                     native: Some(native),
                     at: date(get(0))?,
                     category: category.into(),
-                    account: get(5).into(),
+                    account: (if transfer && !get(20).is_empty() {
+                        get(20)
+                    } else {
+                        get(5)
+                    })
+                    .into(),
                     to_account: get(6).into(),
                     to_currency,
                     to_amount,
@@ -458,12 +609,44 @@ impl Table {
                     no_budget: transfer || flag(get(10))?,
                 };
                 book.validate_row(&value)?;
+                for (name, code) in legs(&value) {
+                    require(
+                        name.is_empty() || assigned.get(name).is_none_or(|c| c == code),
+                        "同一账户不能混用币种",
+                    )?;
+                }
+                if !transfer && !get(19).is_empty() && !get(4).is_empty() {
+                    let parent = get(4);
+                    require(
+                        parent != category
+                            && local::valid_name(parent)
+                            && parents
+                                .get(&(kind.label(), parent.to_owned()))
+                                .is_none_or(String::is_empty)
+                            && parents
+                                .get(&(kind.label(), category.to_owned()))
+                                .is_none_or(|p| p == parent),
+                        "二级分类与现有层级冲突",
+                    )?;
+                }
                 Ok(value)
             };
             match build() {
                 Ok(mut value) => {
                     let original = get(11);
-                    let key = if original.is_empty() {
+                    let key = if original.is_empty() && source == "beecount" {
+                        let mut body = String::new();
+                        for s in row {
+                            body.push_str(&s.len().to_string());
+                            body.push(':');
+                            body.push_str(s);
+                        }
+                        let identity = digest(body);
+                        let rank = ranks.entry(identity.clone()).or_default();
+                        let key = digest(format!("beecount|{identity}|{rank}"));
+                        *rank += 1;
+                        key
+                    } else if original.is_empty() {
                         no_order_key(&value)
                     } else if source == "litz" {
                         source_keys(original).next().ok_or(CHANGED)?
@@ -477,7 +660,44 @@ impl Table {
                     {
                         out.skipped += 1;
                     } else {
-                        value.id = format!("I-{key}-{batch}-{}", fingerprint(&value)?);
+                        for (name, code) in legs(&value) {
+                            if !name.is_empty() {
+                                assigned.insert(name.to_owned(), code.to_owned());
+                            }
+                        }
+                        if value.kind != Kind::Transfer && !get(19).is_empty() && !get(4).is_empty()
+                        {
+                            for (name, parent) in [(get(4), ""), (get(19), get(4))] {
+                                if parents
+                                    .insert((value.kind.label(), name.into()), parent.into())
+                                    .is_none()
+                                {
+                                    out.categories.push(local::Category {
+                                        name: name.into(),
+                                        parent: parent.into(),
+                                        kind: value.kind,
+                                        icon: name.chars().take(1).collect(),
+                                        color: 0,
+                                    });
+                                }
+                            }
+                        }
+                        value.id = if actual.is_some() {
+                            format!("B-{}", digest(format!("{}|{key}", book.id)))
+                        } else {
+                            format!("I-{key}-{batch}-{}", fingerprint(&value)?)
+                        };
+                        if !get(21).is_empty() {
+                            out.attachments.insert(
+                                value.id.clone(),
+                                get(21)
+                                    .split(',')
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned)
+                                    .collect(),
+                            );
+                        }
                         out.rows.push(value);
                     }
                 }

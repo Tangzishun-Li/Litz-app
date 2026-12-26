@@ -374,7 +374,7 @@ class PlayerJourneyTest {
 
     @Test fun oneDockAcrossTabsQueueBackCancelAndLyricsOwnTheirScroll() {
         val id = LitzPlayer.state.value.currentId
-        for (label in listOf("收藏馆","音乐","工作台")) {
+        for (label in listOf("工具组","音乐","工作台")) {
             ui.onNodeWithText(label).performClick()
             ui.waitForIdle()
             ui.onAllNodesWithTag("music-strip").assertCountEquals(1)
@@ -601,7 +601,7 @@ class PlayerJourneyTest {
         ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("收起播放器").performClick()
         waitTag("player-stage", false)
-        ui.onNodeWithText("收藏馆").performClick()
+        ui.onNodeWithText("工具组").performClick()
         ui.onNodeWithContentDescription("下一首").performClick()
         until("the other tab controls the same queue") {
             LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }

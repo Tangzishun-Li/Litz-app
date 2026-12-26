@@ -141,6 +141,55 @@ fn boundaries_are_distinct_during_dst_and_nonexistent_hours_are_rejected() {
 }
 
 #[test]
+fn restored_schedules_reuse_existing_dates_and_isolate_a_conflict() {
+    let plan = local::Plan {
+        id: "club-dues".into(),
+        template: sample_row(),
+        cycle: 2,
+        interval: 1,
+        anchor: day("2026-01-31"),
+        until: None,
+        clock: "09:06".into(),
+        index: 0,
+        enabled: true,
+    };
+    let mut book = LocalBook {
+        plans: vec![plan.clone()],
+        ..Default::default()
+    };
+    book.adopt_labels().unwrap();
+    let jan = plan.occurrence().unwrap();
+    assert_eq!(book.due(jan, 366).unwrap().posted, 1);
+    assert_eq!(book.rows[0].id, "auto-club-dues-2026-01-31");
+    assert_eq!(book.plans[0].next(), Some(day("2026-02-28")));
+    // Simulate a legacy desktop posting and an imported cursor reset.
+    book.rows[0].id = "plan-club-dues-7".into();
+    book.plans[0].index = 0;
+    assert_eq!(book.due(jan, 366).unwrap().matched, 1);
+    assert_eq!(book.rows.len(), 1);
+    let feb = book.plans[0].occurrence().unwrap();
+    assert_eq!(book.due(feb, 366).unwrap().posted, 1);
+    assert_eq!(book.plans[0].next(), Some(day("2026-03-31")));
+
+    // Keep a user-edited bill, keep its date for review, and continue other plans.
+    book.rows[0].note = "已手工更正".into();
+    book.plans[0].index = 1;
+    book.plans.push(local::Plan {
+        id: "separate".into(),
+        index: 1,
+        ..plan
+    });
+    let posted = book.due(feb, 366).unwrap();
+    assert_eq!((posted.posted, posted.paused), (1, 1));
+    assert_eq!(book.rows.len(), 3);
+    assert!(book.rows.iter().any(|r| r.note == "已手工更正"));
+    assert!(book.plan_conflicts.contains("club-dues"));
+    assert!(!book.plans[0].enabled);
+    assert!(book.plans[1].enabled);
+    assert_eq!(book.due(feb, 366).unwrap().posted, 0);
+}
+
+#[test]
 fn local_report_and_budget_exclusions_are_independent() {
     let mut book = LocalBook {
         budget: Some(100_000),
@@ -317,6 +366,8 @@ fn legacy_v1_actual_json_tab_labels_upgrade_without_early_overwrite() {
     let saved = store.secret("ledger.local.v1.0").unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(parsed["schema"].as_u64(), Some(2));
+    assert_eq!(book.cards, vec![0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(book.summary_style, 0);
     assert!(parsed.get("rows").is_none());
     assert_eq!(
         parsed["active"]["rows"][0]["category"].as_str(),
@@ -495,6 +546,97 @@ fn legacy_v1_normalization_conflicts_length_and_non_ascii_roundtrip() {
 }
 
 #[test]
+fn existing_v2_preserves_card_order_until_extended_data_needs_v3() {
+    let mut store = Store::memory();
+    let mut fresh = LocalBook::default();
+    fresh.cards = vec![4, 2, 0];
+    fresh.summary_style = 0;
+    fresh.plans.push(local::Plan {
+        id: "synthetic-repeating".into(),
+        template: sample_row(),
+        cycle: 2,
+        interval: 1,
+        anchor: day("2026-01-31"),
+        until: None,
+        clock: "09:06".into(),
+        index: 1,
+        enabled: true,
+    });
+    fresh.adopt_labels().unwrap();
+    let mut raw = serde_json::json!({
+        "schema": 2, "active": fresh, "library": {"others": [], "pinned": ""}
+    });
+    let active = raw["active"].as_object_mut().unwrap();
+    active.remove("summary_style");
+    active["plans"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("interval");
+    put_single_page(&mut store, &raw.to_string());
+    let mut book = vault::load(&store).unwrap();
+    assert_eq!(book.cards, vec![4, 2, 0]);
+    assert_eq!(book.plans[0].interval, 1);
+    assert_eq!(book.plans[0].next(), Some(day("2026-02-28")));
+    vault::save(&mut store, &book).unwrap();
+    let saved = || store.secret("ledger.local.v1.0").unwrap();
+    let compatible: serde_json::Value = serde_json::from_str(&saved()).unwrap();
+    assert_eq!(compatible["schema"], 2);
+    let plain = vault::backup_bytes(&book).unwrap();
+    assert!(serde_json::from_slice::<LocalBook>(&plain).is_ok());
+    assert!(!vault::restore_backup(&plain).unwrap().plans[0].enabled);
+
+    book.plans[0].interval = 2;
+    vault::save(&mut store, &book).unwrap();
+    let page = store.secret("ledger.local.v1.0").unwrap();
+    let extended: serde_json::Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(extended["schema"], 3);
+    let loaded = vault::load(&store).unwrap();
+    assert_eq!(loaded.plans[0].next(), Some(day("2026-03-31")));
+    assert_eq!(loaded.cards, vec![4, 2, 0]);
+    let backup = vault::backup_bytes(&loaded).unwrap();
+    assert!(serde_json::from_slice::<LocalBook>(&backup).is_err());
+    let restored = vault::restore_backup(&backup).unwrap();
+    assert_eq!(restored.plans[0].interval, 2);
+    assert!(!restored.plans[0].enabled);
+    assert!(loaded.plans[0].enabled);
+    assert!(vault::restore_backup(&backup[..backup.len() / 2]).is_err());
+    let mut invalid = extended;
+    invalid["schema"] = serde_json::json!(4);
+    assert!(vault::restore_backup(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    assert_eq!(store.secret("ledger.local.v1.0"), Some(page));
+}
+
+#[test]
+fn new_cards_and_extended_sibling_protect_the_whole_library() {
+    let mut store = Store::memory();
+    let fresh = LocalBook::default();
+    assert!(fresh.cards.iter().any(|i| *i >= 7));
+    let backup = vault::backup_bytes(&fresh).unwrap();
+    assert!(serde_json::from_slice::<LocalBook>(&backup).is_err());
+    assert_eq!(vault::restore_backup(&backup).unwrap().cards, fresh.cards);
+    let old = LocalBook {
+        id: "old".into(),
+        name: "旧合成账本".into(),
+        summary_style: 0,
+        cards: vec![2, 0],
+        ..Default::default()
+    };
+    let library = local::Library {
+        others: vec![fresh],
+        pinned: String::new(),
+    };
+    vault::save_library(&mut store, &old, &library).unwrap();
+    let page = store.secret("ledger.local.v1.0").unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(parsed["schema"], 3);
+    assert!(vault::restore_backup(page.as_bytes()).is_err());
+    let (active, others) = vault::load_library(&store).unwrap();
+    assert_eq!(active.cards, vec![2, 0]);
+    assert_eq!(others.others.len(), 1);
+    assert_eq!(others.others[0].cards, library.others[0].cards);
+}
+
+#[test]
 fn invalid_new_labels_stay_rejected_after_migration() {
     let mut fresh = LocalBook::default();
     let mut row = sample_row();
@@ -567,6 +709,21 @@ fn synthetic_pages_fit_narrow_and_wide_panels() {
             .act(&ctx, &mut store, Action::Tab(Tab::Profile))
             .unwrap();
         paint(&mut ledger, &mut store, width, "");
+        for panel in [
+            Panel::Calendar,
+            Panel::Stats,
+            Panel::Budget,
+            Panel::Plans,
+            Panel::Books,
+            Panel::Categories,
+            Panel::Tags,
+            Panel::Layout,
+        ] {
+            ledger
+                .command(&ctx, &mut store, Command::Open(panel))
+                .unwrap();
+            paint(&mut ledger, &mut store, width, "");
+        }
         ledger.act(&ctx, &mut store, Action::Login).unwrap();
         paint(&mut ledger, &mut store, width, "");
     }

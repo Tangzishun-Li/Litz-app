@@ -30,6 +30,8 @@ class BeeNavigationTest {
         val hadKey = prefs.contains(part.name)
         val before = part.enabled(context)
         val dock = ModuleLayout.saved(context)
+        val places = context.getSharedPreferences("bee-workspace", 0)
+        val priorLocal = places.getBoolean("local", false).takeIf { places.contains("local") }
         fun secure() = ui.runOnIdle {
             (ui.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
         }
@@ -48,6 +50,9 @@ class BeeNavigationTest {
             waitFor(hasTestTag("module-open-BEECOUNT") and isEnabled())
             assertTrue(part.enabled(context))
             ui.onNodeWithTag("module-open-BEECOUNT").performScrollTo().performClick()
+            waitFor(hasText("BeeCount 云端") and isEnabled())
+            assertTrue(secure())
+            ui.onNodeWithText("BeeCount 云端").performClick()
             waitFor(hasTestTag("bee-desk"))
             waitFor(hasText("连接自建账本"))
             assertTrue(secure())
@@ -70,6 +75,8 @@ class BeeNavigationTest {
         } finally {
             runBlocking { part.change(context, before) }
             if (!hadKey) prefs.edit().remove(part.name).commit()
+            if (priorLocal == null) places.edit().remove("local").commit()
+            else places.edit().putBoolean("local", priorLocal).commit()
         }
     }
 }

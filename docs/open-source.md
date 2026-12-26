@@ -45,10 +45,12 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 
 ## EPUB 与其他格式
 
+桌面 PDF 入口使用系统自带的 Windows.Data.Pdf 和 Core Graphics。绑定版本、来源与许可见[桌面组件清单](../desktop/docs/open-source.md)。
+
 | 组件 | 使用与修改 | 许可 |
 | --- | --- | --- |
 | [Readium Kotlin Toolkit 3.3.0](https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0) | 直接依赖 shared 和 streamer，以离线 HTTP 实现解析 EPUB 的出版物结构、元数据、目录、封面引用和阅读顺序。接入点为 [EpubLibrary.kt](../app/src/main/java/site/litzs/pulse/reader/EpubLibrary.kt) | [BSD 3-Clause](../app/src/main/assets/licenses/Readium-BSD-3-Clause.txt) |
-| [foliate-js 固定修订](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) | 内置[本机显示模块](../app/src/main/assets/reader/foliate)，保留 CFI、固定布局、检索、批注、FB2 与 MOBI 支持。适配本机资源、Readium 导航数据、章内页码及翻页时序，整合代码见 [paper.js](../app/src/main/assets/reader/paper.js) | [MIT](../app/src/main/assets/licenses/Foliate-js-MIT.txt) |
+| [foliate-js 固定修订](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) | 内置[本机显示模块](../app/src/main/assets/reader/foliate)，保留 CFI、固定布局、检索、批注、FB2 与 MOBI 支持。适配本机资源、Readium 导航数据、章内页码及翻页时序，整合代码见 [paper.js](../app/src/main/assets/reader/paper.js)。[桌面书房](../desktop/src/pages/books/kindle.rs)参考同一修订的 mobi.js，以 Rust 实现未加密文档的定长记录、压缩文本和分段重排。新增长度校验与资源限制，只保留可见文字，不执行浏览器脚本。桌面许可清单随包附带原 MIT 声明 | [MIT](../app/src/main/assets/licenses/Foliate-js-MIT.txt) |
 | [fflate](https://github.com/101arrowz/fflate) | 书籍压缩数据 | [MIT](../app/src/main/assets/licenses/fflate-MIT.txt) |
 | [霞鹜文楷 v1.530](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) | Regular、Medium 原始字库，资源文件名适配 Android | [SIL OFL 1.1](../app/src/main/assets/licenses/LXGWWenKai-OFL.txt) |
 | [OpenCC-JS 1.4.2](https://www.npmjs.com/package/opencc-js/v/1.4.2) 与 [OpenCC](https://github.com/BYVoid/OpenCC) | 离线简繁转换 | [MIT](../app/src/main/assets/licenses/OpenCC-JS-MIT.txt)、[Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)、[其他声明](../app/src/main/assets/licenses/OpenCC-notices.txt) |
@@ -68,6 +70,8 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 ## 外部程序
 
 [蜜蜂记账](beecount.md)的 [Android 客户端](../app/src/main/java/site/litzs/pulse/beecount/)和 [Rust 桌面客户端](../desktop/src/pages/ledger/)独立实现本机多账本、周期记账、文件交换与小组件。云端接入依据 BeeCount Cloud [1.11.0 的 MCP 协议](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/docs/MCP.md)及该版本的[工具与资源定义](https://github.com/TNT-Likely/BeeCount-Cloud/tree/7335486757c5f30cfbe3eb6d3c640e39cb24800e/src/mcp)。具体权限与调用范围见[协议说明](beecount.md#协议与验收)。原版 App 和云端服务由用户单独取得。Litz 未复制或分发上游实现、图标或程序。服务使用条件见 [BeeCount Cloud 许可](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/LICENSE)。
+
+原版资料迁移、账单 CSV、独立附件包及 Android 应用跳转参考 [BeeCount 4.2.0](https://github.com/TNT-Likely/BeeCount/tree/636cc7229b28f808da51fdeb6fe602cc9d1dc9e7) 的文件格式和入口，利用 Litz 原生组件独立实现。原版程序使用条件见 [BeeCount 许可](https://github.com/TNT-Likely/BeeCount/blob/636cc7229b28f808da51fdeb6fe602cc9d1dc9e7/LICENSE)。桌面端读取 gzip 附件用到的 flate2 随 Cargo 依赖一并登记。参考汇率可按需读取 [Frankfurter v2](https://frankfurter.dev/) 的公开数据，实际提供方和数据日期以应用内预览为准。
 
 本机账本的[跨端加密流水同步](beecount.md#跨端加密流水同步)可选用用户自行配置的 HTTPS WebDAV 文件或 S3 兼容对象。该文件采用 Litz 自己的交换格式，不依赖 BeeCount Cloud。存储服务及对应账号由用户自行提供。
 

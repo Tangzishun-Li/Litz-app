@@ -13,6 +13,8 @@ pub(super) struct Position {
     pub percent: u8,
     pub finished: bool,
     pub ratio: f32,
+    /// Paragraph and byte within its original UTF-8 text. Local to desktop reflow.
+    pub anchor: Option<(usize, usize)>,
     pub at: i64,
     // Imported Android progress has no desktop pixels.
     pub external: bool,
@@ -30,6 +32,7 @@ impl Position {
             percent,
             finished: false,
             ratio,
+            anchor: None,
             at,
             external: false,
         }
@@ -74,7 +77,7 @@ fn section(id: &str, kind: &str, d: &Document, page: usize) -> String {
             &digest(format!("{}|{}|{}|{}", id, d.chapters.len(), page, leaf.title).as_bytes())
                 [..32]
         ),
-        "EPUB" | "CBZ" if safe_section(&leaf.key) => leaf.key.clone(),
+        "EPUB" | "CBZ" | "PDF" if safe_section(&leaf.key) => leaf.key.clone(),
         _ => String::new(),
     }
 }
@@ -85,6 +88,8 @@ pub(super) struct Bookmark {
     pub position: Position,
     pub title: String,
     pub note: String,
+    pub excerpt: String,
+    pub color: u8,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -97,16 +102,30 @@ pub(super) struct Book {
     pub author: String,
     pub kind: String,
     pub group: String,
+    pub extra: super::shelf_ui::Details,
     pub favorite: bool,
     pub pinned: bool,
     pub archived: bool,
     pub hidden: bool,
     pub cover: String,
+    #[serde(skip_serializing_if = "super::journal::Activity::empty")]
+    pub activity: super::journal::Activity,
+    #[serde(skip_serializing_if = "super::reader::illustrated::Options::plain")]
+    pub illustrated: super::reader::illustrated::Options,
+    #[serde(skip_serializing_if = "super::text::Profile::plain")]
+    pub text: super::text::Profile,
+    #[serde(skip_serializing_if = "super::reader::chapters::Options::plain")]
+    pub chapter_tools: super::reader::chapters::Options,
     pub added: i64,
     pub seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Style>,
     pub position: Position,
     pub marks: Vec<Bookmark>,
     pub web: Option<super::catalog::Serial>,
+    pub track: super::serial::Tracking,
+    #[serde(skip_serializing_if = "super::editions::History::empty")]
+    pub editions: super::editions::History,
 }
 
 impl Book {
@@ -157,9 +176,19 @@ impl Book {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    // Keep the original preference keys at their existing level in books.state.v1.
+    #[serde(flatten)]
+    pub common: Style,
+    pub formats: BTreeMap<String, Style>,
+    pub presets: BTreeMap<String, Style>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub(super) struct Style {
     pub font: f32,
     pub leading: f32,
     pub width: f32,
@@ -167,9 +196,27 @@ pub(super) struct Preferences {
     pub keys: bool,
     pub auto_turn: u64,
     pub indent: bool,
+    pub mode: u8,
+    pub margin: f32,
+    pub paragraph: f32,
+    pub tracking: f32,
+    pub justify: bool,
+    pub wheel: bool,
+    pub independent: bool,
+    pub right: f32,
+    pub above: f32,
+    pub below: f32,
+    pub title_size: f32,
+    pub title_gap: f32,
+    pub header: u8,
+    pub page_number: bool,
+    pub clock: bool,
+    pub progress: bool,
+    pub ruler: bool,
+    pub ruler_lines: u8,
 }
 
-impl Default for Preferences {
+impl Default for Style {
     fn default() -> Self {
         Self {
             font: 21.,
@@ -179,6 +226,24 @@ impl Default for Preferences {
             keys: true,
             auto_turn: 0,
             indent: false,
+            mode: 0,
+            margin: 30.,
+            paragraph: 0.60,
+            tracking: 0.,
+            justify: false,
+            wheel: true,
+            independent: false,
+            right: 30.,
+            above: 16.,
+            below: 9.,
+            title_size: 17.,
+            title_gap: 16.,
+            header: 0,
+            page_number: true,
+            clock: false,
+            progress: false,
+            ruler: false,
+            ruler_lines: 1,
         }
     }
 }
@@ -187,9 +252,13 @@ impl Default for Preferences {
 #[serde(default)]
 pub(super) struct Shelf {
     pub books: Vec<Book>,
+    pub layout: super::shelf_ui::Layouts,
     pub preferences: Preferences,
     pub last: String,
     pub rules: Vec<super::catalog::Source>,
+    pub library: super::subscriptions::Library,
+    pub serial: super::serial::Options,
+    pub search_scope: super::discovery::Scope,
     pub groups: Vec<super::catalog::GroupRule>,
     pub orphans: BTreeMap<String, Position>,
 }
@@ -278,6 +347,7 @@ impl Shelf {
                 at: c.modified_ms,
                 external: true,
                 ratio: 0.,
+                anchor: None,
             };
             if let Some(b) = self.book_mut(id) {
                 b.position = pos;

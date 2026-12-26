@@ -301,6 +301,14 @@ def generate(target, meta, lock, root=TEXTS):
             lines.append("  No full top-level grant in this archive. See declared terms and credits.")
         for s in standards:
             lines.append(f"  {ref(terms[s])}  Standard text: {s}")
+    foliate = normalize((TEXTS.parents[1] / "app/src/main/assets/licenses/Foliate-js-MIT.txt").read_bytes())
+    require("Copyright (c) 2022 John Factotum" in foliate and "THE SOFTWARE IS PROVIDED" in foliate,
+            "Missing foliate-js MIT terms")
+    lines.extend([
+        "", "[foliate-js] MIT | MOBI record and KF8 text reader adapted in Rust",
+        "Source: https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1",
+        f"  {ref(foliate)}  Foliate-js-MIT.txt",
+    ])
     lines.extend(["", "FULL LICENSE TEXTS AND NOTICES"])
     for body, key in texts.items():
         lines.extend(["", f"===== {key} =====", body])

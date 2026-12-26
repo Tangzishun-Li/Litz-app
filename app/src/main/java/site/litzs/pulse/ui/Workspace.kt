@@ -48,7 +48,7 @@ internal enum class Destination(
     HEALTH("服务健康", "site.litzs.pulse.OPEN_HEALTH", Part.RSS),
     VIDEOS("视频订阅", "site.litzs.pulse.OPEN_VIDEOS", Part.RSS),
     TOOLS("电脑工具", "site.litzs.pulse.OPEN_COMPUTER_TOOLS", Part.TOOLS),
-    LIBRARY("收藏馆", "site.litzs.pulse.OPEN_LIBRARY"),
+    LIBRARY("工具组", "site.litzs.pulse.OPEN_LIBRARY"),
     MUSIC("音乐库", "site.litzs.pulse.OPEN_MUSIC", Part.MUSIC),
     BOOKS("书架", "site.litzs.pulse.OPEN_BOOKS", Part.READER),
     READING("继续阅读", "site.litzs.pulse.OPEN_READING", Part.READER),
@@ -584,7 +584,7 @@ internal fun Workspace(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Heading(if (library) "收藏馆" else "工作台", if (library) "内容与工具  ·  未固定到底部的模块" else stamp) {
+            Heading(if (library) "工具组" else "工作台", if (library) "内容与工具  ·  未固定到底部的模块" else stamp) {
                 if(library) Tool(Mark.SETTINGS, "模块管理", Color.White, Navy) { open(Destination.MODULES) }
                 else {
                     if (Destination.LIBRARY !in docks) {
@@ -593,7 +593,7 @@ internal fun Workspace(
                             .heightIn(min = 48.dp).padding(horizontal = 13.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Glyph(Mark.LIBRARY, Tide, 20.dp)
-                            Strong("收藏馆", 15, Tide)
+                            Strong("工具组", 15, Tide)
                         }
                     }
                     Tool(Mark.SETTINGS, "打开设置", Color.White, Navy) { open(Destination.SETTINGS) }
@@ -830,7 +830,7 @@ internal fun Workspace(
             }
         if (!library && active.none { it in listOf(Part.DEVICES,Part.AI,Part.TRAFFIC,Part.READER,Part.MUSIC) } &&
             active.isNotEmpty() && Destination.LIBRARY in docks)
-            item { Shortcut(Mark.LIBRARY, "前往收藏馆", "打开已启用的内容和工具") { open(Destination.LIBRARY) } }
+            item { Shortcut(Mark.LIBRARY, "前往工具组", "打开已启用的内容和工具") { open(Destination.LIBRARY) } }
     }
 }
 

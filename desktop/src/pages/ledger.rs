@@ -1,11 +1,17 @@
 //! Native BeeCount and a separate, offline-only desktop book.
+mod attachments;
 mod cloud;
 mod cloud_ops;
 mod data;
 mod entry;
 mod exchange;
+mod fx;
+mod habits;
 mod local;
 mod model;
+mod operations;
+#[cfg(windows)]
+mod privacy;
 mod workspace;
 
 pub(crate) use workspace::background;
@@ -29,6 +35,7 @@ enum Sheet {
     Forget,
     Choose,
     Settings,
+    Tools,
     Manage,
     Exchange,
     Edit,
@@ -40,6 +47,7 @@ enum Sheet {
 }
 #[derive(Default)]
 struct Form {
+    tools: operations::Tools,
     login: Login,
     draft: Option<Draft>,
     row: Option<Row>,
@@ -50,9 +58,11 @@ struct Form {
     checked: bool,
     entry: entry::Entry,
     reminder: Option<u8>,
+    card_lead: Option<u8>,
 }
 #[derive(Default)]
 enum Action {
+    Tool(operations::Run),
     #[default]
     None,
     Back,
@@ -90,6 +100,8 @@ enum Action {
 /// Constructed on entry. The host also deactivates this page on navigation.
 #[derive(Default)]
 pub struct Ledger {
+    #[cfg(windows)]
+    privacy: privacy::Gate,
     cloud_ops: cloud_ops::State,
     ready: bool,
     locked: bool,
@@ -98,6 +110,7 @@ pub struct Ledger {
     local: LocalBook,
     library: local::Library,
     exchange: exchange::Exchange,
+    attachments: attachments::Panel,
     mirror: exchange::mirror::Panel,
     desk: Desk,
     saved: Option<Saved>,
@@ -130,6 +143,8 @@ impl Ledger {
         self.desk.close_editor();
         self.desk.selected.clear();
         self.desk.cache = Default::default();
+        self.desk.wealth.invalidate();
+        self.attachments = Default::default();
         if loaded.context.is_none() {
             if loaded.query.tab == Tab::Flow {
                 self.desk.filter = loaded.query.filter.clone();
@@ -159,12 +174,20 @@ impl Ledger {
     }
 
     pub fn tick(&mut self, _ctx: &egui::Context, cx: &mut Host<'_>) {
+        #[cfg(windows)]
+        if self.privacy_tick(_ctx, cx.store) {
+            return;
+        }
         self.poll_cloud(_ctx);
         if !self.ready {
             if let Err(e) = self.load(cx.store) {
                 self.locked = true;
                 self.error = Some(e);
             }
+        }
+        #[cfg(windows)]
+        if self.pending_entry() {
+            self.quick_entry(_ctx, cx.store);
         }
         self.clock(cx, _ctx);
         self.mirror_tick(_ctx, cx.store);
@@ -186,11 +209,27 @@ impl Ledger {
         *self = Self::default();
     }
     pub fn back(&mut self) -> bool {
+        #[cfg(windows)]
+        if self.privacy.blocked() {
+            return false;
+        }
         if self.worker.is_some() {
             self.cancel();
             return true;
         }
+        if self.sheet == Sheet::Tools && self.tools_back() {
+            self.error = None;
+            return true;
+        }
         if self.cloud_ops.back() {
+            return true;
+        }
+        if self.sheet == Sheet::Main
+            && self.desk.panel == Panel::Assets
+            && !self.desk.wealth.focus.is_empty()
+            && self.loaded.as_ref().is_some_and(|v| v.context.is_none())
+        {
+            self.desk.wealth.focus("");
             return true;
         }
         match self.sheet {
@@ -215,6 +254,7 @@ impl Ledger {
                 self.desk.close_editor();
                 if self.sheet == Sheet::Exchange {
                     self.exchange = Default::default();
+                    self.attachments = Default::default();
                 }
                 self.sheet = Sheet::Main;
                 self.form = Form {
@@ -396,6 +436,7 @@ impl Ledger {
         self.status = None;
         match action {
             Action::None | Action::Cancel => (),
+            Action::Tool(op) => self.flow_tool(ctx, store, op)?,
             Action::LocalCommand(cmd) => self.command(ctx, store, cmd)?,
             Action::Back => {
                 self.back();
@@ -456,10 +497,11 @@ impl Ledger {
             Action::Settings => {
                 self.form.first = self.local.first;
                 self.form.reminder = self.local.remind_at;
+                self.form.card_lead = self.local.card_lead;
                 self.form.budget = self
                     .local
                     .budget
-                    .map(|v| number(v, scale(&self.local.currency)))
+                    .map(|v| number(v, local::places(v, &self.local.currency)))
                     .unwrap_or_default();
                 self.sheet = Sheet::Settings;
             }
@@ -467,12 +509,13 @@ impl Ledger {
                 let mut changed = self.local.clone();
                 changed.first = self.form.first;
                 changed.remind_at = self.form.reminder;
+                changed.card_lead = self.form.card_lead;
                 let budget = self.form.budget.trim();
                 changed.budget = if budget.is_empty() {
                     None
                 } else {
-                    let v = decimal(budget, scale(&changed.currency), 10)
-                        .map_err(|_| "月预算请按币种精度填写正数。")?;
+                    let v =
+                        decimal(budget, 4, 10).map_err(|_| "月预算请填写正数，最多四位小数。")?;
                     require(v > 0, "月预算应大于零，留空可取消。")?;
                     Some(v)
                 };
@@ -539,8 +582,12 @@ impl Ledger {
                         .is_none_or(|c| c.readonly.is_none() && self.pending().is_none()),
                     DENIED,
                 )?;
-                let draft = Draft::new(v.zone());
+                let mut draft = Draft::new(v.zone());
+                let local = v.context.is_none();
                 self.form.entry = entry::Entry::new(&self.local);
+                if local {
+                    self.form.entry.apply_default(&mut draft, &self.local);
+                }
                 self.form.draft = Some(draft);
                 self.sheet = Sheet::Edit;
             }
@@ -559,6 +606,7 @@ impl Ledger {
                     return Err(CHANGED);
                 };
                 self.form.row = Some(page.rows.get(index).ok_or(CHANGED)?.clone());
+                self.form.entry = entry::Entry::default();
                 self.sheet = Sheet::Detail;
             }
             Action::Remove => {

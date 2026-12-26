@@ -21,7 +21,7 @@ pub(super) const MOD: &str = if cfg!(target_os = "macos") {
 };
 
 impl Shell {
-    fn start_search(&mut self) {
+    pub(super) fn start_search(&mut self) {
         self.search = Some(Search {
             draft: self.query.clone(),
             ..Search::default()
@@ -67,6 +67,10 @@ impl Shell {
     }
 
     pub(super) fn sidebar(&mut self, ctx: &Context) {
+        if self.current == Page::Books && self.sessions.books.as_ref().is_some_and(|b| b.focused())
+        {
+            return;
+        }
         let compact = self.prefs.compact || ctx.screen_rect().width() < 980.;
         let width = if compact { 72. } else { 204. };
         let bg = ctx.style().visuals.window_fill;
@@ -81,34 +85,36 @@ impl Shell {
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.;
-                let (brand, response) = button(ui, ui.available_width(), 52., "Litz · 工作台");
-                let logo =
-                    Rect::from_center_size(brand.left_center() + vec2(26., 0.), vec2(40., 40.));
-                // The shared cat master carries its own transparent rounded plate;
-                // do not clip it a second time.
-                egui::Image::new((self.art.logo.id(), logo.size())).paint_at(ui, logo);
-                if !compact {
-                    label(
-                        ui,
-                        brand.left_center() + vec2(56., -5.),
-                        72.,
-                        25.,
-                        ui.visuals().strong_text_color(),
-                        "Litz",
-                    );
-                    label(
-                        ui,
-                        brand.left_center() + vec2(57., 15.),
-                        116.,
-                        12.,
-                        quiet(ui),
-                        "桌面预览版",
-                    );
+                if !self.integrated_title() {
+                    let (brand, response) = button(ui, ui.available_width(), 52., "Litz · 工作台");
+                    let logo =
+                        Rect::from_center_size(brand.left_center() + vec2(26., 0.), vec2(40., 40.));
+                    // The shared cat master carries its own transparent rounded plate;
+                    // do not clip it a second time.
+                    egui::Image::new((self.art.logo.id(), logo.size())).paint_at(ui, logo);
+                    if !compact {
+                        label(
+                            ui,
+                            brand.left_center() + vec2(56., -5.),
+                            72.,
+                            25.,
+                            ui.visuals().strong_text_color(),
+                            "Litz",
+                        );
+                        label(
+                            ui,
+                            brand.left_center() + vec2(57., 15.),
+                            116.,
+                            12.,
+                            quiet(ui),
+                            "桌面预览版",
+                        );
+                    }
+                    if response.clicked() {
+                        self.go(Home);
+                    }
+                    ui.add_space(8.);
                 }
-                if response.clicked() {
-                    self.go(Home);
-                }
-                ui.add_space(8.);
                 let h = (ui.available_height() - 54.).max(80.);
                 crate::scroll::vertical()
                     .max_height(h)
@@ -316,6 +322,34 @@ impl Shell {
             });
     }
 
+    pub(super) fn ledger_search_blocked(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.current == Page::Ledger
+                && self
+                    .sessions
+                    .ledger
+                    .as_ref()
+                    .is_some_and(|ledger| ledger.search_blocked())
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn scrub_ledger_search(&mut self, was_blocked: bool, blocked: bool) -> bool {
+        if self.current != Page::Ledger || !blocked || (was_blocked && self.query.is_empty()) {
+            return false;
+        }
+        // A lock also invalidates a pending search draft and its suggestions.
+        // A new, empty global search can still navigate to a different module.
+        let dirty = !self.query.is_empty() || self.search.is_some();
+        self.query.clear();
+        self.search = None;
+        dirty
+    }
+
     pub(super) fn results(&self, draft: &str) -> Vec<(Page, bool)> {
         let mut rows = vec![];
         let needle = draft.trim().to_lowercase();
@@ -338,7 +372,7 @@ impl Shell {
         for p in [
             Books, Music, Feeds, Interests, Blog, Devices, Ai, Nodes, Ledger,
         ] {
-            if p == Ledger && self.current != Ledger {
+            if p == Ledger && (self.current != Ledger || self.ledger_search_blocked()) {
                 continue;
             }
             if live(&self.store, p) && !needle.is_empty() && !rows.iter().any(|(q, _)| *q == p) {

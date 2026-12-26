@@ -51,7 +51,7 @@ fn action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
     .clicked()
 }
 
-fn page_range(
+pub(super) fn page_range(
     ui: &mut Ui,
     page: &mut usize,
     count: usize,
@@ -76,7 +76,7 @@ fn page_range(
     *page * per_page..((*page + 1) * per_page).min(count)
 }
 
-fn tile(ui: &mut Ui, item: &Item, label: &str) -> bool {
+fn tile(ui: &mut Ui, item: &Item, label: &str, extra: &mut impl FnMut(&mut Ui, &Item)) -> bool {
     let mut clicked = false;
     ui.push_id(&item.key, |ui| {
         card(ui, |ui| {
@@ -122,6 +122,7 @@ fn tile(ui: &mut Ui, item: &Item, label: &str) -> bool {
                     chip(ui, &limit(tag, 16));
                 }
                 clicked |= ui.link("查看详情").clicked();
+                extra(ui, item);
             });
         });
     });
@@ -129,6 +130,15 @@ fn tile(ui: &mut Ui, item: &Item, label: &str) -> bool {
 }
 
 fn tiles(ui: &mut Ui, rows: &[&Item], label: impl Fn(&Item) -> String) -> Option<Item> {
+    tiles_with(ui, rows, label, |_, _| {})
+}
+
+fn tiles_with(
+    ui: &mut Ui,
+    rows: &[&Item],
+    label: impl Fn(&Item) -> String,
+    mut extra: impl FnMut(&mut Ui, &Item),
+) -> Option<Item> {
     let mut clicked = None;
     let cols = if ui.available_width() >= 1120. {
         3
@@ -140,13 +150,41 @@ fn tiles(ui: &mut Ui, rows: &[&Item], label: impl Fn(&Item) -> String) -> Option
     for chunk in rows.chunks(cols) {
         ui.columns(cols, |uis| {
             for (column, row) in uis.iter_mut().zip(chunk) {
-                if tile(column, row, &label(row)) {
+                if tile(column, row, &label(row), &mut extra) {
                     clicked = Some((*row).clone());
                 }
             }
         });
     }
     clicked
+}
+
+fn secondary_ink(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(174, 195, 210)
+    } else {
+        Color32::from_rgb(84, 105, 126)
+    }
+}
+
+fn stars_notes(ui: &mut Ui) {
+    let muted = secondary_ink(ui);
+    Frame::new()
+        .fill(ui.visuals().panel_fill)
+        .corner_radius(14)
+        .inner_margin(20)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.;
+            ui.label(RichText::new("公开访问").size(17.).strong());
+            ui.label(RichText::new("无需令牌，每次最多读取 50 页。").color(muted));
+            ui.add_space(8.);
+            ui.label(RichText::new("收藏空间").size(17.).strong());
+            ui.label(
+                RichText::new("首次保存会关联本机空间。\n更换用户名后，收藏会存入独立空间。")
+                    .color(muted),
+            );
+        });
 }
 
 fn space_label(user: &str) -> &str {
@@ -166,12 +204,29 @@ impl Interests {
     }
 
     pub(super) fn add(&mut self, ui: &mut Ui) -> Result<(), String> {
-        card(ui, |ui| {
+        let compact = ui.available_width() < 560.;
+        let frame = Frame::new()
+            .fill(ui.visuals().window_fill())
+            .corner_radius(18)
+            .inner_margin(if compact { 16 } else { 28 });
+        frame.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.source, Source::Local, "粘贴与文件");
-                ui.selectable_value(&mut self.source, Source::Github, "GitHub");
-                ui.selectable_value(&mut self.source, Source::Bili, "B 站");
+                ui.spacing_mut().interact_size.y = 38.;
+                ui.spacing_mut().button_padding.x = if compact { 10. } else { 18. };
+                ui.spacing_mut().item_spacing.x = 6.;
+                for (source, label) in [
+                    (Source::Local, "粘贴与文件"),
+                    (Source::Github, "GitHub"),
+                    (Source::Bili, "B 站"),
+                ] {
+                    let text = RichText::new(label).size(16.).strong();
+                    ui.selectable_value(&mut self.source, source, text);
+                }
             });
+            ui.add_space(4.);
+            ui.separator();
+            ui.add_space(if compact { 6. } else { 14. });
             match self.source {
                 Source::Local => {
                     ui.add(
@@ -204,16 +259,7 @@ impl Interests {
                     });
                 }
                 Source::Github => {
-                    title(ui, "公开 Stars");
-                    ui.add(
-                        TextEdit::singleline(&mut self.user)
-                            .id_salt(("interest-user", &self.atlas.current))
-                            .desired_width(360.)
-                            .hint_text("GitHub 公开用户名"),
-                    );
-                    ui.label("首次保存会关联本机空间。更换用户名将切换至独立空间。");
-                    ui.small("无需令牌，每次最多读取 50 页。只在确认后保存到本机。");
-                    if action(ui, "预览公开 Stars", !self.user.trim().is_empty()) {
+                    if self.stars_import(ui) {
                         self.start(Task::Collect(self.user.clone(), true));
                     }
                 }
@@ -235,6 +281,107 @@ impl Interests {
             }
         });
         Ok(())
+    }
+
+    fn stars_import(&mut self, ui: &mut Ui) -> bool {
+        let width = ui.available_width();
+        if width < 900. {
+            let preview = self.stars_form(ui);
+            ui.add_space(12.);
+            stars_notes(ui);
+            return preview;
+        }
+        ui.horizontal_top(|ui| {
+            let gap = 36.;
+            let notes = (width * 0.34).clamp(350., 480.);
+            ui.spacing_mut().item_spacing.x = gap;
+            let preview = ui
+                .vertical(|ui| {
+                    ui.set_width(width - gap - notes);
+                    self.stars_form(ui)
+                })
+                .inner;
+            ui.vertical(|ui| {
+                ui.set_width(notes);
+                stars_notes(ui);
+            });
+            preview
+        })
+        .inner
+    }
+
+    fn stars_form(&mut self, ui: &mut Ui) -> bool {
+        let width = ui.available_width();
+        let muted = secondary_ink(ui);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.;
+            if width >= 300. {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(56., 56.), egui::Sense::hover());
+                let tile = if ui.visuals().dark_mode {
+                    ui.visuals().selection.bg_fill
+                } else {
+                    NAVY
+                };
+                ui.painter().rect_filled(r, 15., tile);
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "★",
+                    egui::FontId::proportional(32.),
+                    MINT,
+                );
+            }
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 5.;
+                ui.label(RichText::new("导入 GitHub Stars").size(24.).strong());
+                ui.label(
+                    RichText::new("先预览公开仓库，确认后再保存到本机。")
+                        .size(16.)
+                        .color(muted),
+                );
+            });
+        });
+        ui.add_space(14.);
+        let label = ui.label(RichText::new("GitHub 用户名").size(17.).strong());
+        let inline = width >= 480.;
+        let button_width = if inline { 164. } else { width };
+        let controls = |ui: &mut Ui| {
+            let field_width = if inline {
+                width - button_width - ui.spacing().item_spacing.x
+            } else {
+                width
+            };
+            let edit = TextEdit::singleline(&mut self.user)
+                // Keep the same edit field and focus when the form changes columns.
+                .id(egui::Id::new(("interest-user", &self.atlas.current)))
+                .hint_text(RichText::new("输入公开用户名").color(muted))
+                .font(egui::FontId::proportional(18.))
+                .margin(egui::Margin::symmetric(14, 8))
+                .min_size(egui::vec2(0., 50.))
+                .vertical_align(egui::Align::Center)
+                .desired_width(f32::INFINITY);
+            ui.add_sized([field_width, 50.], edit).labelled_by(label.id);
+            let (bg, fg) = if ui.visuals().dark_mode {
+                (MINT, NAVY)
+            } else {
+                (accent(ui), Color32::WHITE)
+            };
+            ui.add_enabled(
+                !self.user.trim().is_empty(),
+                Button::new(RichText::new("预览公开 Stars").size(17.).color(fg).strong())
+                    .fill(bg)
+                    .corner_radius(11)
+                    .min_size(egui::vec2(button_width, 50.)),
+            )
+            .clicked()
+        };
+        ui.spacing_mut().item_spacing.x = 12.;
+        if inline {
+            ui.horizontal(controls).inner
+        } else {
+            ui.vertical_centered(controls).inner
+        }
     }
 
     pub(super) fn preview(&mut self, ui: &mut Ui, store: &mut Store) -> Result<(), String> {
@@ -413,7 +560,12 @@ impl Interests {
         Ok(())
     }
 
-    pub(super) fn saved(&mut self, ui: &mut Ui, global: &str) -> Result<(), String> {
+    pub(super) fn saved(
+        &mut self,
+        ui: &mut Ui,
+        global: &str,
+        store: &mut Store,
+    ) -> Result<(), String> {
         let space = self.atlas.active();
         if space.rows.is_empty() {
             if let Some(source) = welcome(ui) {
@@ -426,6 +578,7 @@ impl Interests {
             ui.add(
                 TextEdit::singleline(&mut self.filter.query)
                     .id_salt(("interest-filter", &self.atlas.current))
+                    .margin(egui::Margin::symmetric(12, 9))
                     .hint_text("搜索标题、作者、仓库、语言、专题或备注")
                     .desired_width(f32::INFINITY),
             );
@@ -489,13 +642,34 @@ impl Interests {
             ui.label("没有匹配的收藏，请调整筛选或搜索。");
         }
         let range = page_range(ui, &mut self.page, rows.len(), 24);
-        if let Some(item) = tiles(ui, &rows[range], |i| {
-            if self.filter.imported {
-                format!("导入 {}", day(i.stamp(true)))
-            } else {
-                day(i.saved)
-            }
-        }) {
+        let mut toggle = None;
+        let picked = tiles_with(
+            ui,
+            &rows[range],
+            |i| {
+                if self.filter.imported {
+                    format!("导入 {}", day(i.stamp(true)))
+                } else {
+                    day(i.saved)
+                }
+            },
+            |ui, item| {
+                if item.origin == Origin::Github
+                    && (item.watch || !item.missing && import::repo_valid(&item.title))
+                    && ui
+                        .selectable_label(item.watch, if item.watch { "已订阅" } else { "订阅" })
+                        .on_hover_text(
+                            "在 GitHub 动态中跟踪该仓库的开放 PR 和正式版本，仅影响本机。",
+                        )
+                        .clicked()
+                {
+                    toggle = Some(item.key.clone());
+                }
+            },
+        );
+        if let Some(key) = toggle {
+            self.toggle_subscription(store, &key)?;
+        } else if let Some(item) = picked {
             self.edit(item);
         }
         Ok(())
@@ -608,7 +782,10 @@ impl Interests {
                 }
             });
             if row.origin == Origin::Github {
-                ui.checkbox(&mut row.watch, "跟踪正式版本");
+                ui.checkbox(&mut row.watch, "订阅开放 PR 和正式版本")
+                    .on_hover_text(
+                    "在收藏页查看 GitHub 动态，最多跟踪 12 个项目。不会改变 GitHub 上的关注状态。",
+                );
             } else {
                 ui.add(
                     TextEdit::singleline(&mut row.custom)
@@ -668,7 +845,7 @@ impl Interests {
         if rows.is_empty() {
             card(ui, |ui| {
                 title(ui, "追踪正式版本");
-                ui.label("在 GitHub 仓库详情里打开跟踪，最多可选 12 个项目。");
+                ui.label("在收藏页管理订阅，或在 GitHub 仓库详情里开启订阅，最多 12 个项目。");
                 ui.horizontal_wrapped(|ui| {
                     if action(ui, "去发现", true) {
                         self.shelf = Shelf::Discover;

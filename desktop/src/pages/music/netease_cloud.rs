@@ -1,6 +1,5 @@
-//! Read-only bound NetEase playlists from the existing desktop monitoring
-//! bearer. Lists and opened tracklists live only in memory; saving a local
-//! playlist remains an explicit user action.
+//! Bound NetEase playlists live in memory. Playback and NAS backup each
+//! require their own server-side opt-in for the paired desktop.
 use super::{
     bridge::Snapshot,
     work::{Job, Stop},
@@ -103,6 +102,8 @@ struct OpenReply {
 pub(super) struct Cloud {
     pub(super) entries: Vec<CloudEntry>,
     pub(super) open: Option<CloudOpen>,
+    pub(super) backup: Option<backup::Panel>,
+    pub(super) catalog: Option<catalog::Panel>,
     pub(super) message: Option<&'static str>,
     pub(super) filter: CloudFilter,
     pub(super) query: String,
@@ -142,9 +143,32 @@ impl Cloud {
         }
         Some(super::online::Access {
             auth: std::sync::Arc::new(auth),
+            catalog: false,
             scope: self.scope.clone()?,
             key: self.open.as_ref()?.key.clone(),
         })
+    }
+
+    pub(super) fn catalog_auth(&self, store: &Store) -> Option<(devices::DesktopRead, String)> {
+        let auth = devices::desktop_read(store)?;
+        if self.identity.as_ref() != Some(&auth.identity) || self.job.is_some() {
+            return None;
+        }
+        Some((auth, self.scope.clone()?))
+    }
+
+    pub(super) fn backup_page(&mut self, ui: &mut egui::Ui, store: &Store) -> bool {
+        let Some(panel) = self.backup.as_mut() else {
+            return false;
+        };
+        if let (Some(identity), Some(scope), Some(open)) = (&self.identity, &self.scope, &self.open)
+        {
+            if panel.show(ui, store, identity, scope, &open.key, &open.snapshot.title) {
+                return true;
+            }
+        }
+        self.backup = None;
+        false
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -171,6 +195,8 @@ impl Cloud {
         }
     }
     pub(super) fn leave(&mut self) {
+        self.catalog = None;
+        self.backup = None;
         let resume =
             matches!(self.loading.as_ref(), Some(Loading::Lists)) && self.identity.is_some();
         self.job = None;
@@ -222,6 +248,7 @@ impl Cloud {
     }
 
     fn start_lists(&mut self, auth: devices::DesktopRead) {
+        self.backup = None;
         self.identity = Some(auth.identity.clone());
         self.pending_auto = false;
         self.message = None;
@@ -248,6 +275,7 @@ impl Cloud {
             return;
         };
         let key = key.to_owned();
+        self.backup = None;
         self.streams.clear();
         self.open = None;
         self.message = None;
@@ -279,6 +307,8 @@ impl Cloud {
     }
 
     fn clear_account_state(&mut self) {
+        self.catalog = None;
+        self.backup = None;
         self.job = None;
         self.loading = None;
         self.entries.clear();
@@ -364,7 +394,7 @@ impl Cloud {
     }
 }
 
-fn hex(value: &str, len: usize) -> bool {
+pub(super) fn hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()
@@ -482,6 +512,9 @@ pub(super) fn transfer(
 ) -> Outcome<()> {
     let audio = body["op"] == "play";
     let media = audio || body["op"] == "words";
+    let backup = body["op"] == "backup";
+    let catalog = body["op"] == "lookup" || body["catalog"] == true;
+    let delivery = matches!(body["action"].as_str(), Some("status" | "queue"));
     let limit = if audio {
         32 * 1024 * 1024
     } else {
@@ -505,8 +538,8 @@ pub(super) fn transfer(
             .https_only(true)
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(6))
-            .timeout(Duration::from_secs(if audio { 180 } else { 12 }))
-            .read_timeout(Duration::from_secs(18))
+            .timeout(Duration::from_secs(if audio { 180 } else if backup { 48 } else if catalog { 24 } else { 12 }))
+            .read_timeout(Duration::from_secs(if backup { 45 } else { 18 }))
             .http1_only()
             .build()
             .map_err(|_| UNAVAILABLE)?;
@@ -523,6 +556,20 @@ pub(super) fn transfer(
             let mut response = request.send().await.map_err(net_error)?;
             let status = response.status().as_u16();
             if status != 200 {
+                if catalog {
+                    return Err(catalog::http_error(status, media, delivery));
+                }
+                if backup {
+                    return Err(match status {
+                        400 | 404 => "当前网关未支持电脑版飞牛备份，请更新音乐服务。",
+                        401 => "电脑连接已失效，请在设备页核对连接。",
+                        403 => "飞牛入库需要单独授权。请在网关用 desktop-nas-on 为这台电脑和当前接收端开启权限。",
+                        409 => "歌单、任务或接收端状态有变化，请刷新并重新核对。",
+                        429 => "音乐服务忙，请稍后再试。",
+                        300..=399 => REDIRECT,
+                        _ => "暂时无法读取飞牛备份状态，请稍后刷新核对。",
+                    });
+                }
                 if media {
                     return Err(match status {
                         401 | 403 => "请确认服务器已为当前设备开启在线播放",
@@ -891,8 +938,10 @@ mod tests {
                 name: "合成歌单".into(),
                 count: 3,
             });
+            cloud.backup = Some(Default::default());
             store.put("shell.disabled.v1", &[disabled]).unwrap();
             assert!(cloud.tick(&store));
+            assert!(cloud.backup.is_none());
             assert!(cloud.entries.is_empty());
             assert!(devices::desktop_read(&store).is_none());
             cloud.refresh(&store);

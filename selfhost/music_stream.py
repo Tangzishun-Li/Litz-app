@@ -7,15 +7,15 @@ from music_shelf import check, Problem
 CAP=32 << 20
 
 class AudioStream:
-    def __init__(self, library, key, header=None, *, resolved=None):
+    def __init__(self, library, key, header=None, *, resolved=None, catalog=False):
         self.stack=ExitStack()
         try:
-            self.prepare(library,key,header,resolved)
+            self.prepare(library,key,header,resolved,catalog)
         except Exception:
             self.close()
             raise
 
-    def prepare(self,library,key,header,resolved=None):
+    def prepare(self,library,key,header,resolved=None,catalog=False):
         first=0
         last=None
         if header is not None:
@@ -26,7 +26,9 @@ class AudioStream:
             check(first<CAP and (last is None or first<=last),416)
         try:
             if resolved is not None:
-                check(resolved["key"] == key and resolved["source"] == "netease", 403)
+                from collection_service import SOURCES
+                allowed = SOURCES if catalog else ("netease",)
+                check(resolved["key"] == key and resolved["source"] in allowed, 403)
                 source = library.preview_item(resolved, False, header)
             else:
                 source = library.preview(key, False, header)

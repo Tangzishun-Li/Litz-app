@@ -56,6 +56,8 @@ internal fun LazyListScope.localBudget(ui: BeeLocalState) {
             }
         }
     }
+    if (!ui.hidden && (book.entries.isNotEmpty() || book.budget > 0L || book.schedules.any { it.active }))
+        item { BeeBudgetForecast(ui, range, usage.getValue("")) }
     item {
         Section("分类预算", "新建分类") { ui.open(BeePane.Group()) }
         Small("设置在每个账期生效，回看旧账期也按当前额度计算。父分类包含子分类，不重复加入总预算。", lines = 5)
@@ -106,6 +108,7 @@ internal fun LazyListScope.localRules(ui: BeeLocalState) {
             LocalChip("处理到期流水", color = 2) {
                 val next = book.settle(LocalDateTime.now())
                 if (next == book) ui.status = "暂时没有到期任务"
+                else if (next.entries.size == book.entries.size) ui.update(next, "已核对已有流水并推进周期，未重复入账。")
                 else ui.update(next, "已补记 ${next.entries.size - book.entries.size} 笔")
             }
         }
@@ -113,19 +116,33 @@ internal fun LazyListScope.localRules(ui: BeeLocalState) {
     }
     items(book.schedules.sortedBy { it.next }, key = { "rule-${it.id}" }) { rule ->
         val row = rule.template
+        val blocked = row.usesHiddenWallet(book.accounts.associateBy { it.name })
         val done = rule.next.year > 2200 || rule.until?.let { it < rule.next } == true
         PanelBox {
             Strong(row.title, 17, lines = 3)
-            LocalPair(rule.frequency, ui.mask(row.amount, row.currency), if (row.expense) Copper else Tide)
+            LocalPair(rule.label, ui.mask(row.amount, row.currency), if (row.expense) Copper else Tide)
             Small(when {
                 done -> "已结束"
+                rule.conflict -> "已暂停 · 原定 ${rule.next}"
+                blocked -> "等待关联账户恢复"
                 rule.active -> "下次 ${rule.next} ${beeClock.format(row.date)}"
                 else -> "已暂停 · 原定 ${rule.next}"
             })
+            if (rule.conflict) {
+                Notice("本期已有流水但内容不同或存在多份。原流水与小票均保留。请核对后恢复，恢复会跳过已过日期。", true)
+                if (blocked) Small("关联账户已隐藏，请先恢复账户。")
+            }
+            if (rule.active && !done && !blocked) {
+                val dates = generateSequence(rule) { it.copy(next = it.following()) }.take(4)
+                    .map { it.next }.takeWhile { it.year <= 2200 && (rule.until == null || it <= rule.until) }.toList()
+                if (dates.size > 1) Small("之后  " + dates.drop(1).joinToString("  ·  ") { "${it.monthValue}/${it.dayOfMonth}" }, lines = 3)
+                if (rule.anchor >= 29 && rule.frequency in listOf("每月", "每年"))
+                    Small("每期 ${rule.anchor} 日，短月取月末，下期按原日恢复。", lines = 3)
+            }
             if (!ui.hidden && row.note.isNotBlank()) Small(row.note, Print, lines = 3)
             Spacer(Modifier.height(9.dp))
             LocalStrip {
-                if (!done) LocalChip(if (rule.active) "暂停" else "恢复") {
+                if (!done && !blocked) LocalChip(if (rule.active) "暂停" else "恢复") {
                     fun changed(next: BeePeriodical) = book.copy(schedules = book.schedules.map {
                         if (it.id == rule.id) next else it
                     })
@@ -139,7 +156,7 @@ internal fun LazyListScope.localRules(ui: BeeLocalState) {
                         if (next.next.year > 2200 || rule.until?.let { next.next > it } == true) {
                             ui.status = "已过结束日期，可编辑周期任务续期。"
                         } else ui.confirm("将从 ${next.next} 恢复，跳过暂停期间的入账日期。") {
-                            ui.update(changed(next.copy(active = true)), "已恢复周期记账")
+                            ui.update(changed(next.copy(active = true, conflict = false)), "已恢复周期记账")
                         }
                     }
                 }
@@ -163,10 +180,12 @@ internal fun LocalPreferences(ui: BeeLocalState) {
     var time by remember(data.reminder) { mutableStateOf(if (data.reminder.isBlank()) LocalTime.of(21, 0) else LocalTime.parse(data.reminder)) }
     var budget by remember(data.budgetNotices) { mutableStateOf(data.budgetNotices) }
     var allowed by remember { mutableStateOf(BeeLocalSchedule.allowed(context)) }
+    var lead by remember(data.cardLead) { mutableIntStateOf(data.cardLead) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         allowed = BeeLocalSchedule.allowed(context)
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BeeLockSettings(!ui.busy)
         PanelBox {
             Strong("显示与隐私", 17)
             LocalToggle("隐藏金额和流水备注", data.hidden) { ui.togglePrivacy() }
@@ -179,8 +198,17 @@ internal fun LocalPreferences(ui: BeeLocalState) {
             LocalToggle("每日记账提醒", daily) { daily = it }
             if (daily) LocalClock(time) { time = it }
             LocalToggle("达到月度或分类预算时提醒", budget) { budget = it }
+            LocalToggle("信用卡还款提醒", lead >= 0) { lead = if (it) 3 else -1 }
+            if (lead >= 0) {
+                LocalStrip {
+                    listOf(0, 1, 3, 5, 7, 14).forEach { days ->
+                        LocalChip(if (days == 0) "当天" else "提前 $days 天", lead == days) { lead = days }
+                    }
+                }
+                Small("选中的提醒期内每天 9 点后提醒一次，仅限已设置还款日、有欠款且未隐藏的信用卡。请按银行账单核实。", lines = 5)
+            }
             Small("提醒适用于所有本机账本，不会在通知中显示金额。系统可能延后送达。", lines = 5)
-            if ((daily || budget) && !allowed) {
+            if ((daily || budget || lead >= 0) && !allowed) {
                 Notice("系统通知未开启，请允许应用通知并核对本机记账提醒通知渠道。", true)
                 if (Build.VERSION.SDK_INT >= 33) LocalChip("允许通知") {
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -188,7 +216,7 @@ internal fun LocalPreferences(ui: BeeLocalState) {
             }
             Spacer(Modifier.height(8.dp))
             BeeAction("保存提醒设置", Modifier.fillMaxWidth(), enabled = !ui.busy) {
-                ui.save(data.copy(reminder = if (daily) beeClock.format(time) else "",
+                ui.save(data.copy(reminder = if (daily) beeClock.format(time) else "", cardLead = lead,
                     budgetNotices = budget, notified = if (budget) data.notified else emptySet()), "提醒设置已保存")
             }
         }
@@ -211,6 +239,11 @@ internal fun LocalPreferences(ui: BeeLocalState) {
 internal fun LocalCards(ui: BeeLocalState) {
     val book = ui.book
     var cards by remember { mutableStateOf(book.cards) }
+    var style by remember { mutableIntStateOf(book.summaryStyle) }
+    Strong("本期收支样式", 17)
+    LocalStrip {
+        listOf("完整", "预算环", "精简").forEachIndexed { i, text -> LocalChip(text, style == i) { style = i } }
+    }
     Small("可隐藏不需要的卡片，自定义显示顺序。")
     (cards + beeCards.filterNot { it in cards }).forEach { item ->
         val position = cards.indexOf(item)
@@ -223,6 +256,6 @@ internal fun LocalCards(ui: BeeLocalState) {
                 Tool(Mark.NEXT, "下移$item") { cards = cards.reposition(position, position + 1) }
         }
     }
-    BeeAction("保存概览", Modifier.fillMaxWidth()) { ui.update(book.copy(cards = cards), "概览已更新") }
-    BeeAction("恢复默认顺序", Modifier.fillMaxWidth(), Panel, Print) { cards = beeCards }
+    BeeAction("保存概览", Modifier.fillMaxWidth()) { ui.update(book.copy(cards = cards, summaryStyle = style), "概览已更新") }
+    BeeAction("恢复默认顺序", Modifier.fillMaxWidth(), Panel, Print) { cards = beeCards; style = 1 }
 }

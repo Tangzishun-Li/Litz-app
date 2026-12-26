@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -32,36 +31,61 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.ui.*
 
-private tailrec fun Context.beeActivity(): Activity? = when (this) {
+internal tailrec fun Context.beeActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.beeActivity()
     else -> null
 }
 
 @Composable
-internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
-    val context = LocalContext.current
-    val app = context.applicationContext
+internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L, quickTarget: Int = 0) {
+    val app = LocalContext.current.applicationContext
+    if (!active || !Part.BEECOUNT.enabled(app)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Strong("蜜蜂记账", 22) }
+        return
+    }
+    BeePrivacyHost { gate -> BeeOpenDesk(app, gate, quickEntry, quickTarget) }
+}
+
+@Composable
+private fun BeeOpenDesk(app: Context, gate: BeePrivacySession, quickEntry: Long, quickTarget: Int) {
     val owner = LocalLifecycleOwner.current
-    val visible = active && Part.BEECOUNT.enabled(app)
+    val allowed = gate.allowed
     val prefs = remember(app) { app.getSharedPreferences("bee-workspace", 0) }
     var consumed by remember { mutableLongStateOf(prefs.getLong("quick", 0L)) }
     val quick = quickEntry != 0L && quickEntry != consumed
-    var local by remember { mutableStateOf(quick || prefs.getBoolean("local", false)) }
-    val cloudFiles = rememberBeeCloudFiles(visible && !local)
+    var initial by remember(prefs) {
+        mutableStateOf(when {
+            quick -> true
+            prefs.contains("local") -> prefs.getBoolean("local", true)
+            else -> null
+        })
+    }
+    if (initial == null) {
+        LaunchedEffect(allowed, quick) {
+            if (allowed) initial = quick || !beeHasCloudRecord(app)
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Strong("蜜蜂记账", 22) }
+        return
+    }
+    var local by remember { mutableStateOf(quick || initial == true) }
+    val cloudFiles = rememberBeeCloudFiles(!local)
     fun selectLocal(value: Boolean) {
+        if (local != value) gate.discardPickers()
         local = value
         prefs.edit().putBoolean("local", value).apply()
     }
-    var current by remember(owner, visible) { mutableStateOf<BeeLease?>(null) }
-    if (visible) DisposableEffect(context, owner, local) {
-        val window = context.beeActivity()?.window
-        val secure = WindowManager.LayoutParams.FLAG_SECURE
-        val existing = ((window?.attributes?.flags ?: 0) and secure) != 0
-        window?.addFlags(secure)
+    var current by remember(owner) { mutableStateOf<BeeLease?>(null) }
+    val quickLocal = quick && current == null
+    LaunchedEffect(allowed, quickLocal) {
+        if (allowed && quickLocal && !local) selectLocal(true)
+    }
+    DisposableEffect(owner, local, allowed, gate.enabled, quickLocal) {
         // Cancel inside the lifecycle callback. Compose can pause frame delivery while stopped.
         val observer = LifecycleEventObserver { _, _ ->
-            if (!local && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && Part.BEECOUNT.enabled(app)) {
+            val minimum = if (gate.enabled) Lifecycle.State.RESUMED else Lifecycle.State.STARTED
+            if (allowed && gate.allowed && !local && !quickLocal &&
+                owner.lifecycle.currentState.isAtLeast(minimum) && Part.BEECOUNT.enabled(app)) {
                 if (current == null) current = BeeSessions.open(app)
             } else {
                 current?.cancel()
@@ -73,15 +97,14 @@ internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
             owner.lifecycle.removeObserver(observer)
             current?.cancel()
             current = null
-            if (!existing) window?.clearFlags(secure)
         }
     }
     // Keep the document picker registered across an external file chooser. Local drafts are
     // memory-only and never enter saved instance state. Do not start a cloud session here.
-    if (visible && local) {
+    if (local) {
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
             BeeLocalDesk(
-                quickEntry = if (quick) quickEntry else 0L,
+                quickEntry = if (quick) quickEntry else 0L, quickTarget = quickTarget,
                 consumed = {
                     consumed = it
                     prefs.edit().putLong("quick", it).apply()
@@ -92,7 +115,7 @@ internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
         return
     }
     val lease = current
-    if (!visible || lease == null) {
+    if (!allowed || lease == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Strong("蜜蜂记账", 22) }
         return
     }
@@ -101,7 +124,7 @@ internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
         val model = remember {
             BeeState(scope, BeeVault(app, lease), { BeeClient(BeeProtocol(it, BeeHttp(lease))) })
         }
-        LaunchedEffect(model) { model.open() }
+        LaunchedEffect(model) { if (gate.allowed && Part.BEECOUNT.enabled(app)) model.open() }
         LaunchedEffect(quickEntry, model.busy, model.sheet) {
             if (quick && !model.busy && model.sheet == null) selectLocal(true)
         }
@@ -172,11 +195,13 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
     }
     val list = rememberLazyListState()
     val context = LocalContext.current
+    val privacy = LocalBeePrivacy.current
+    var securityOptions by remember { mutableStateOf(false) }
     LaunchedEffect(model.tab, book?.id, period?.month, model.filter) {
         list.scrollToItem(0)
     }
-    LaunchedEffect(model.problem, model.status, model.pending) {
-        if (model.problem != null || model.status != null || model.pending != null) list.scrollToItem(0)
+    LaunchedEffect(model.problem, model.status, model.pending, securityOptions) {
+        if (securityOptions || model.problem != null || model.status != null || model.pending != null) list.scrollToItem(0)
     }
     Column(Modifier.fillMaxSize().testTag("bee-desk")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 8.dp),
@@ -192,6 +217,9 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                     else -> "独立授权 · 建议只读"
                 })
             }
+            if (privacy != null && ready) LocalChip("记账锁", securityOptions, color = 2) {
+                securityOptions = !securityOptions
+            }
             if (model.connected && ready) Tool(Mark.REFRESH, "刷新账本", Tide, SoftSea) { model.refresh() }
             if (ready && (model.connected || model.problem == BeeProblem.STORAGE)) {
                 Tool(Mark.SETTINGS, "记账连接设置") { model.sheet = BeeSheet.CONNECTION }
@@ -201,6 +229,7 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("bee-list"), state = list,
             contentPadding = PaddingValues(start = 17.dp, end = 17.dp, top = 5.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            if (securityOptions) item { BeeLockSettings(ready && model.sheet == null) }
             model.status?.let { item { Notice(it) } }
             if (model.pending != null && review == null) {
                 item {

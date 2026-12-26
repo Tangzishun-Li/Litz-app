@@ -25,6 +25,9 @@ pub(super) struct Prefs {
     pub theme: Theme,
     pub icon: super::icons::Choice,
     pub compact: bool,
+    pub native_title: bool,
+    pub roomy_title: bool,
+    pub search_icon: bool,
     pub zoom: u16,
     pub show_recent: bool,
     pub focus_time: bool,
@@ -41,6 +44,9 @@ impl Default for Prefs {
             theme: Theme::Auto,
             icon: super::icons::Choice::Paws,
             compact: false,
+            native_title: false,
+            roomy_title: false,
+            search_icon: false,
             zoom: 100,
             show_recent: true,
             focus_time: false,
@@ -67,7 +73,7 @@ impl Prefs {
                 keep
             });
         }
-        if prefs.ledger_card > 3 || !store.enabled("ledger") {
+        if prefs.ledger_card > 9 || !store.enabled("ledger") {
             prefs.ledger_card = 0;
         }
         prefs.floating.truncate(4);

@@ -128,13 +128,27 @@ fn thumbnail(data: &[u8]) -> Result<egui::ColorImage> {
 }
 
 impl Receipt {
-    pub fn pick() -> Result<Option<Self>> {
-        let Some(file) = rfd::FileDialog::new()
+    pub fn images(&self) -> impl Iterator<Item = &Receipt> {
+        std::iter::once(self).chain(self.extra.iter())
+    }
+
+    pub fn count(&self) -> usize {
+        1 + self.extra.len()
+    }
+
+    pub fn pick(remaining: usize) -> Result<Vec<Self>> {
+        require(remaining > 0, "每笔最多添加 9 张小票。")?;
+        let Some(files) = rfd::FileDialog::new()
             .add_filter("小票", &["jpg", "jpeg", "png", "webp"])
-            .pick_file()
+            .pick_files()
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
+        require(files.len() <= remaining, "每笔最多添加 9 张小票。")?;
+        files.into_iter().map(Self::read).collect()
+    }
+
+    fn read(file: std::path::PathBuf) -> Result<Self> {
         let mut data = Vec::new();
         let file = std::fs::File::open(file).map_err(|_| IMAGE_ERROR)?;
         require(file.metadata().is_ok_and(|m| m.is_file()), IMAGE_ERROR)?;
@@ -148,10 +162,11 @@ impl Receipt {
             _ => return Err(IMAGE_ERROR),
         };
         thumbnail(&data)?;
-        Ok(Some(Self {
+        Ok(Self {
             format: format.into(),
             content: STANDARD.encode(data),
-        }))
+            extra: Vec::new(),
+        })
     }
 
     pub fn image(&self, ctx: &egui::Context) -> Result<egui::TextureHandle> {
@@ -174,11 +189,13 @@ pub struct Entry {
     pub received_digits: usize,
     pub tags: Vec<String>,
     pub receipt: Option<Receipt>,
+    pub picture_index: usize,
     pub preview: Option<egui::TextureHandle>,
     pub plan: Option<String>,
     pub repeat: bool,
     pub until: String,
     pub cycle: u8,
+    pub interval: String,
     pub keep_writing: bool,
     pub error: Option<&'static str>,
 }
@@ -188,6 +205,7 @@ impl Entry {
         Self {
             currency: book.currency.clone(),
             cycle: 2,
+            interval: "1".into(),
             ..Default::default()
         }
     }
@@ -216,9 +234,33 @@ impl Entry {
                 book.receipts.get(&row.id).cloned()
             },
             cycle: 2,
+            interval: "1".into(),
             ..Default::default()
         };
         (d, extra)
+    }
+
+    pub fn apply_default(&mut self, draft: &mut Draft, book: &LocalBook) {
+        if let Some(a) = book.accounts.iter().find(|a| {
+            !a.hidden
+                && match draft.kind {
+                    Kind::Expense => a.default_expense,
+                    Kind::Income => a.default_income,
+                    Kind::Transfer => false,
+                }
+        }) {
+            draft.account.clone_from(&a.name);
+            self.currency.clone_from(&a.currency);
+        }
+    }
+
+    fn interval(&self) -> Result<u32> {
+        self.interval
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=365).contains(n))
+            .ok_or("周期间隔请填 1 至 365 的整数。")
     }
 
     pub fn precision(&self) -> usize {
@@ -329,8 +371,23 @@ impl Entry {
             no_stats: transfer || d.no_stats,
             no_budget: transfer || d.no_budget,
         };
+        let prior = original.or_else(|| {
+            self.plan
+                .as_ref()
+                .and_then(|id| book.plans.iter().find(|p| &p.id == id).map(|p| &p.template))
+        });
+        for (name, old) in [
+            (&row.account, prior.map(|r| &r.account)),
+            (&row.to_account, prior.map(|r| &r.to_account)),
+        ] {
+            require(
+                !book.account(name).is_some_and(|a| a.hidden) || old == Some(name),
+                "该账户已隐藏，请先恢复或改选其他账户。",
+            )?;
+        }
         book.validate_row(&row)?;
         if self.repeat {
+            self.interval()?;
             self.end(Zone::Local.show(row.at).date())?;
         }
         Ok(row)
@@ -351,6 +408,7 @@ impl Entry {
         let mut plan = Plan {
             id: id(),
             cycle: self.cycle,
+            interval: self.interval()?,
             anchor: start.date(),
             until: self.end(start.date())?,
             clock: start.format("%H:%M").to_string(),
@@ -365,8 +423,13 @@ impl Entry {
                 .iter_mut()
                 .find(|p| p.id == *key)
                 .ok_or(CHANGED)?;
-            if old.next() == Some(plan.anchor) && old.cycle == plan.cycle {
-                plan.id = old.id.clone();
+            // Moving the cursor or changing frequency must not let the same
+            // plan post another copy of a day it has already settled.
+            plan.id.clone_from(&old.id);
+            if old.next() == Some(plan.anchor)
+                && old.cycle == plan.cycle
+                && old.interval == plan.interval
+            {
                 plan.index = old.index;
                 plan.anchor = old.anchor;
             }
@@ -382,6 +445,7 @@ impl Entry {
 
 /// A plan is started only after the user supplies an amount and confirms a preview.
 pub struct Suggested {
+    pub repeat: bool,
     pub category: String,
     pub note: String,
     pub due: Option<NaiveDate>,

@@ -52,9 +52,27 @@ private fun BeeBookData.portable(): Map<String, BeeRow> {
     }
 }
 
+private class PeriodConflict(val day: java.time.LocalDate) : Exception()
+
+// Never conflate two ordinary charges. Require both generated id formats,
+// the exact same plan id and the same civil day in both stored entries.
+private fun checkPeriodicIds(local: Map<String, BeeRow>, remote: Map<String, BeeRow>) {
+    for (old in local.values.asSequence() + remote.values.asSequence()) {
+        if (!old.id.startsWith("plan-")) continue
+        val separator = old.id.lastIndexOf('-')
+        if (separator <= 5) continue
+        val plan = old.id.substring(5, separator)
+        val serial = old.id.substring(separator + 1)
+        if (plan.trim() != plan || plan.toByteArray().size > 100 || serial.toUIntOrNull()?.toString() != serial) continue
+        val id = "auto-" + plan + "-" + old.day
+        if (local[id]?.day == old.day || remote[id]?.day == old.day) throw PeriodConflict(old.day)
+    }
+}
+
 // A CSV copy has a local batch identifier. Adopt the remote identifier only after
 // explicit review. A many-to-one match is never a safe automatic merge.
 private fun matchImports(local: Map<String, BeeRow>, remote: Map<String, BeeRow>): Map<String, String> {
+    checkPeriodicIds(local, remote)
     if (local.isEmpty() || remote.isEmpty()) return emptyMap()
     val sources = HashMap<String, String>()
     val used = HashSet<String>()
@@ -132,7 +150,11 @@ private suspend fun Call.transfer(): Pair<String?, ByteArray>? = suspendCancella
     })
 }
 
-internal class BeeMirror(private val app: Context) {
+internal class BeeMirror(
+    private val app: Context,
+    private val allowed: () -> Boolean = { true },
+) {
+    private var session = 0L
     var address by mutableStateOf("")
     var upload by mutableStateOf("")
     var user by mutableStateOf("")
@@ -145,12 +167,13 @@ internal class BeeMirror(private val app: Context) {
     private var connected: String? = null
     private var baseline = emptySet<String>()
     private var preview by mutableStateOf<Merge?>(null)
-    val attention get() = preview != null || message.startsWith("未确认")
+    val attention get() = preview != null || message.startsWith("未确认") || message.startsWith("已停止同步")
     private val choices = mutableStateMapOf<String, Boolean>()
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(45, TimeUnit.SECONDS).cookieJar(CookieJar.NO_COOKIES).build()
 
     fun clear() {
+        session++
         client.dispatcher.cancelAll()
         auto = false
         connected = null
@@ -165,10 +188,14 @@ internal class BeeMirror(private val app: Context) {
         choices.clear()
     }
 
-    private fun checkEnabled() { check(Part.BEECOUNT.enabled(app)) }
-
     suspend fun sync(library: BeeLibrary, apply: Boolean, automatic: Boolean, save: (BeeLibrary) -> Unit) {
-        if (busy || !Part.BEECOUNT.enabled(app)) return
+        if (busy || library.hidden || !allowed() || !Part.BEECOUNT.enabled(app)) return
+        val started = session
+        fun available() = started == session && allowed() && Part.BEECOUNT.enabled(app)
+        fun checkEnabled() {
+            // Clearing a connection invalidates old work even after a quick re-unlock.
+            if (!available()) throw CancellationException("记账同步会话已结束")
+        }
         val book = library.active
         val config = MirrorConnection(address, upload, user, token, secret)
         busy = true
@@ -178,6 +205,7 @@ internal class BeeMirror(private val app: Context) {
             val previous = connected
             val merge = if (apply) requireNotNull(preview).also { require(it.version == library.revision) } else {
                 val response = client.newCall(config.request(false).get().build()).transfer()
+                checkEnabled()
                 val fetched = withContext(Dispatchers.Default) {
                     val file = if (response == null) {
                         require(previous == null)
@@ -199,6 +227,7 @@ internal class BeeMirror(private val app: Context) {
                     val missing = baseline.count { (it in local) != (it in file.rows) }
                     Merge(file, library.revision, local, aliases, different, missing, local.size - overlap.size, file.rows.size - overlap.size)
                 }
+                checkEnabled()
                 choices.clear()
                 if (!automatic || fetched.aliases.isNotEmpty() || fetched.conflicts.isNotEmpty() || fetched.missing > 0) {
                     preview = fetched
@@ -223,6 +252,7 @@ internal class BeeMirror(private val app: Context) {
                 }
                 library.replacing(book.copy(entries = emptyList()).accept(entries)).also { it.validate() }
             }
+            checkEnabled()
             if (next != merge.file.rows || merge.file.etag == null) {
                 val content = withContext(Dispatchers.Default) {
                     val raw = wire(candidate.active, merged)
@@ -242,11 +272,20 @@ internal class BeeMirror(private val app: Context) {
                 else "已核对 ${next.size} 笔 · " + java.time.LocalTime.now().withNano(0)
             if (changes) save(candidate)
         } catch (e: CancellationException) { throw e }
-        catch (_: AmbiguousImports) {
+        catch (e: PeriodConflict) {
+            if (!available()) return
+            preview = null
+            choices.clear()
+            auto = false
+            message = "已停止同步，未写入两端。${e.day} 同一计划有 plan- 和 auto- 两种单号。" +
+                "请先备份，按日期核对流水和小票。整理好一份完整账本后，断开连接并改用新的同步文件。"
+        } catch (_: AmbiguousImports) {
+            if (!available()) return
             preview = null
             auto = false
             message = "未确认同步结果。同一导入单号对应多笔流水，请先核对两端的导入批次。"
         } catch (_: Exception) {
+            if (!available()) return
             preview = null
             message = "未确认同步结果。请核对网络、密码、账户币种及服务的 ETag 支持。跨币种转账需先在两端设置转入账户。"
             auto = false

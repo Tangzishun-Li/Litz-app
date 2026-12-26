@@ -13,13 +13,14 @@ use std::sync::OnceLock;
 use zip::ZipArchive;
 
 pub(super) const EXTENSIONS: &[&str] = &[
-    "epub", "txt", "md", "markdown", "html", "htm", "cbz", "zip", "fb2",
+    "epub", "pdf", "txt", "md", "markdown", "html", "htm", "cbz", "zip", "fb2", "mobi", "azw",
+    "azw3",
 ];
 const MIB: usize = 1024 * 1024;
 pub(super) const FILE_LIMIT: usize = 128 * MIB;
-const TEXT_LIMIT: usize = 24 * MIB;
-const CHAPTER_LIMIT: usize = 12_000;
-const LINE_LIMIT: usize = 650_000;
+pub(super) const TEXT_LIMIT: usize = 24 * MIB;
+pub(super) const CHAPTER_LIMIT: usize = 12_000;
+pub(super) const LINE_LIMIT: usize = 650_000;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 type Result<T> = std::result::Result<T, String>;
@@ -36,6 +37,8 @@ pub(super) struct Chapter {
 #[derive(Default)]
 pub(super) struct Document {
     pub archive: Option<std::sync::Arc<Vec<u8>>>,
+    pub pdf: Option<super::pdf::Pages>,
+    pub text: super::text::Index,
     pub title: String,
     pub author: String,
     pub chapters: Vec<Chapter>,
@@ -98,55 +101,12 @@ pub(super) fn split_lines(text: &str) -> Vec<String> {
 }
 
 fn plain_chapters(src: &str, markdown: bool) -> Result<Vec<Chapter>> {
-    static HEAD: OnceLock<Regex> = OnceLock::new();
-    let heading = HEAD.get_or_init(|| Regex::new(
-        r"(?i)^(?:第\s*[〇零一二三四五六七八九十百千万两\dIVXLCDM]+\s*[章回集卷节篇部话幕]|卷[一二三四五六七八九十\d]+|chapter\s+[0-9IVXLCDM]+\b|序章|序言|终章|前言|楔子|后记|尾声)"
-    ).unwrap());
-    let mut chapters = Vec::<Chapter>::new();
-    let mut n = 0;
-    let mut bytes = 0;
-    for s in src
-        .split(['\r', '\n'])
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let is_heading = s.chars().take(90).count() < 90
-            && (heading.is_match(s)
-                || markdown && s.starts_with('#') && s.trim_start_matches('#').starts_with(' '));
-        if chapters.is_empty() || is_heading || bytes >= 28_000 {
-            if chapters.len() >= CHAPTER_LIMIT {
-                return Err("章节太多，请拆分文件".into());
-            }
-            let title = if is_heading {
-                s.trim_start_matches('#').trim().to_owned()
-            } else if chapters.is_empty() {
-                "正文".into()
-            } else {
-                format!("第 {} 节", chapters.len() + 1)
-            };
-            let key = format!("part-{}", chapters.len());
-            chapters.push(Chapter {
-                key,
-                title,
-                ..Default::default()
-            });
-            bytes = 0;
-            if is_heading {
-                continue;
-            }
-        }
-        let mut lines = split_lines(s);
-        n += lines.len();
-        if n > LINE_LIMIT {
-            return Err("段落太多，请拆分文件".into());
-        }
-        bytes += s.len();
-        chapters.last_mut().unwrap().lines.append(&mut lines);
-    }
-    Ok(chapters)
+    Ok(super::text::Profile::default()
+        .divide(src, markdown, &Default::default())?
+        .chapters)
 }
 
-fn supported_image(name: &str) -> bool {
+pub(super) fn supported_image(name: &str) -> bool {
     matches!(
         name.rsplit('.')
             .next()
@@ -224,6 +184,15 @@ pub(super) fn picture(bytes: &[u8], key: &str) -> Result<Vec<u8>> {
     capped(item, 16 * MIB)
 }
 
+pub(super) fn natural(s: &str) -> String {
+    static DIGITS: OnceLock<Regex> = OnceLock::new();
+    let rx = DIGITS.get_or_init(|| Regex::new("[0-9]+").unwrap());
+    rx.replace_all(&s.to_lowercase(), |n: &regex::Captures<'_>| {
+        format!("{:0>12}", &n[0])
+    })
+    .into_owned()
+}
+
 fn comic(bytes: &[u8]) -> Result<Document> {
     let zip = archive(bytes)?;
     let mut names: Vec<_> = zip
@@ -239,14 +208,7 @@ fn comic(bytes: &[u8]) -> Result<Document> {
     if names.len() > CHAPTER_LIMIT {
         return Err("漫画页数过多".into());
     }
-    names.sort_by_cached_key(|s| {
-        static DIGITS: OnceLock<Regex> = OnceLock::new();
-        let rx = DIGITS.get_or_init(|| Regex::new("[0-9]+").unwrap());
-        rx.replace_all(&s.to_lowercase(), |n: &regex::Captures<'_>| {
-            format!("{:0>12}", &n[0])
-        })
-        .into_owned()
-    });
+    names.sort_by_cached_key(|s| natural(s));
     let chapters = names
         .iter()
         .enumerate()
@@ -406,15 +368,11 @@ fn epub(bytes: &[u8]) -> Result<Document> {
 pub(super) fn parse(raw: &[u8], ext: &str) -> Result<Document> {
     let result = match ext {
         "epub" => epub(raw)?,
+        "mobi" | "azw" | "azw3" => super::kindle::read(raw)?,
+        "pdf" => super::pdf::open(raw)?,
         "cbz" | "zip" => comic(raw)?,
         "txt" | "md" | "markdown" => {
-            if raw.len() > TEXT_LIMIT {
-                return Err("文本超过 24 MiB，请分卷导入".into());
-            }
-            Document {
-                chapters: plain_chapters(&decode(raw)?, ext != "txt")?,
-                ..Default::default()
-            }
+            super::text::Profile::default().parse(raw, ext, &Default::default())?
         }
         "html" | "htm" | "fb2" => {
             if raw.len() > 8 * MIB {

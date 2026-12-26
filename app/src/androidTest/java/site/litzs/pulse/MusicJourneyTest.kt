@@ -128,10 +128,13 @@ class MusicJourneyTest {
                 Assert.assertFalse(title, result.hasVisualOverflow)
                 Assert.assertEquals(title, 1, result.lineCount)
             }
-            listOf("我喜欢的音乐", "飞牛音乐", "网易云歌单", "在线收藏").forEach { title ->
+            listOf("我喜欢的音乐", "飞牛音乐", "网易云歌单", "在线收藏", "找歌下载", "飞牛入库任务").forEach { title ->
                 home.performScrollToNode(hasText(title))
                 readable(title)
             }
+            val download = ui.onNodeWithText("找歌下载").getUnclippedBoundsInRoot()
+            val delivery = ui.onNodeWithText("飞牛入库任务").getUnclippedBoundsInRoot()
+            Assert.assertTrue("Large type needs separate task rows", download.bottom <= delivery.top)
             ui.onNodeWithText("我喜欢").assertDoesNotExist()
             ui.onNodeWithText("本机收藏").assertDoesNotExist()
             tab(1)
@@ -369,6 +372,19 @@ class MusicJourneyTest {
             Assert.assertTrue(session.results.isEmpty())
             Assert.assertEquals("未发送", session.term)
         } finally { active.cancel() }
+    }
+
+    @Test fun onlineListeningStartsWithConnectedSourcesButKeepsExplicitChoices() {
+        val paired = SearchShelf()
+        paired.initialSource(true, true)
+        Assert.assertEquals(MusicOrigin.ALL, paired.zone)
+        paired.change(MusicOrigin.PHONE)
+        paired.initialSource(true, true)
+        Assert.assertEquals(MusicOrigin.PHONE, paired.zone)
+        val household = SearchShelf()
+        household.initialSource(false, true)
+        Assert.assertEquals(MusicOrigin.NAS, household.zone)
+        Assert.assertTrue(household.results.isEmpty())
     }
 
     @Test fun activeNasSelectionUpdatesOnTheOpenSearchPageWithoutSubmitting() {

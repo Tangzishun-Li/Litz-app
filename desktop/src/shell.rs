@@ -7,6 +7,8 @@ mod paint;
 mod prefs;
 mod provision;
 mod settings;
+#[cfg(windows)]
+mod title_bar;
 
 use crate::shared::{Context, Store};
 use activity::Activity;
@@ -46,6 +48,8 @@ pub struct Shell {
     next_ledger: Instant,
     ledger_preview: Option<(String, String)>,
     quick_ledger: bool,
+    #[cfg(windows)]
+    custom_frame: bool,
     exit: Exit,
 }
 
@@ -82,6 +86,8 @@ impl Shell {
             next_ledger: Instant::now(),
             ledger_preview: None,
             quick_ledger: false,
+            #[cfg(windows)]
+            custom_frame: false,
             exit: Exit::Running,
         }
     }
@@ -278,6 +284,10 @@ impl Shell {
         true
     }
 
+    fn integrated_title(&self) -> bool {
+        cfg!(windows) && !self.prefs.native_title
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         if self.icon_links.failed() {
@@ -291,9 +301,14 @@ impl Shell {
         }
         let before = self.prefs.clone();
         let previous = self.current;
+        let ledger_was_blocked = self.ledger_search_blocked();
         self.shortcuts(ctx);
+        #[cfg(windows)]
+        self.windows_header(ctx);
         self.sidebar(ctx);
-        self.top(ctx);
+        if !self.integrated_title() {
+            self.top(ctx);
+        }
         self.messages(ctx);
         if self.current != Page::Ledger
             && live(&self.store, Page::Ledger)
@@ -350,11 +365,7 @@ impl Shell {
             self.ledger_preview = None;
         }
         if let Some(player) = self.sessions.music.as_mut() {
-            egui::TopBottomPanel::bottom("player")
-                .min_height(0.)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(ctx.style().visuals.window_fill))
-                .show(ctx, |ui| player.mini(ui, &mut cx));
+            player.mini(ctx, &mut cx, self.current == Page::Music);
         }
         let (route, notice) = (cx.navigate, cx.notice);
         self.process(route, notice);
@@ -386,6 +397,11 @@ impl Shell {
                     }
                 });
             });
+        // A timeout is detected in prepare(), while immediate lock is a page
+        // action. Repaint the header without the prior query before presenting it.
+        if self.scrub_ledger_search(ledger_was_blocked, self.ledger_search_blocked()) {
+            ctx.request_discard("ledger search cleared on lock");
+        }
         self.palette(ctx);
         self.widgets(ctx);
         if self.prefs.focus_time && !self.store.is_preview() {

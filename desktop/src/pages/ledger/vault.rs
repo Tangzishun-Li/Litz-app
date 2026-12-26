@@ -10,6 +10,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CONNECTION: &str = "ledger.connection.v1";
+
+#[cfg(windows)]
+const PRIVACY: &str = "ledger.windows-hello.v1";
+
+#[cfg(windows)]
+pub(super) fn protected(store: &Store) -> bool {
+    !store.is_preview() && store.secret(PRIVACY).is_some()
+}
+
+#[cfg(windows)]
+pub(super) fn set_privacy(store: &mut Store, enabled: bool) -> Result<()> {
+    write(
+        store,
+        &[(PRIVACY.into(), enabled.then(|| "enabled".to_owned()))],
+    )
+}
 const INDEX: &str = "ledger.local.v1";
 const PAGE_BYTES: usize = 512 * 1024;
 const MAX_PAGES: usize = 64;
@@ -200,12 +216,14 @@ pub fn load_library(store: &Store) -> Result<(LocalBook, Library)> {
     // Deserialize directly rather than through serde_json::Value to keep i128 precision.
     let (mut local, mut shelf) = match serde_json::from_str::<Envelope>(&data) {
         Ok(envelope) => {
-            require(envelope.schema == 2, STORAGE)?;
+            require(matches!(envelope.schema, 2 | 3), STORAGE)?;
             (envelope.active, envelope.library)
         }
         Err(_) => {
             let original: Original = serde_json::from_str(&data).map_err(|_| STORAGE)?;
             let mut v1 = LocalBook {
+                cards: super::local::legacy_cards(),
+                summary_style: 0,
                 rows: original.rows,
                 first: original.first,
                 budget: original.budget,
@@ -242,11 +260,87 @@ pub fn save(store: &mut Store, book: &LocalBook) -> Result<()> {
     save_library(store, book, &Library::default())
 }
 
+// Keep unmodified legacy books readable. A reader that discards extensions could
+// silently drop receipts or run an every-N plan on every single occurrence.
+fn needs_extended_reader(book: &LocalBook) -> bool {
+    book.plans.iter().any(|p| p.interval != 1)
+        || book.receipts.values().any(|pic| !pic.extra.is_empty())
+        || book.cards.iter().any(|id| *id >= 7)
+        || book.summary_style != 0
+        || book.card_lead.is_some()
+        || book.card_notified_on.is_some()
+        || book.accounts.iter().any(|a| {
+            a.hidden
+                || a.default_expense
+                || a.default_income
+                || a.kind >= 7
+                || !a.bank.is_empty()
+                || !a.note.is_empty()
+                || !a.last_four.is_empty()
+                || a.credit_limit != 0
+                || a.billing_day != 0
+                || a.payment_due_day != 0
+        })
+}
+
+// Keep the existing encrypted .bee container. Extended single books use the
+// same envelope as the vault, with no other books, pins or service settings.
+pub(super) fn backup_bytes(book: &LocalBook) -> Result<Vec<u8>> {
+    book.validate()?;
+    if needs_extended_reader(book) {
+        serde_json::to_vec(&Borrowed {
+            schema: 3,
+            active: book,
+            library: &Library::default(),
+        })
+    } else {
+        serde_json::to_vec(book)
+    }
+    .map_err(|_| STORAGE)
+}
+
+pub(super) fn restore_backup(raw: &[u8]) -> Result<LocalBook> {
+    const BAD: &str = "无法识别桌面账本备份，请核对文件和版本。";
+    // Read the version without converting monetary values through a float.
+    #[derive(Deserialize)]
+    struct Header {
+        schema: Option<u8>,
+    }
+    let header: Header = serde_json::from_slice(raw).map_err(|_| BAD)?;
+    let mut book: LocalBook = match header.schema {
+        None => serde_json::from_slice(raw).map_err(|_| BAD)?,
+        Some(3) => {
+            let saved: Envelope = serde_json::from_slice(raw).map_err(|_| BAD)?;
+            require(
+                saved.library.others.is_empty() && saved.library.pinned.is_empty(),
+                BAD,
+            )?;
+            saved.active
+        }
+        Some(_) => return Err(BAD),
+    };
+    book.validate()?;
+    for plan in &mut book.plans {
+        plan.enabled = false;
+    }
+    book.card_lead = None;
+    book.card_notified_on = None;
+    Ok(book)
+}
+
 pub fn save_library(store: &mut Store, book: &LocalBook, library: &Library) -> Result<()> {
     library.validate(book)?;
     let previous = size(store)?;
+    let schema = if std::iter::once(book)
+        .chain(&library.others)
+        .any(needs_extended_reader)
+    {
+        3
+    } else {
+        2
+    };
     let data = serde_json::to_string(&Borrowed {
-        schema: 2,
+        schema,
         active: book,
         library,
     })

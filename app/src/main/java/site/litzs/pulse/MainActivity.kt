@@ -64,6 +64,7 @@ private data class Launch(
     val articleToken: String? = null,
     val beeQuick: Boolean = false,
     val beeLocal: Boolean = false,
+    val beeTarget: Int = 0,
 )
 
 /** One delivery to the unlocked UI. Never replay a private link after re-entering the phone gate. */
@@ -163,6 +164,7 @@ class MainActivity : ComponentActivity() {
                     articleToken = articleToken,
                     beeQuick = intent.action == BeeWidget.NEW,
                     beeLocal = intent.action == BeeWidget.OPEN,
+                    beeTarget = intent.getIntExtra(BeeWidget.TARGET, 0).takeIf { it in 1..10 } ?: 0,
                 )
     }
 }
@@ -184,6 +186,7 @@ private fun RemoteControlApp(
     }
     val tab = Destination.valueOf(path.last())
     var beeQuick by remember { mutableLongStateOf(0L) }
+    var beeTarget by remember { mutableStateOf(0) }
     LaunchedEffect(tab) { if (tab != Destination.BEECOUNT) beeQuick = 0L }
     LaunchedEffect(activeParts) { if(Part.MUSIC in activeParts)LitzPlayer.restore(context) }
     val musicWindow = rememberSaveable(saver = MusicWindow.saver) { MusicWindow() }
@@ -243,6 +246,7 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
+            beeTarget = it.beeTarget
             beeQuick = when {
                 Part.BEECOUNT !in activeParts -> 0L
                 it.beeQuick -> it.serial
@@ -519,7 +523,7 @@ private fun RemoteControlApp(
                                     when (tab) {
                                         Destination.ABOUT -> About(open)
                                         Destination.BLOG -> BlogDesk(!behind,settings)
-                                        Destination.BEECOUNT -> site.litzs.pulse.beecount.BeeCountDesk(active = !behind, quickEntry = beeQuick)
+                                        Destination.BEECOUNT -> site.litzs.pulse.beecount.BeeCountDesk(active = !behind, quickEntry = beeQuick, quickTarget = beeTarget)
                                         Destination.INTERESTS -> site.litzs.pulse.interests.InterestDesk(
                                             active = !behind,
                                             shared = sharedText,
