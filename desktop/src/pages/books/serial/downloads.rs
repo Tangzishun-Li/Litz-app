@@ -20,7 +20,7 @@ impl Item {
         let book = s
             .book(&self.id)
             .filter(|b| b.added == self.added && !b.archived)?;
-        let url = &book.web.as_ref()?.list.get(self.index)?.1;
+        let (_, url) = book.chapter_target(self.index)?;
         if self.key != key(&self.id, url) {
             return None;
         }
@@ -38,6 +38,12 @@ pub(in crate::pages::books) struct Queue {
     bytes: u64,
 }
 impl Queue {
+    pub(in crate::pages::books) fn touches(&self, id: &str) -> bool {
+        self.pending
+            .iter()
+            .chain(self.failed.iter())
+            .any(|item| item.id == id)
+    }
     fn retry(&mut self) {
         self.pending.extend(std::mem::take(&mut self.failed));
     }
@@ -166,7 +172,10 @@ fn collect(s: &Shelf, picked: &BTreeSet<String>, range: &Range) -> Result<Vec<It
                 id: id.clone(),
                 added: b.added,
                 index,
-                key: key(id, &web.list[index].1),
+                key: key(
+                    id,
+                    b.chapter_target(index).ok_or("章节已变化，请重新核对")?.1,
+                ),
             });
         }
     }
@@ -305,7 +314,8 @@ impl Books {
         let now = now_ms();
         if let Some(fetch) = &d.current {
             let valid = fetch.entry.target(&self.shelf).is_some_and(|(b, _)| {
-                fetch.src.is_none() || enabled(b, &self.shelf.rules) == fetch.src.as_ref()
+                fetch.src.is_none()
+                    || b.chapter_source(fetch.entry.index, &self.shelf.rules) == fetch.src.as_ref()
             });
             let result = if valid {
                 fetch.job.poll()
@@ -354,7 +364,7 @@ impl Books {
             let src = if clear {
                 None
             } else {
-                Some(enabled(b, &self.shelf.rules)?.clone())
+                Some(b.chapter_source(next.index, &self.shelf.rules)?.clone())
             };
             Some((src, url.to_string()))
         });

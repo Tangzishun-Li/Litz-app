@@ -135,6 +135,19 @@ fn accept(
 }
 
 impl Books {
+    pub(super) fn caching_edition(&self, id: &str) -> bool {
+        self.shelf
+            .serial
+            .work
+            .as_ref()
+            .is_some_and(|q| q.touches(id))
+    }
+    pub(super) fn reset_tracking(b: &mut Book) {
+        b.track = Tracking {
+            paused: b.track.paused,
+            ..Default::default()
+        };
+    }
     pub(super) fn select_serial(&mut self, id: &str) {
         self.tab = Tab::Updates;
         self.tracker.tab = 1;
