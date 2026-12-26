@@ -33,7 +33,7 @@ internal fun GatewayEntry(open: (Destination) -> Unit) {
 @Composable
 internal fun GatewayDesk(settings: SettingsState, connect: () -> Unit) {
     val context = LocalContext.current
-    val revision by ServiceProfile.revision.collectAsState()
+    val revision by ServiceProfile.bindingRevision.collectAsState()
     val link = remember(context, settings.pairing, settings.servicesReady, settings.localOnly, revision) {
         GatewayLink.from(context, settings)
     }

@@ -396,6 +396,9 @@ pub(super) struct Report {
     pub device: Option<String>,
     #[serde(default)]
     pub grants: Option<Vec<String>>,
+    // Live server feature, never a grant or a persisted pairing receipt.
+    #[serde(default, skip_serializing)]
+    pub gateway_delivery: bool,
 }
 
 impl Report {

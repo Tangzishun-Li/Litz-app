@@ -1,11 +1,14 @@
 """Synthetic delivery snapshots. No host, credential file or socket is used."""
+from contextlib import closing
 import json
+import sqlite3
 import stat
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import gateway_delivery as delivery
+import manage
 import test_permissions
 from test_device_access import signed
 
@@ -110,6 +113,7 @@ class SnapshotTests(unittest.TestCase):
         raw = encode(service())
         for mode, owner, links, size, ok in (
                 (stat.S_IFREG | 0o400, 1, 1, len(raw), True),
+                (stat.S_IFREG | 0o600, 1, 1, len(raw), True),
                 (stat.S_IFIFO | 0o600, 1, 1, len(raw), False),
                 (stat.S_IFREG | 0o644, 1, 1, len(raw), False),
                 (stat.S_IFREG | 0o600, 2, 1, len(raw), False),
@@ -140,6 +144,69 @@ class AccessTests(unittest.TestCase):
         f.setUp()
         self.addCleanup(f.doCleanups)
         self.fixture = f
+
+    def test_optional_capability_requires_scoped_nas_and_does_not_change_grants(self):
+        f = self.fixture
+        base, _ = f.enroll(["monitor"])
+        nas, device = f.enroll(["monitor", "nas"])
+        _, issued = f.signed_link(test_permissions.field(action="issue"))
+        _, legacy = f.pair({"code": json.loads(issued)["code"]})
+        self.assertNotIn("gatewayDelivery", f.get(base)[1])
+        self.assertNotIn("gatewayDelivery", f.get(legacy["token"])[1])
+        with patch.object(f.app.delivery, "read") as read:
+            status, report = f.get(nas)
+            self.assertEqual(200, status)
+            self.assertIs(report.pop("gatewayDelivery"), True)
+            self.assertEqual(["monitor", "nas"], report["grants"])
+            self.assertEqual(device, report["device"])
+            # The old dispatcher's unknown-path fallback requires a phone signature.
+            self.assertEqual(401, f.send("/pulse-edge/gateway/unknown",
+                                         HTTP_AUTHORIZATION="Bearer " + nas)[0])
+            self.assertEqual(200, f.get(nas)[0])
+            read.assert_not_called()
+        self.assertEqual(200, f.link(v=2, action="revoke", device=device)[0])
+        self.assertEqual(401, f.get(nas)[0])
+
+    def test_phone_receipt_checked_once_and_rejected_after_revoke_or_rebind(self):
+        f = self.fixture
+        phone = f.app.phone["seoul"]
+        path = "/gateway/delivery"
+
+        def request():
+            headers = signed(f.phone, path, None, audience="seoul").headers
+            return {"HTTP_" + k.upper().replace("-", "_"): v for k, v in headers.items() if k.startswith("X-")}
+
+        def rebind():
+            # Even the same installation at the same origin gets a new binding generation.
+            code = manage.pair(f.root, replace=True)
+            self.assertTrue(f.app.phone["hub"].verify(signed(f.phone, "/device/activate", code.encode())))
+            return encode(service())
+
+        def replace_key():
+            with closing(sqlite3.connect(phone.db)) as db, db:
+                db.execute("UPDATE binding SET fingerprint=? WHERE id=1", ("0" * 64,))
+            return encode(service())
+
+        def revoke():
+            manage.revoke(f.root)
+            return encode(service())
+
+        with patch.object(f.app.delivery, "read", return_value=encode(service())) as read, patch.object(
+                phone, "verify", wraps=phone.verify) as verify:
+            once = request()
+            self.assertEqual(200, f.send("/pulse-edge" + path, **once)[0])
+            verify.assert_called_once()
+            self.assertEqual((401, b""), f.send("/pulse-edge" + path, **once))
+            read.assert_called_once()
+            for change in (rebind, replace_key, revoke):
+                with self.subTest(change=change.__name__):
+                    read.reset_mock()
+                    read.side_effect = change
+                    self.assertEqual((401, b""), f.send("/pulse-edge" + path, **request()))
+                    read.assert_called_once()
+                    rebind()
+                    read.side_effect = None
+                    self.assertEqual(200, f.send("/pulse-edge" + path, **request())[0])
 
     def test_actual_gateway_read_only_binding_nonce_and_grant(self):
         f = self.fixture

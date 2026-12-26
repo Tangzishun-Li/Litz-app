@@ -180,6 +180,8 @@ class Delivery:
         body = self.read()
         if auth:
             check(desktop_grants.authenticate(root, auth) == principal, 401)
+        else:
+            check(phone.still_bound(handler), 401)
         return body
 
     def read(self):

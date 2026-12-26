@@ -114,7 +114,9 @@ class GatewayStatusTest {
         assertEquals("north", ledger.actual(Transfer.AUDIO, 30))
         assertEquals("east", ledger.actual(Transfer.COVER, 30))
         assertNull(ledger.actual(Transfer.AUDIO, 90_011))
+        val deferred = ledger.capture()
         ledger.select("2", "song")
+        assertNull(ledger.begin(Transfer.COVER, "song", scope = deferred))
         val next = ledger.begin(Transfer.AUDIO, "song", "2")
         ledger.record(next, "east", 100)
         ledger.record(song, "north", 105)
@@ -185,7 +187,9 @@ class GatewayStatusTest {
                 .code(code).body((if (code == 204) "" else delivery).toResponseBody("application/json".toMediaType()))
                 .build()
         }.build()
-        val source = GatewayLink({ current }, delivery = true) { client.newCall(req) }
+        val source = GatewayLink({ current }, delivery = true, evidence = DeliveryLedger()) {
+            client.signedCall(PhoneIdentity.request(PhoneIdentity.EDGE, "/gateway/delivery"))
+        }
         assertTrue(source.read() is GatewayDelivery)
         for ((status, expected) in listOf(204 to DeliveryIssue.EMPTY, 409 to DeliveryIssue.OLDER,
             404 to GatewayIssue.UNSUPPORTED, 503 to DeliveryIssue.UNREADABLE, 403 to GatewayIssue.UNVERIFIED,
@@ -196,6 +200,103 @@ class GatewayStatusTest {
         code = 200
         current = false
         assertEquals(GatewayIssue.UNVERIFIED, source.read())
+    }
+
+    @Test fun signedDelivery503CannotReplayTheSameExchange() {
+        val request = Seoul.deliveryCall(ServiceProfile.routes).request()
+        val calls = AtomicInteger()
+        // Run the production network guard against a synthetic terminal interceptor.
+        // No socket is opened, even if the guard is accidentally removed.
+        val guard = SignedExchange(request)
+        val fixture = OkHttpClient.Builder().addInterceptor(guard).addInterceptor { chain ->
+            calls.incrementAndGet()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(503).header("Retry-After", "0").body("".toResponseBody()).build()
+        }.build()
+        fixture.newCall(request).execute().use {
+            assertEquals(503, it.code)
+            assertEquals("1", it.header("Retry-After"))
+        }
+        assertThrows(SignedExchangeRejected::class.java) {
+            fixture.newCall(request).execute().close()
+        }
+        assertEquals(1, calls.get())
+        val retry = Seoul.deliveryCall(ServiceProfile.routes).request()
+        assertEquals(request.url, retry.url)
+        assertNotEquals(request.header("X-Pulse-Nonce"), retry.header("X-Pulse-Nonce"))
+        assertNotEquals(request.header("X-Pulse-Sig"), retry.header("X-Pulse-Sig"))
+    }
+
+    @Test fun lateGatewayAndMediaCannotPublishOrClearAnotherBinding() {
+        var generation = 1L
+        val ledger = DeliveryLedger { generation }
+        val query = requireNotNull(ledger.startQuery(generation))
+        ledger.select("1", "same")
+        val old = ledger.capture()
+        val audio = ledger.begin(Transfer.AUDIO, "same", "1")
+        val save = ledger.begin(Transfer.SAVE)
+        val book = ledger.begin(Transfer.BOOK)
+        generation++
+        ledger.select("2", "same")
+        for (kind in Transfer.entries) {
+            val active = requireNotNull(ledger.begin(kind, "same", "2"))
+            ledger.record(active, "east", 100)
+        }
+        val active = requireNotNull(ledger.startQuery(generation))
+        assertEquals(DeliveryIssue.OLDER, ledger.finishQuery(query, GatewayIssue.UNVERIFIED, true))
+        assertNull(ledger.startQuery(generation - 1))
+        ledger.record(audio, "north", 110)
+        ledger.record(save, "north", 110)
+        ledger.denied(book)
+        assertNull(ledger.begin(Transfer.SAVE, scope = old))
+        assertNull(ledger.begin(Transfer.COVER, "same", scope = old))
+        for (kind in Transfer.entries) assertEquals("east", ledger.actual(kind, 120))
+        assertTrue(ledger.finishQuery(active, DeliveryParser.parse(delivery), true) is GatewayDelivery)
+        val older = requireNotNull(ledger.startQuery(generation))
+        val newer = requireNotNull(ledger.startQuery(generation))
+        assertEquals(DeliveryIssue.OLDER, ledger.finishQuery(older, GatewayIssue.UNVERIFIED, true))
+        assertEquals("east", ledger.actual(Transfer.BOOK, 120))
+        assertEquals(GatewayIssue.UNVERIFIED, ledger.finishQuery(newer, GatewayIssue.UNVERIFIED, true))
+        for (kind in Transfer.entries) assertNull(ledger.actual(kind, 120))
+    }
+
+    @Test fun lateBookSuccessAndDenialCannotAffectNewBinding(): Unit = runBlocking {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        for (status in listOf(200, 401, 403)) {
+            val binding = AtomicInteger(1)
+            val ledger = DeliveryLedger { binding.get().toLong() }
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val bytes = byteArrayOf(1, 2, 3)
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+                    .code(status).header("X-Litz-Book-Route", "north").body(bytes.toResponseBody()).build()
+            }.build()
+            val net = LibraryNet(client = client, evidence = ledger)
+            val target = File.createTempFile("late-book-", ".part", dir)
+            try {
+                target.writeBytes(bytes)
+                val ref = BlobId.identify(target)
+                target.writeBytes(byteArrayOf())
+                val pending = async(Dispatchers.IO) {
+                    runCatching { net.download(ref, target, "下载", observe = true) }.exceptionOrNull()
+                }
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                binding.incrementAndGet()
+                ledger.record(ledger.begin(Transfer.BOOK), "east", 10)
+                ledger.record(ledger.begin(Transfer.SAVE), "east", 10)
+                release.countDown()
+                assertTrue(pending.await() is LibraryIssue)
+                assertEquals(0L, target.length())
+                assertEquals("east", ledger.actual(Transfer.BOOK, 20))
+                assertEquals("east", ledger.actual(Transfer.SAVE, 20))
+            } finally {
+                release.countDown()
+                target.delete()
+            }
+        }
     }
 
     @Test fun businessTabSurvivesOldGatewayAndManualRecovery() {

@@ -3,15 +3,25 @@ use super::*;
 use crate::pages::music::delivery as evidence;
 
 const OLDER: &str = "已拒绝迟到或回退的业务清单，请刷新";
+pub(super) const DENIED: &str = "业务线路权限或服务已变化，请返回设备刷新授权";
 const LIMIT: usize = 64 * 1024;
 const MAX_TIME: i64 = 253_402_300_799;
+
+// A downgraded server may send a phone challenge for an unknown path.
+// Only the established desktop endpoint can confirm revocation.
+fn denial(summary: Result<Report>) -> &'static str {
+    match summary {
+        Err(net::REVOKED) => net::REVOKED,
+        _ => DENIED,
+    }
+}
 
 pub(super) async fn read(keys: &Credentials) -> Result<Snapshot> {
     let mut response = net::send(keys.delivery_request()?).await?;
     match response.status().as_u16() {
         200 => (),
         204 => return Err("暂无业务线路数据"),
-        401 | 403 => return Err(net::REVOKED),
+        401 | 403 => return Err(denial(keys.fetch().await)),
         404 | 405 | 501 => return Err("旧网关尚未提供业务线路，可单独查看网关与容器"),
         409 => return Err(OLDER),
         502 | 503 => return Err("业务快照暂不可读，请稍后刷新"),
@@ -463,6 +473,49 @@ mod tests {
         panel.live = false;
         panel.close();
         assert!(panel.receive(sample()).is_err());
+    }
+
+    #[test]
+    fn old_nas_grant_never_probes_delivery_or_loses_monitor_credentials() {
+        let mut store = Store::memory();
+        set_read_for_test(&mut store, "https://north.invalid", Some(&"r".repeat(43)));
+        let mut devices = Devices::default();
+        devices.restore(&mut store).unwrap();
+        let mut summary = serde_json::json!({
+            "version": 1, "generatedAt": now(), "device": "a".repeat(16),
+            "grants": ["monitor", "nas"]
+        });
+        let report: Report = serde_json::from_value(summary.clone()).unwrap();
+        report.checked().unwrap();
+        assert!(!report.gateway_delivery);
+        assert_eq!(denial(Ok(report.clone())), DENIED);
+        assert_eq!(denial(Err(net::INVALID)), DENIED);
+        assert_eq!(denial(Err(net::REVOKED)), net::REVOKED);
+        devices.apply(&mut store, report).unwrap();
+        devices.insights.go(View::Nas);
+        devices.insights.queue(Request::Delivery);
+        assert!(matches!(devices.insights.pending, Some(Request::Nas)));
+        assert!(!devices.insights.delivery.live);
+        assert!(!devices.revoked && devices.read.is_some());
+        assert!(store.secret(READ_KEY).is_some());
+
+        summary["gatewayDelivery"] = serde_json::json!(true);
+        let mut report: Report = serde_json::from_value(summary).unwrap();
+        devices.apply(&mut store, report.clone()).unwrap();
+        devices.insights.queue(Request::Delivery);
+        assert!(matches!(devices.insights.pending, Some(Request::Delivery)));
+        let cached: Report = serde_json::from_value(serde_json::to_value(&report).unwrap()).unwrap();
+        assert!(!cached.gateway_delivery);
+        devices.apply(&mut store, cached).unwrap();
+        assert!(devices.insights.pending.is_none());
+        assert!(!devices.insights.delivery.showing);
+        assert!(store.secret(READ_KEY).is_some());
+
+        report.grants = Some(vec!["monitor".into()]);
+        devices.apply(&mut store, report).unwrap();
+        devices.insights.queue(Request::Delivery);
+        assert!(devices.insights.pending.is_none());
+        assert!(!devices.insights.delivery.live);
     }
 
     #[test]

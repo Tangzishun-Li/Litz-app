@@ -184,6 +184,8 @@ class Gateway:
                 data.pop("rssUnread", None)
             data["device"] = principal.device
             data["grants"] = list(principal.grants)
+            if principal.allows("nas"):
+                data["gatewayDelivery"] = True
         # A token could have been rotated while the optional RSS service was busy.
         check(desktop_grants.authenticate(self.root, auth) == principal, 401)
         return result(start, 200, data)
@@ -326,6 +328,9 @@ class Gateway:
         audience="hub" if prefix=="pulse" else "seoul"
         path="/"+suffix
         handler=SimpleNamespace(headers=headers(env),command=method,path=path,rfile=env["wsgi.input"])
+        if audience == "seoul" and path == "/gateway/delivery":
+            body = self.delivery.authorized(env, handler, self.root, self.phone[audience], secure_entry(env))
+            return result(start, 204 if body is None else 200, body)
         if audience=="seoul" and path.startswith("/ops/"):
             return self.ops_route(env,start,handler,path,method)
         if audience=="seoul" and (path in WORKER or path == "/agent/audio") and method=="POST":
@@ -348,9 +353,6 @@ class Gateway:
             code,data=library_store.route(self.root,path.replace("/copy/","/",1),method,
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
-        if audience == "seoul" and path == "/gateway/delivery":
-            body = self.delivery.authorized(env, handler, self.root, self.phone[audience], secure_entry(env))
-            return result(start, 204 if body is None else 200, body)
         check(self.phone[audience].verify(handler),401)
         if audience == "seoul" and path == "/gateway/status":
             check(method == "GET", 405)

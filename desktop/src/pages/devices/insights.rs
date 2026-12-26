@@ -235,10 +235,10 @@ pub(super) struct Insights {
     metric: usize,
     range: usize,
     ops_metric: usize,
+    delivery: delivery::Panel,
     selected: Option<i64>,
     by_service: bool,
     nas: Option<Nas>,
-    delivery: delivery::Panel,
     costs: Option<(String, Costs)>,
     sort_cpu: bool,
 }
@@ -293,8 +293,16 @@ impl Insights {
             }
         }
         let grants = r.grants.clone().unwrap_or_default();
-        let live = keys.is_some() && r.device.is_some() && r.allows("nas");
-        if self.delivery.live && !live {
+        let live = matches!(keys, Some(Credentials::Read { .. }))
+            && r.device.is_some()
+            && r.allows("nas")
+            && r.gateway_delivery;
+        if live && !self.delivery.live {
+            crate::pages::music::delivery::authorize();
+        } else if self.delivery.live && !live {
+            if self.delivery.showing {
+                self.cancel();
+            }
             crate::pages::music::delivery::invalidate();
         }
         self.delivery.live = live;
@@ -359,6 +367,11 @@ impl Insights {
         true
     }
     fn queue(&mut self, r: Request) {
+        if matches!(r, Request::Delivery)
+            && !(self.delivery.live && self.allows("nas") && self.view == View::Nas)
+        {
+            return;
+        }
         self.cancel();
         if matches!(r, Request::Delivery) {
             self.delivery.begin();
@@ -425,6 +438,12 @@ impl Insights {
                 Err(net::REVOKED) => {
                     return Err(net::REVOKED);
                 }
+                Err(delivery::DENIED) => {
+                    self.delivery.close();
+                    self.delivery.live = false;
+                    crate::pages::music::delivery::invalidate();
+                    self.error = Some(delivery::DENIED);
+                }
                 Err(e) => {
                     self.error = Some(e);
                     if self.task_summary {
@@ -488,12 +507,12 @@ impl Insights {
                     self.save(cx.store);
                 }
                 Ok(Response::Nas(data)) => self.nas = Some(data),
+                Ok(Response::Costs(id, costs)) => self.costs = Some((id, costs)),
                 Ok(Response::Delivery(data)) => {
                     if self.view == View::Nas && self.delivery.live && self.delivery.showing {
                         self.error = self.delivery.receive(data).err();
                     }
                 }
-                Ok(Response::Costs(id, costs)) => self.costs = Some((id, costs)),
             }
         }
         let p = &self.cache.prefs;

@@ -163,7 +163,7 @@ impl Offline {
         self.total_bytes = Arc::default();
         let total = self.total_bytes.clone();
         self.id = t.id.clone();
-        self.receipt = None;
+        self.receipt = Some(delivery::Proof::saving());
         self.job = Some(Job::run(move |stop| {
             let root = path.parent().ok_or(DISK)?;
             fs::create_dir_all(root).map_err(|_| DISK)?;
@@ -232,7 +232,9 @@ impl Offline {
                 return Err(DISK);
             }
             temp.persist_noclobber(path).map_err(|_| DISK)?;
-            self.receipt = Some(delivery::Proof::saved(route));
+            if let Some(receipt) = &self.receipt {
+                receipt.record(delivery::Kind::Save, route);
+            }
             Ok(())
         }))
     }

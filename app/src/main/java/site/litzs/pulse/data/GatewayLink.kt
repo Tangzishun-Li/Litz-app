@@ -19,26 +19,28 @@ internal fun interface GatewaySource {
 internal class GatewayLink(
     private val current: suspend () -> Boolean,
     private val delivery: Boolean = false,
+    private val evidence: DeliveryLedger = deliveryEvidence,
     private val request: () -> Call,
 ) : GatewaySource {
-    override suspend fun read(): GatewayResult = withContext(Dispatchers.IO) {
-        try {
-            if (!current()) return@withContext GatewayIssue.UNVERIFIED
-            currentCoroutineContext().ensureActive()
-            val result = await(request())
-            currentCoroutineContext().ensureActive()
-            when {
-                !current() -> GatewayIssue.UNVERIFIED
-                result == GatewayIssue.UNVERIFIED -> result.also { deliveryEvidence.reset() }
-                result is GatewayDelivery && !accept(result) -> DeliveryIssue.OLDER
-                else -> result
+    private val binding = evidence.binding()
+
+    override suspend fun read(): GatewayResult {
+        val start = evidence.startQuery(binding) ?: return GatewayIssue.UNVERIFIED
+        return withContext(Dispatchers.IO) {
+            try {
+                if (!current() || binding != evidence.binding()) return@withContext GatewayIssue.UNVERIFIED
+                currentCoroutineContext().ensureActive()
+                val result = await(request())
+                currentCoroutineContext().ensureActive()
+                if (!current() || binding != evidence.binding()) return@withContext GatewayIssue.UNVERIFIED
+                evidence.finishQuery(start, result, delivery)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                GatewayIssue.OFFLINE
+            } catch (_: Exception) {
+                GatewayIssue.UNVERIFIED
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: IOException) {
-            GatewayIssue.OFFLINE
-        } catch (_: Exception) {
-            GatewayIssue.UNVERIFIED
         }
     }
 
@@ -69,18 +71,6 @@ internal class GatewayLink(
     companion object {
         private const val LIMIT = 256L * 1024
 
-        private var generation = -1L
-        private var order = DeliveryOrder()
-
-        @Synchronized private fun accept(snapshot: GatewayDelivery): Boolean {
-            val current = ServiceProfile.revision.value
-            if (generation != current) {
-                generation = current
-                order = DeliveryOrder()
-            }
-            return order.accept(snapshot)
-        }
-
         fun from(context: Context, settings: SettingsState, delivery: Boolean = false): GatewayLink? {
             val profile = settings.pairing ?: return null
             if (settings.localOnly || !settings.servicesReady || !Seoul.supports(profile)) return null
@@ -90,7 +80,7 @@ internal class GatewayLink(
             return GatewayLink({
                 Part.DEVICES.enabled(app) && repo.registered() && repo.current().let {
                     it.servicesReady && !it.localOnly && it.pairing == profile
-                } && routes === ServiceProfile.routes && profile.url.trimEnd('/') == routes.hub
+                } && routes == ServiceProfile.routes && profile.url.trimEnd('/') == routes.hub
             }, delivery) { if (delivery) Seoul.deliveryCall(routes) else Seoul.gatewayCall(routes) }
         }
 

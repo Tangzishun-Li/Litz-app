@@ -44,19 +44,29 @@ internal data class BlobId(val id: String, val size: Long) {
 internal class LibraryNet(
     val server: String = PhoneIdentity.EDGE,
     client: OkHttpClient? = null,
+    private val evidence: DeliveryLedger = deliveryEvidence,
     private val notice: (String) -> Unit = {},
 ) {
+    private val binding = evidence.binding()
+    fun checkBinding() {
+        if (binding != evidence.binding() || server != PhoneIdentity.EDGE)
+            throw LibraryIssue("书库连接已变化，请重新核对")
+    }
+
     private val http by lazy { (client ?: OkHttpClient()).newBuilder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(10,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build() }
     private val block = 512 * 1024
     private suspend fun call(path: String, body: ByteArray? = null): ByteArray {
         currentCoroutineContext().ensureActive()
+        checkBinding()
         val req = PhoneIdentity.request(server,"/library/"+path,body)
-        return http.newCall(req).execute().use { res ->
+        return http.signedCall(req).execute().use { res ->
+            checkBinding()
             if (res.code != 200) throw LibraryHttp(res.code)
             val data = res.peekBody(block+1L).bytes()
             require(data.size in 1..block)
+            checkBinding()
             data
         }
     }
@@ -104,26 +114,16 @@ internal class LibraryNet(
                 }
                 return ref
             } catch (e: IOException) {
-                if (e is LibraryHttp && e.status !in listOf(409,502,503,504) || ++attempts > 2) throw e
+                if (e is SignedExchangeRejected || e is LibraryIssue ||
+                    e is LibraryHttp && e.status !in listOf(409,502,503,504) || ++attempts > 2) throw e
                 delay(650L*attempts)
             }
         }
     }
     private class Chunk(val bytes: ByteArray, val route: String?)
 
-    // OkHttp can follow up a 503 with Retry-After: 0 even when connection retries
-    // are disabled. One signature authorizes exactly one network exchange.
     private suspend fun receive(req: Request, expected: Int): Chunk = suspendCancellableCoroutine { wait ->
-        val sent = java.util.concurrent.atomic.AtomicBoolean()
-        val call = http.newBuilder().cache(null).addNetworkInterceptor { chain ->
-            val wire = chain.request()
-            if (wire.url != req.url || wire.method != "GET" || wire.header("Authorization") != null)
-                throw LibraryIssue("书库地址已变化，请核对原绑定服务")
-            if (!sent.compareAndSet(false, true)) throw LibraryHttp(421)
-            val response = chain.proceed(wire)
-            if (response.code == 503 || response.code == 408)
-                response.newBuilder().header("Retry-After", "1").build() else response
-        }.build().newCall(req)
+        val call = http.signedCall(req)
         wait.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = wait.resumeWith(Result.failure(e))
@@ -157,8 +157,7 @@ internal class LibraryNet(
                 return receive(req, size)
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
-                if (e is LibraryHttp && e.status in listOf(401, 403)) deliveryEvidence.reset()
-                if (e is LibraryIssue || e is javax.net.ssl.SSLException ||
+                if (e is SignedExchangeRejected || e is LibraryIssue || e is javax.net.ssl.SSLException ||
                     e is LibraryHttp && e.status !in listOf(500, 502, 503, 504) || ++failures > 2) throw e
                 delay(350L * failures)
             }
@@ -167,16 +166,15 @@ internal class LibraryNet(
 
     suspend fun download(ref: BlobId, file: File, label: String, observe: Boolean = false,
                          allowed: () -> Unit = {}) {
-        val revision = ServiceProfile.revision.value
+        val start = evidence.capture()
         val context = currentCoroutineContext()
         fun guard() {
             context.ensureActive()
-            if (revision != ServiceProfile.revision.value || server != PhoneIdentity.EDGE)
-                throw LibraryIssue("书库连接已变化，请重新核对")
+            checkBinding()
             allowed()
         }
         guard()
-        val ticket = if (observe) deliveryEvidence.begin(Transfer.BOOK) else null
+        val ticket = if (observe) evidence.begin(Transfer.BOOK, scope = start) else null
         var lastRoute: String? = null
         require(file.parentFile!!.usableSpace > ref.size + (32L shl 20))
         var offset = if (file.isFile) file.length() else 0L
@@ -186,8 +184,14 @@ internal class LibraryNet(
         }
         FileOutputStream(file,true).use { dst ->
             while (offset < ref.size) {
-                val part = chunk("/library/get/"+ref.id+"/"+(offset/block),
-                    minOf(ref.size-offset, block.toLong()).toInt(), ::guard)
+                val part = try {
+                    chunk("/library/get/"+ref.id+"/"+(offset/block),
+                        minOf(ref.size-offset, block.toLong()).toInt(), ::guard)
+                } catch (error: LibraryHttp) {
+                    guard()
+                    if (error.status == 401 || error.status == 403) evidence.denied(ticket)
+                    throw error
+                }
                 guard()
                 dst.write(part.bytes)
                 lastRoute = part.route
@@ -201,6 +205,6 @@ internal class LibraryNet(
             throw LibraryIssue("文件校验失败，请重新下载")
         }
         guard()
-        deliveryEvidence.record(ticket, lastRoute)
+        evidence.record(ticket, lastRoute)
     }
 }

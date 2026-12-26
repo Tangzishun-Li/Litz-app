@@ -127,7 +127,7 @@ impl Insights {
                         self.queue(Request::Delivery);
                     }
                 } else {
-                    quiet(ui, "查看业务线路前，请返回设备刷新授权");
+                    quiet(ui, "网关尚未声明支持业务线路，请返回设备刷新或继续查看网关与容器。");
                 }
             });
         }

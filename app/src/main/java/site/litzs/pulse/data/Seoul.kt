@@ -48,10 +48,10 @@ internal object Seoul {
     internal fun desktopCall(request: okhttp3.Request) = post.newCall(request)
 
     internal fun deliveryCall(routes: ServiceRoutes) =
-        post.newCall(PhoneIdentity.request(routes.edge, "/gateway/delivery"))
+        post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/delivery"))
 
     internal fun gatewayCall(routes: ServiceRoutes) =
-        post.newCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
+        post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
 
     private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

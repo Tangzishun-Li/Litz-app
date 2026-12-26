@@ -307,7 +307,8 @@ internal object PhoneAudio {
         } finally {image.recycle()}
     }
 
-    private suspend fun songArt(c:Context,t:Track,small:Boolean,network:Boolean):File? = withContext(Dispatchers.IO) {
+    private suspend fun songArt(c:Context,t:Track,small:Boolean,network:Boolean,
+                                start: DeliveryLedger.Scope = deliveryEvidence.capture()):File? = withContext(Dispatchers.IO) {
         try {
             if(!Part.MUSIC.enabled(c))return@withContext null
             localArt(c,t)?.let {return@withContext it}
@@ -317,7 +318,8 @@ internal object PhoneAudio {
             if(!t.onNas || t.key!="nas-"+digest(t.document))return@withContext null
             val candidates=ids(t)
             if(candidates.isEmpty())return@withContext null
-            val proof = if (network && !small && Part.DEVICES.enabled(c)) deliveryEvidence.begin(Transfer.COVER, t.key) else null
+            val proof = if (network && !small && Part.DEVICES.enabled(c))
+                deliveryEvidence.begin(Transfer.COVER, t.key, scope = start) else null
             remoteArt(c,owner(t),candidates,small,network && !offline(c,t).isFile,proof) {
                 val preferred=LitzPlayer.route.value.takeIf {LitzPlayer.state.value.track?.key==t.key}
                 NasAccess.resolve(c,t,preferred).also {it.verifyRecording(t)}
@@ -569,7 +571,10 @@ internal object PhoneAudio {
         ListeningLibrary.local(c,t,true)
     }
     private val copying=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    suspend fun save(c:Context,t:Track,progress:(Long)->Unit={})=withContext(Dispatchers.IO) {
+    suspend fun save(c:Context,t:Track,progress:(Long)->Unit={}) =
+        save(c, t, progress, deliveryEvidence.capture())
+
+    private suspend fun save(c:Context,t:Track,progress:(Long)->Unit,start:DeliveryLedger.Scope)=withContext(Dispatchers.IO) {
         require(Part.MUSIC.enabled(c) && copying.add(t.key)){"已有任务或音乐模块已关闭"}
         try {
             when {
@@ -578,7 +583,7 @@ internal object PhoneAudio {
                 }
                 t.onNas->{
                     MusicRoutes.ensureNetwork(c)
-                    val ticket = if (Part.DEVICES.enabled(c)) deliveryEvidence.begin(Transfer.SAVE) else null
+                    val ticket = if (Part.DEVICES.enabled(c)) deliveryEvidence.begin(Transfer.SAVE, scope = start) else null
                     val api=NasAccess.resolve(c,t)
                     api.verifyRecording(t)
                     val request = api.stream(t)

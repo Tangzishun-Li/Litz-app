@@ -31,38 +31,65 @@ pub fn header(headers: &reqwest::header::HeaderMap, cover: bool) -> Option<Strin
 }
 
 type Receipt = Mutex<Option<(String, Instant)>>;
-static PLAYING: Mutex<Weak<Proof>> = Mutex::new(Weak::new());
-static SAVED: Mutex<Weak<Proof>> = Mutex::new(Weak::new());
+static ACCESS: Mutex<Option<Access>> = Mutex::new(None);
+
+// Each live NAS authorization owns a fresh generation. No token or origin
+// travels with the media worker, and finishing a job cannot start a session.
+#[derive(Default)]
+struct Access {
+    generation: Arc<()>,
+    playing: Weak<Proof>,
+    saved: Weak<Proof>,
+}
+
+impl Access {
+    fn start(&mut self, track: Option<&str>) -> Arc<Proof> {
+        let proof = Arc::new(Proof {
+            generation: Arc::downgrade(&self.generation),
+            track: track.unwrap_or_default().into(),
+            ..Default::default()
+        });
+        if track.is_some() {
+            self.playing = Arc::downgrade(&proof);
+        } else {
+            self.saved = Arc::downgrade(&proof);
+        }
+        proof
+    }
+}
+
+pub fn authorize() {
+    if let Ok(mut access) = ACCESS.lock() {
+        *access = Some(Access::default());
+    }
+}
 
 #[derive(Default)]
 pub struct Proof {
+    generation: Weak<()>,
     track: String,
     audio: Receipt,
     cover: Receipt,
 }
 impl Proof {
-    pub fn playing(track: &str) -> Arc<Self> {
-        let owner = Arc::new(Self {
-            track: track.into(),
-            ..Default::default()
-        });
-        if let Ok(mut current) = PLAYING.lock() {
-            *current = Arc::downgrade(&owner);
-        }
-        owner
+    fn start(track: Option<&str>) -> Arc<Self> {
+        ACCESS
+            .lock()
+            .ok()
+            .and_then(|mut state| state.as_mut().map(|access| access.start(track)))
+            .unwrap_or_default()
     }
 
-    pub fn saved(route: Option<String>) -> Arc<Self> {
-        let owner = Arc::new(Self::default());
-        owner.record(Kind::Save, route);
-        if let Ok(mut current) = SAVED.lock() {
-            *current = Arc::downgrade(&owner);
-        }
-        owner
+    pub fn playing(track: &str) -> Arc<Self> {
+        Self::start(Some(track))
+    }
+
+    pub fn saving() -> Arc<Self> {
+        Self::start(None)
     }
 
     pub fn for_cover(track: &str) -> Option<Weak<Self>> {
-        let owner = PLAYING.lock().ok()?.upgrade()?;
+        let owner = ACCESS.lock().ok()?.as_ref()?.playing.upgrade()?;
         (owner.track == track).then(|| Arc::downgrade(&owner))
     }
 
@@ -74,6 +101,9 @@ impl Proof {
     }
 
     pub fn record(&self, kind: Kind, id: Option<String>) {
+        if self.generation.upgrade().is_none() {
+            return;
+        }
         if let Ok(mut slot) = self.slot(kind).lock() {
             *slot = id.filter(|v| valid(v)).map(|v| (v, Instant::now()));
         }
@@ -81,20 +111,19 @@ impl Proof {
 }
 
 pub fn invalidate() {
-    for slot in [&PLAYING, &SAVED] {
-        if let Ok(mut current) = slot.lock() {
-            *current = Weak::new();
-        }
+    if let Ok(mut access) = ACCESS.lock() {
+        *access = None;
     }
 }
 
 pub fn actual(kind: Kind) -> Option<String> {
-    let current = if matches!(kind, Kind::Save) {
-        &SAVED
+    let state = ACCESS.lock().ok()?;
+    let access = state.as_ref()?;
+    let owner = if matches!(kind, Kind::Save) {
+        access.saved.upgrade()?
     } else {
-        &PLAYING
+        access.playing.upgrade()?
     };
-    let owner = current.lock().ok()?.upgrade()?;
     let receipt = owner.slot(kind).lock().ok()?;
     let (name, at) = receipt.as_ref()?;
     (at.elapsed() <= Duration::from_secs(90)).then(|| name.clone())
@@ -103,12 +132,37 @@ pub fn actual(kind: Kind) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_media_and_offline_commit_cannot_publish_to_a_new_binding() {
+        let mut first = Access::default();
+        let song = first.start(Some("same"));
+        let save = first.start(None);
+        drop(first);
+        let mut second = Access::default();
+        let current = second.start(Some("same"));
+        let saved = second.start(None);
+        current.record(Kind::Audio, Some("east".into()));
+        saved.record(Kind::Save, Some("east".into()));
+        song.record(Kind::Audio, Some("north".into()));
+        song.record(Kind::Cover, Some("north".into()));
+        save.record(Kind::Save, Some("north".into()));
+        assert!(song.audio.lock().unwrap().is_none());
+        assert!(song.cover.lock().unwrap().is_none());
+        assert!(save.audio.lock().unwrap().is_none());
+        for item in [second.playing, second.saved] {
+            let owner = item.upgrade().unwrap();
+            assert_eq!(owner.audio.lock().unwrap().as_ref().unwrap().0, "east");
+        }
+    }
+
     #[test]
     fn concurrent_cover_and_old_song_do_not_supply_the_audio_route() {
         let old = Arc::new(Proof::default());
         let late = Arc::downgrade(&old);
         drop(old);
-        let current = Proof::default();
+        let mut access = Access::default();
+        let current = access.start(Some("current"));
         let mut fields = reqwest::header::HeaderMap::new();
         fields.insert("x-litz-cover-route", "east".parse().unwrap());
         current.record(Kind::Cover, header(&fields, true));

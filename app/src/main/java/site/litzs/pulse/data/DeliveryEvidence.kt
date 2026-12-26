@@ -25,9 +25,16 @@ internal enum class Transfer(val header: String) {
 }
 
 /** Memory only. A ticket belongs to one operation, never to a URL, a cache key or a song title. */
-internal class DeliveryLedger {
-    class Ticket(val kind: Transfer, val profile: Long, val nas: Long, val modules: Int)
+internal class DeliveryLedger(val binding: () -> Long = { ServiceProfile.bindingRevision.value }) {
+    class Scope(val binding: Long, val modules: Int, val nas: Long, val epoch: Long, val occurrence: Long)
+    class Ticket(val kind: Transfer, val scope: Scope)
+    private var epoch = 0L
+    private var query: Scope? = null
+    private var orderBinding = -1L
+    private var order = DeliveryOrder()
     private var playing: Pair<String, String>? = null
+    private var playingBinding = -1L
+    private var occurrence = 0L
     private val tickets = mutableMapOf<Transfer, Ticket>()
     private val observed = mutableMapOf<Transfer, Pair<String, Long>>()
 
@@ -35,6 +42,8 @@ internal class DeliveryLedger {
         val next = if (entry == null || key == null) null else entry to key
         if (!restart && playing == next) return
         playing = next
+        playingBinding = binding()
+        occurrence++
         clear(Transfer.AUDIO)
         clear(Transfer.COVER)
     }
@@ -45,20 +54,52 @@ internal class DeliveryLedger {
     }
 
     @Synchronized fun reset() {
+        epoch++
+        query = null
         tickets.clear()
         observed.clear()
     }
 
-    @Synchronized fun begin(kind: Transfer, key: String? = null, entry: String? = null): Ticket? {
+    @Synchronized fun capture() = Scope(binding(), Part.revision.value, NasAccess.changes.value, epoch, occurrence)
+
+    private fun current(scope: Scope, music: Boolean) = scope.epoch == epoch && scope.binding == binding() &&
+        scope.modules == Part.revision.value && (!music || scope.nas == NasAccess.changes.value)
+
+    @Synchronized fun startQuery(expected: Long): Scope? =
+        capture().takeIf { it.binding == expected }?.also { query = it }
+
+    @Synchronized fun finishQuery(start: Scope, result: GatewayResult, delivery: Boolean): GatewayResult {
+        if (query !== start || !current(start, false))
+            return if (delivery) DeliveryIssue.OLDER else GatewayIssue.INVALID
+        query = null
+        if (result == GatewayIssue.UNVERIFIED) reset()
+        if (result is GatewayDelivery) {
+            if (orderBinding != start.binding) {
+                orderBinding = start.binding
+                order = DeliveryOrder()
+            }
+            if (!order.accept(result)) return DeliveryIssue.OLDER
+        }
+        return result
+    }
+
+    @Synchronized fun begin(kind: Transfer, key: String? = null, entry: String? = null,
+                            scope: Scope = capture()): Ticket? {
+        if (!current(scope, kind != Transfer.BOOK)) return null
+        if ((kind == Transfer.AUDIO || kind == Transfer.COVER) &&
+            (playingBinding != scope.binding || scope.occurrence != occurrence)) return null
         if (kind == Transfer.AUDIO && (entry == null || key == null || playing != (entry to key))) return null
         if (kind == Transfer.COVER && (key == null || key != playing?.second)) return null
         clear(kind)
-        return Ticket(kind, ServiceProfile.revision.value, NasAccess.changes.value, Part.revision.value).also { tickets[kind] = it }
+        return Ticket(kind, scope).also { tickets[kind] = it }
     }
 
     private fun current(ticket: Ticket) = tickets[ticket.kind] === ticket &&
-        ticket.profile == ServiceProfile.revision.value && ticket.modules == Part.revision.value &&
-        (ticket.kind == Transfer.BOOK || ticket.nas == NasAccess.changes.value)
+        current(ticket.scope, ticket.kind != Transfer.BOOK)
+
+    @Synchronized fun denied(ticket: Ticket?) {
+        if (ticket != null && current(ticket)) reset()
+    }
 
     @Synchronized fun record(ticket: Ticket?, route: String?, now: Long = SystemClock.elapsedRealtime()) {
         if (ticket == null || !current(ticket)) return
