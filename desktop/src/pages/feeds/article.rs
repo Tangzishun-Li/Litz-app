@@ -2,6 +2,18 @@ use super::*;
 use egui::{Align, Layout, Pos2, Rect, Sense};
 use std::collections::HashMap;
 
+const MIN_WIDTH: f32 = 380.;
+const MAX_WIDTH: f32 = 2560.;
+
+fn article_width(prefs: &state::Preferences, available: f32) -> f32 {
+    let available = available.max(1.);
+    if prefs.fit_width {
+        available
+    } else {
+        prefs.width.clamp(MIN_WIDTH, MAX_WIDTH).min(available)
+    }
+}
+
 pub(super) fn type_controls(ui: &mut Ui, prefs: &mut state::Preferences) -> bool {
     let mut changed = ui
         .add(egui::Slider::new(&mut prefs.font, 14.0..=34.).text("字号"))
@@ -9,8 +21,17 @@ pub(super) fn type_controls(ui: &mut Ui, prefs: &mut state::Preferences) -> bool
     changed |= ui
         .add(egui::Slider::new(&mut prefs.spacing, 1.1..=2.2).text("行距"))
         .changed();
+    ui.separator();
+    changed |= ui.checkbox(&mut prefs.fit_width, "适应窗口宽度").changed();
     changed |= ui
-        .add(egui::Slider::new(&mut prefs.width, 380.0..=1060.).text("行宽"))
+        .add_enabled(
+            !prefs.fit_width,
+            egui::Slider::new(&mut prefs.width, MIN_WIDTH..=MAX_WIDTH)
+                .fixed_decimals(0)
+                .suffix(" px")
+                .text("正文宽度"),
+        )
+        .on_hover_text("拖动滑块或点击数值输入宽度。窗口较窄时自动收缩。")
         .changed();
     changed
 }
@@ -30,6 +51,7 @@ pub(super) struct Reader {
     status: String,
     seek: Option<f32>,
     extent: f32,
+    layout_width: Option<f32>,
     fraction: f32,
     saved: i64,
     find: Option<String>,
@@ -61,6 +83,7 @@ impl Reader {
             status: String::new(),
             seek: Some(entry.progress),
             extent: 0.,
+            layout_width: None,
             fraction: entry.progress,
             saved: now_ms(),
             find: None,
@@ -822,7 +845,9 @@ impl Feeds {
                 });
                 ui.menu_button("Aa", |ui| {
                     self.dirty |= type_controls(ui, prefs);
-                });
+                })
+                .response
+                .on_hover_text("字号、行距与正文宽度");
                 if ui
                     .button(if row.starred { "★" } else { "☆" })
                     .on_hover_text(if row.starred {
@@ -891,6 +916,18 @@ impl Feeds {
         let mut first = None;
         let speaking_jump = r.speech.jump();
         let w = ui.available_width();
+        let width = article_width(prefs, w - 64.);
+        // Reflow changes the document height. Keep the existing reading fraction
+        // through the layout pass, without overriding a search or speech jump.
+        if r.layout_width
+            .replace(width)
+            .is_some_and(|old| old != width)
+            && !r.goto
+            && speaking_jump.is_none()
+            && r.seek.is_none()
+        {
+            r.seek = Some(r.fraction);
+        }
         let content = surface(ui)
             .show(ui, |ui| {
                 let mut scroll = ScrollArea::vertical()
@@ -902,7 +939,7 @@ impl Feeds {
                 scroll.show(ui, |ui| {
                     ui.set_width((w - 38.).max(100.));
                     ui.vertical_centered(|ui| {
-                        ui.set_width((w - 64.).max(90.).min(prefs.width));
+                        ui.set_width(width);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
                             ui.add_space(20.);
                             ui.add(
@@ -1077,5 +1114,25 @@ impl Feeds {
         } else if let Some((id, q)) = jump.zip(queue) {
             self.open_article(ui.ctx(), cx.store, &id, q);
         }
+    }
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    #[test]
+    fn existing_width_survives_window_changes_and_fit_toggle() {
+        let mut prefs: state::Preferences = serde_json::from_str(r#"{"width":740}"#).unwrap();
+        assert_eq!(article_width(&prefs, 2240.), 740.);
+        prefs.width = 1580.;
+        assert_eq!(article_width(&prefs, 2240.), 1580.);
+        assert_eq!(article_width(&prefs, 310.), 310.);
+        prefs.fit_width = true;
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let mut restored: state::Preferences = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(article_width(&restored, 3340.), 3340.);
+        restored.fit_width = false;
+        assert_eq!(article_width(&restored, 2240.), 1580.);
     }
 }
