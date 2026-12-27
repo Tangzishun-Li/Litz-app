@@ -18,6 +18,8 @@ mod netease_cloud;
 mod offline;
 mod online;
 mod play;
+mod playlist_preview;
+mod playlist_ui;
 mod screens;
 mod session_cache;
 mod songbook;

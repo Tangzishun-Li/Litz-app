@@ -140,43 +140,6 @@ pub(super) fn feature_background(p: &Painter, r: Rect, left: bool, dark: bool) -
     (fg, sub)
 }
 
-pub(super) fn source_tile(
-    ui: &mut Ui,
-    heart_tile: bool,
-    title: &str,
-    subtitle: &str,
-    action: Option<&str>,
-) -> bool {
-    let (r, hit) = tap(ui, 106., title);
-    let p = ui.painter_at(r);
-    let (fg, sub) = feature_background(&p, r, heart_tile, ui.visuals().dark_mode);
-    let at = r.left_top() + vec2(29., 28.);
-    if heart_tile {
-        heart(&p, at, 24.);
-    } else {
-        nas_mark(&p, at, 23.);
-    }
-    text(&p, at + vec2(23., 0.), 19., fg, title);
-    songbook::line(
-        &p,
-        r.left_top() + vec2(18., 58.),
-        r.width() - 34.,
-        13.5,
-        sub,
-        subtitle,
-    );
-    if let Some(label) = action {
-        text(&p, r.left_bottom() + vec2(18., -21.), 13., fg, label);
-        keyline(&p, r, 19, fg, hit.hovered() || hit.has_focus());
-        hit.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(subtitle)
-            .clicked()
-    } else {
-        hit.on_hover_text(subtitle);
-        false
-    }
-}
-
 fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureHandle>) -> bool {
     let title = if left {
         "我喜欢的音乐"
