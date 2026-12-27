@@ -1,6 +1,7 @@
 package site.litzs.pulse.rss
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.work.*
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -174,7 +175,7 @@ internal object ReaderSchedule {
             PulseService.readerIndex(c) ?: return false
             ReaderPlan.REMOTE_DEFAULT
         }
-        store.edit().putInt("minutes." + who, minutes).apply()
+        store.edit { putInt("minutes." + who, minutes) }
         return minutes > 0
     }
 
