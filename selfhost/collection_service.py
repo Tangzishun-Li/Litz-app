@@ -40,9 +40,9 @@ def digest(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def decode(body):
+def decode(body, *, unique=False):
     try:
-        data = json.loads(body or b"{}")
+        data = json.loads(body or b"{}", object_pairs_hook=nas_delivery.unique_fields if unique else None)
         check(isinstance(data, dict))
         return data
     except (TypeError, ValueError, RecursionError):
@@ -204,13 +204,18 @@ class Library:
                 CREATE INDEX IF NOT EXISTS updated ON jobs(changed);
             """)
             music_shelf.install(conn)
-            nas_delivery.ensure(conn)
             playlist_follow.install(conn)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
-            if "quality" not in columns:
-                conn.execute("ALTER TABLE jobs ADD COLUMN quality TEXT NOT NULL DEFAULT 'auto'")
-            if "actual_quality" not in columns:
-                conn.execute("ALTER TABLE jobs ADD COLUMN actual_quality TEXT NOT NULL DEFAULT ''")
+            for name, definition in (
+                ("quality", "TEXT NOT NULL DEFAULT 'auto'"),
+                ("actual_quality", "TEXT NOT NULL DEFAULT ''"),
+                ("companions", "INTEGER NOT NULL DEFAULT 0"),
+                ("lyrics_state", "TEXT NOT NULL DEFAULT ''"),
+                ("cover_state", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+            nas_delivery.ensure(conn)
 
     @contextmanager
     def connect(self):
@@ -264,6 +269,7 @@ class Library:
             if action == "remove":
                 if r["kind"] == "nas":
                     music_shelf.forget_inventory(c)
+                    c.execute("DELETE FROM options WHERE k IN ('nas_mirror_receiver','nas_audio_offer','nas_quality')")
                     c.execute("UPDATE jobs SET state='failed',lease=NULL,detail='revoked' WHERE state IN ('working','waiting')")
                 c.execute("DELETE FROM clients WHERE id=?", (key,))
             else:
@@ -328,7 +334,7 @@ class Library:
             c.execute("BEGIN IMMEDIATE")
             user = c.execute("SELECT * FROM clients WHERE token=?", (token,)).fetchone()
             check(user, 401)
-            data = decode(body)
+            data = decode(body, unique=path in ("/agent/claim", "/agent/finish"))
             if path == "/agent/process" and user["kind"] == "node":
                 check(user["sample"] and json.loads(user["sample"]).get("manualProcesses"),403)
                 check(self.costs.submit(user["id"],data),409)
@@ -357,17 +363,26 @@ class Library:
                 check(valid_id(data.get("job")) and valid_id(data.get("lease")))
                 ok = detail in ("saved", "exists")
                 check(not ok or size > 0)
-                proof = digest(json.dumps([user["id"],data["job"],data["lease"],detail,size],separators=(",",":")))
+                fields = [user["id"], data["job"], data["lease"], detail, size]
+                lyrics, cover = nas_delivery.companion_states(data, ok)
+                if lyrics:
+                    # Keep proofs for pre-upgrade and audio-only receipts identical.
+                    fields.extend((lyrics, cover))
+                proof = digest(json.dumps(fields, separators=(",", ":")))
                 receipt = c.execute("SELECT proof FROM job_receipts WHERE job=?", (data["job"],)).fetchone()
                 if receipt and secrets.compare_digest(receipt[0], proof):
                     return {"ok": True, "repeated": True}
-                change = c.execute("UPDATE jobs SET state=?, detail=?, bytes=?, changed=?,lease=NULL "
-                                   "WHERE id=? AND state='working' AND lease=?",
-                                   ("done" if ok else "failed", detail, size, now, data["job"], data["lease"]))
+                change = c.execute("UPDATE jobs SET state=?, detail=?, bytes=?, changed=?, lease=NULL, "
+                                   "lyrics_state=?, cover_state=?, companions=0 "
+                                   "WHERE id=? AND state='working' AND lease=? AND (companions=1 OR ?='')",
+                                   ("done" if ok else "failed", detail, size, now, lyrics, cover,
+                                    data["job"], data["lease"], lyrics))
                 check(change.rowcount == 1, 409)
                 c.execute("INSERT OR REPLACE INTO job_receipts VALUES(?,?)", (data["job"], proof))
                 return {"ok": True}
             self.unlease(c, now)
+            check("companions" not in data or type(data["companions"]) is bool)
+            ready = nas_delivery.remember_receiver(c, user["id"], data)
             # Only an authenticated receiver may wake the background check.
             # The worker never holds this transaction across a provider call.
             if not self.paused(c):
@@ -380,13 +395,19 @@ class Library:
             r = c.execute("SELECT j.id,t.item FROM jobs j JOIN tracks t ON t.id=j.track WHERE "
                           "j.state='waiting' AND (NOT EXISTS (SELECT 1 FROM options WHERE k='netease_changing') "
                           "OR NOT EXISTS (SELECT 1 FROM playlist_auto_jobs WHERE job=j.id)) "
-                          "ORDER BY j.changed,j.rowid LIMIT 1").fetchone()
+                          "AND (j.account_only=0 OR (? AND NOT EXISTS "
+                          "(SELECT 1 FROM playlist_auto_jobs WHERE job=j.id AND revoked=1))) "
+                          "ORDER BY j.changed,j.rowid LIMIT 1", (ready,)).fetchone()
             if not r:
                 return {"wait": 30}
             lease = secrets.token_hex(16)
-            c.execute("UPDATE jobs SET state='working', lease=?, changed=?,tries=tries+1 WHERE id=?",
-                      (lease, now, r["id"]))
+            companions = data.get("companions") is True
+            c.execute("UPDATE jobs SET state='working', lease=?, changed=?, tries=tries+1, "
+                      "companions=?, lyrics_state='', cover_state='' WHERE id=?",
+                      (lease, now, companions, r["id"]))
             claim = {"job": r["id"], "lease": lease, "track": json.loads(r["item"])}
+            if companions:
+                claim["companions"] = True
             return nas_delivery.offer(c, token, data, claim)
 
     @staticmethod
@@ -609,7 +630,8 @@ class Library:
                        "'' quality,'' actual_quality FROM tracks t WHERE "
                        "t.saved>0 ORDER BY t.saved DESC,t.rowid DESC")
             else:
-                sql = ("SELECT t.item,j.state,j.changed,j.detail,j.bytes,j.quality,j.actual_quality "
+                sql = ("SELECT t.item,j.state,j.changed,j.detail,j.bytes,j.quality,j.actual_quality, "
+                       "j.lyrics_state,j.cover_state "
                        "FROM jobs j JOIN tracks t ON j.track=t.id "
                        + ("WHERE j.state='done' " if group == "done" else "WHERE j.state!='done' ")
                        + "ORDER BY (j.state='working') DESC,j.changed DESC,j.rowid DESC")
@@ -623,6 +645,8 @@ class Library:
                     actual = r["actual_quality"] or ""
                     item.update(quality=quality, actualQuality=actual,
                                 qualityNote=music_quality.note_for(quality, actual))
+                    if group == "done" and r["lyrics_state"] and r["cover_state"]:
+                        item.update(lyricsState=r["lyrics_state"], coverState=r["cover_state"])
                 items.append(item)
             return {"items": items, "nas": dict(nas) if nas else None, "counts": counts,
                     "more": len(rows) > 80, "paused": self.paused(c), "at": int(time.time())}
@@ -664,7 +688,12 @@ class Library:
         if path == "/music/control":
             return self.control(data)
         if path == "/music/follow":
-            return self.follows.phone(data)
+            status = self.follows.phone(data)
+            if status.get("mirrorSupported") is True:
+                with self.connect() as c:
+                    status["mirrorAudio"] = (status.get("mirrorBound") is True and not status["queuePaused"]
+                                             and nas_delivery.mirror_audio(c, int(time.time())))
+            return status
         if path == "/music/library":
             return self.status(data)
         raise Problem(404)
