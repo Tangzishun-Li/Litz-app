@@ -102,10 +102,14 @@ impl Shell {
                 },
             ),
         ] {
-            if ui
-                .selectable_value(&mut self.settings.section, section, title)
-                .changed()
-            {
+            let selected = self.settings.section == section;
+            let changed = if ui.layout().main_dir == egui::Direction::TopDown {
+                section_link(ui, section, selected, title).clicked() && !selected
+            } else {
+                ui.selectable_label(selected, title).clicked() && !selected
+            };
+            if changed {
+                self.settings.section = section;
                 self.settings.login = None;
                 self.settings.clear = false;
             }
@@ -267,16 +271,31 @@ impl Shell {
 
     fn appearance_preferences(&mut self, ui: &mut Ui) {
         group(ui, "外观", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("主题");
-                for (choice, text) in [
-                    (Theme::Auto, "跟随系统"),
-                    (Theme::Light, "浅色"),
-                    (Theme::Dark, "深色"),
-                ] {
-                    ui.selectable_value(&mut self.prefs.theme, choice, text);
-                }
-            });
+            ui.strong("主题");
+            let choices = [
+                (Theme::Auto, "跟随系统"),
+                (Theme::Light, "浅色"),
+                (Theme::Dark, "深色"),
+            ];
+            if ui.available_width() >= 306. {
+                let width =
+                    ((ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.).min(160.);
+                ui.horizontal(|ui| {
+                    for (choice, text) in choices {
+                        if theme_preview(ui, choice, text, self.prefs.theme == choice, width)
+                            .clicked()
+                        {
+                            self.prefs.theme = choice;
+                        }
+                    }
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (choice, text) in choices {
+                        ui.selectable_value(&mut self.prefs.theme, choice, text);
+                    }
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("界面比例");
                 ui.add(
@@ -581,6 +600,194 @@ impl Shell {
             });
         });
     }
+}
+
+fn section_link(ui: &mut Ui, section: Section, selected: bool, title: &str) -> egui::Response {
+    use egui::{vec2, Align2, FontId, Rect, StrokeKind};
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            ui.is_enabled(),
+            selected,
+            title,
+        )
+    });
+    let painter = ui.painter_at(rect);
+    let ink = if selected {
+        accent(ui)
+    } else {
+        ui.visuals().text_color()
+    };
+    if selected {
+        painter.rect_filled(rect, 8, ui.visuals().selection.bg_fill);
+        painter.rect_filled(
+            Rect::from_center_size(rect.left_center() + vec2(3., 0.), vec2(3., 17.)),
+            2,
+            ink,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(rect, 8, ui.visuals().faint_bg_color);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect, 8, (1.5, accent(ui)), StrokeKind::Inside);
+    }
+    let at = rect.left_center() + vec2(22., 0.);
+    match section {
+        Section::General => glyph(ui, Page::Settings, at, ink),
+        Section::Modules => glyph(ui, Page::Library, at, ink),
+        Section::Cards => glyph(ui, Page::Home, at, ink),
+        Section::Updates => {
+            painter.add(egui::Shape::line(
+                vec![at + vec2(0., -9.), at + vec2(0., 4.)],
+                (1.7, ink),
+            ));
+            painter.add(egui::Shape::line(
+                vec![at + vec2(-5., -1.), at + vec2(0., 4.), at + vec2(5., -1.)],
+                (1.7, ink),
+            ));
+            painter.add(egui::Shape::line(
+                vec![
+                    at + vec2(-8., 4.),
+                    at + vec2(-8., 8.),
+                    at + vec2(8., 8.),
+                    at + vec2(8., 4.),
+                ],
+                (1.7, ink),
+            ));
+        }
+        Section::Keys => {
+            painter.rect_stroke(
+                Rect::from_center_size(at, vec2(20., 15.)),
+                3,
+                (1.6, ink),
+                StrokeKind::Inside,
+            );
+            for x in [-5., 0., 5.] {
+                painter.circle_filled(at + vec2(x, -2.), 1., ink);
+            }
+            painter.line_segment([at + vec2(-4., 3.), at + vec2(4., 3.)], (1.6, ink));
+        }
+    }
+    painter.text(
+        at + vec2(18., 0.),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(15.),
+        ink,
+    );
+    response
+}
+
+// Miniature windows show both palettes for the system option, even when
+// the desktop is currently using only one of them.
+fn theme_preview(
+    ui: &mut Ui,
+    theme: Theme,
+    title: &str,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    use egui::{vec2, Align2, Color32 as C, FontId, Rect, StrokeKind};
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 86.), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            ui.is_enabled(),
+            selected,
+            title,
+        )
+    });
+    let painter = ui.painter_at(rect);
+    let border = if selected || response.has_focus() {
+        egui::Stroke::new(2., accent(ui))
+    } else if response.hovered() {
+        egui::Stroke::new(1., accent(ui))
+    } else {
+        ui.visuals().window_stroke
+    };
+    painter.rect(
+        rect,
+        9,
+        if selected {
+            ui.visuals().selection.bg_fill
+        } else {
+            ui.visuals().window_fill
+        },
+        border,
+        StrokeKind::Inside,
+    );
+    let area = Rect::from_min_size(rect.min + vec2(6., 6.), vec2(width - 12., 50.));
+    for dark in [false, true] {
+        if theme == Theme::Light && dark || theme == Theme::Dark && !dark {
+            continue;
+        }
+        let mut clip = area;
+        if theme == Theme::Auto {
+            if dark {
+                clip.min.x = area.center().x;
+            } else {
+                clip.max.x = area.center().x;
+            }
+        }
+        let p = ui.painter_at(clip);
+        let (base, panel, rail, line) = if dark {
+            (
+                C::from_rgb(28, 46, 54),
+                C::from_rgb(49, 70, 79),
+                C::from_rgb(10, 34, 42),
+                C::from_rgb(156, 191, 195),
+            )
+        } else {
+            (
+                C::from_rgb(223, 236, 233),
+                C::WHITE,
+                C::from_rgb(22, 74, 78),
+                C::from_rgb(104, 145, 151),
+            )
+        };
+        p.rect_filled(area, 5, base);
+        p.rect_filled(Rect::from_min_size(area.min, vec2(18., 50.)), 4, rail);
+        p.circle_filled(area.min + vec2(9., 9.), 3., C::from_rgb(233, 177, 96));
+        for y in [20., 28., 36.] {
+            p.rect_filled(
+                Rect::from_min_size(area.min + vec2(5., y), vec2(8., 2.)),
+                1,
+                C::from_rgb(141, 202, 189),
+            );
+        }
+        for y in [7., 27.] {
+            p.rect_filled(
+                Rect::from_min_size(area.min + vec2(23., y), vec2(area.width() - 29., 16.)),
+                3,
+                panel,
+            );
+            p.rect_filled(
+                Rect::from_min_size(
+                    area.min + vec2(28., y + 6.),
+                    vec2((area.width() - 40.) * 0.62, 3.),
+                ),
+                1,
+                line,
+            );
+        }
+    }
+    let label_ink = if selected {
+        accent(ui)
+    } else {
+        ui.visuals().text_color()
+    };
+    painter.text(
+        rect.center_bottom() - vec2(0., 15.),
+        Align2::CENTER_CENTER,
+        title,
+        FontId::proportional(14.),
+        label_ink,
+    );
+    response
 }
 
 fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {

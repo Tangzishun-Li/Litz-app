@@ -103,10 +103,48 @@ impl Plan {
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("上行  {}", volume(usage.upload)));
-            ui.label(format!("下行  {}", volume(usage.download)));
-        });
+        transfer_mix(ui, usage.upload, usage.download);
+    }
+}
+
+fn transfer_mix(ui: &mut Ui, up: Option<u64>, down: Option<u64>) {
+    let blue = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(145, 196, 244)
+    } else {
+        egui::Color32::from_rgb(51, 100, 154)
+    };
+    let green = accent(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(blue, format!("上行  {}", volume(up)));
+        ui.colored_label(green, format!("下行  {}", volume(down)));
+    });
+    if let (Some(up), Some(down)) = (up, down) {
+        let total = up as f64 + down as f64;
+        if total > 0. {
+            let (bar, response) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.), egui::Sense::hover());
+            let fraction = (up as f64 / total) as f32;
+            let split = bar.left() + fraction * bar.width();
+            if up > 0 {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(bar.min, egui::pos2(split, bar.bottom())),
+                    3,
+                    blue,
+                );
+            }
+            if down > 0 {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(split, bar.top()), bar.max),
+                    3,
+                    green,
+                );
+            }
+            response.on_hover_text(format!(
+                "已用流量中，上行 {:.1}% · 下行 {:.1}%",
+                fraction * 100.,
+                (1. - fraction) * 100.
+            ));
+        }
     }
 }
 
@@ -718,11 +756,7 @@ impl Nodes {
                             .desired_height(6.)
                             .fill(accent(ui)),
                     );
-                    ui.label(format!(
-                        "上行 {}   下行 {}",
-                        volume(Some(n.upload)),
-                        volume(Some(n.download))
-                    ));
+                    transfer_mix(ui, Some(n.upload), Some(n.download));
                 }
                 Column::Manage => {
                     ui.collapsing("本月与速率", |ui| {

@@ -485,17 +485,14 @@ impl LocalHost {
             .inner_margin(16)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                let ready = status.ready == Some(true);
+                let color = if ready {
+                    ink
+                } else {
+                    ui.visuals().warn_fg_color
+                };
+                receiver_signal(ui, ready, color);
                 ui.horizontal_wrapped(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        r.center(),
-                        5.,
-                        if status.ready == Some(true) {
-                            ink
-                        } else {
-                            ui.visuals().warn_fg_color
-                        },
-                    );
                     ui.label(
                         RichText::new(status.title())
                             .size(19.)
@@ -638,7 +635,16 @@ impl LocalHost {
                             } else {
                                 SEA
                             };
-                            ui.colored_label(color, state.text());
+                            let text = egui::Frame::new()
+                                .fill(color.gamma_multiply(0.11))
+                                .corner_radius(8)
+                                .inner_margin(egui::Margin::symmetric(9, 4));
+                            text.show(ui, |ui| {
+                                ui.colored_label(
+                                    color,
+                                    RichText::new(state.text()).size(14.).strong(),
+                                );
+                            });
                         });
                     });
                     ui.weak(sub);
@@ -646,6 +652,57 @@ impl LocalHost {
             });
         ui.add_space(8.);
         ui.weak("这里显示 Windows 服务状态。远程连接是否可用，请在手机上查询。");
+    }
+}
+
+// The radio waves refer only to the local listener. No remote device
+// is shown as connected before it has sent a request.
+fn receiver_signal(ui: &mut Ui, ready: bool, color: C) {
+    use egui::{Rect, StrokeKind};
+    let width = ui.available_width();
+    if width < 240. {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 90.), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    let pos = |x, y| rect.center() + vec2(x, y);
+    p.rect_filled(
+        rect,
+        10,
+        ui.visuals().window_fill.lerp_to_gamma(color, 0.08),
+    );
+    let line = (2., color);
+    let monitor = Rect::from_center_size(pos(0., -4.), vec2(82., 50.));
+    p.rect(
+        monitor,
+        6,
+        ui.visuals().window_fill,
+        line,
+        StrokeKind::Inside,
+    );
+    p.line_segment([pos(0., 21.), pos(0., 29.)], line);
+    p.line_segment([pos(-18., 29.), pos(18., 29.)], line);
+    p.circle_filled(pos(0., -4.), 12., color.gamma_multiply(0.15));
+    if ready {
+        p.circle_filled(pos(0., -4.), 5., color);
+        for side in [-1., 1.] {
+            for step in 0..4 {
+                let radius = 51. + step as f32 * 16.;
+                let points = (-12..=12)
+                    .map(|i| {
+                        let a = i as f32 * 0.035;
+                        pos(side * radius * a.cos(), -4. + radius * a.sin())
+                    })
+                    .collect();
+                p.add(egui::Shape::line(
+                    points,
+                    (2.5, color.gamma_multiply(0.82 - 0.18 * step as f32)),
+                ));
+            }
+        }
+    } else {
+        p.circle_stroke(pos(0., -4.), 6., line);
+        p.line_segment([pos(-7., 3.), pos(7., -11.)], line);
     }
 }
 

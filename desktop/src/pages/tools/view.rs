@@ -223,7 +223,7 @@ impl Tools {
         p.rect(
             area,
             10,
-            ui.visuals().window_fill,
+            ui.visuals().window_fill.lerp_to_gamma(tint, 0.06),
             ui.visuals().window_stroke,
             StrokeKind::Inside,
         );
@@ -231,12 +231,17 @@ impl Tools {
         let b = area.center() + vec2((w * 0.30).min(244.), -14.);
         let stroke = Stroke::new(2.0f32, tint);
         for (pos, label) in [(a, "这台电脑"), (b, target)] {
-            p.rect_stroke(
+            p.circle_filled(pos, 32., tint.gamma_multiply(0.10));
+            p.rect(
                 Rect::from_center_size(pos, vec2(48., 31.)),
                 4,
+                ui.visuals().window_fill,
                 stroke,
                 StrokeKind::Inside,
             );
+            p.line_segment([pos + vec2(-15., -6.), pos + vec2(2., -6.)], stroke);
+            p.line_segment([pos + vec2(-15., 1.), pos + vec2(14., 1.)], (1.5, quiet));
+            p.line_segment([pos + vec2(-15., 7.), pos + vec2(-2., 7.)], (1.5, quiet));
             p.text(
                 pos + vec2(0., 40.),
                 Align2::CENTER_CENTER,

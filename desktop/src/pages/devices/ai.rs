@@ -511,6 +511,9 @@ impl Ai {
                 ui.separator();
                 ui.push_id(provider.name(), |ui| {
                     ui.horizontal(|ui| {
+                        if ui.available_width() >= 295. {
+                            provider_mark(ui, provider);
+                        }
                         ui.strong(provider.name());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let connect = ui.button("连接服务").on_hover_text(provider.url());
@@ -730,7 +733,14 @@ impl Ai {
                 |(_, a)| egui::Id::new(("subscription", &a.id)),
                 |ui, &(i, a), column| match column {
                     Column::Name => {
-                        sub(ui, &a.name);
+                        if let Some((provider, _)) = &a.direct {
+                            ui.horizontal_wrapped(|ui| {
+                                provider_mark(ui, *provider);
+                                sub(ui, &a.name);
+                            });
+                        } else {
+                            sub(ui, &a.name);
+                        }
                         muted(
                             ui,
                             format!(
@@ -876,6 +886,31 @@ fn remote(store: &Store) -> Option<RemoteQuota> {
     (r.id == "codex-local" && quota_fresh(&r.id, Some(r.measured_at), time)).then_some(r)
 }
 
+fn provider_mark(ui: &mut Ui, provider: Provider) {
+    let (letters, color) = match provider {
+        Provider::DeepSeek => ("DS", egui::Color32::from_rgb(47, 99, 161)),
+        Provider::Go => ("Go", egui::Color32::from_rgb(23, 105, 100)),
+        Provider::Glm => ("GL", egui::Color32::from_rgb(81, 88, 154)),
+        Provider::MiniMax => ("MM", egui::Color32::from_rgb(166, 69, 59)),
+        Provider::Mimo => ("Mi", egui::Color32::from_rgb(160, 87, 24)),
+    };
+    let ink = if ui.visuals().dark_mode {
+        color.lerp_to_gamma(egui::Color32::WHITE, 0.5)
+    } else {
+        color
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(31., 31.), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 9, ink.gamma_multiply(0.13));
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letters,
+        egui::FontId::proportional(14.),
+        ink,
+    );
+}
+
 fn header(ui: &mut Ui, heading: impl FnOnce(&mut Ui), action: impl FnOnce(&mut Ui)) {
     let wide = ui.available_width() >= 340.;
     ui.horizontal_wrapped(|ui| {
@@ -935,24 +970,40 @@ fn quota_window(ui: &mut Ui, w: &Window, now: i64) {
     };
     let ink = accent(ui);
     let remaining = |ui: &mut Ui| {
-        ui.horizontal_wrapped(|ui| {
+        let text = |ui: &mut Ui| {
             ui.label(
                 RichText::new(format!("{:.1}%", w.remaining))
-                    .size(32.)
+                    .size(29.)
                     .strong()
                     .color(ink),
             );
-            ui.label(format!("{label} 剩余"));
-        });
-        // The theme's default progress track has the same fill as the card.
-        ui.scope(|ui| {
-            ui.visuals_mut().extreme_bg_color = ink.gamma_multiply(0.15);
-            ui.add(
-                egui::ProgressBar::new((w.remaining / 100.) as f32)
-                    .desired_height(9.)
-                    .corner_radius(if w.remaining == 0. { 0 } else { 4 })
-                    .fill(ink),
-            );
+            ui.add(egui::Label::new(format!("{label} 剩余")).wrap());
+        };
+        if ui.available_width() < 220. {
+            text(ui);
+            return;
+        }
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(66.), egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            let point = |fraction: f32| {
+                rect.center() + egui::Vec2::angled(std::f32::consts::TAU * (fraction - 0.25)) * 26.
+            };
+            painter.circle_stroke(rect.center(), 26., (7., ink.gamma_multiply(0.15)));
+            if w.remaining > 0. {
+                let f = (w.remaining / 100.) as f32;
+                let segments = (72. * f).ceil().max(1.) as usize;
+                let points = (0..=segments)
+                    .map(|i| point(f * i as f32 / segments as f32))
+                    .collect();
+                painter.add(egui::Shape::line(points, (7., ink)));
+                painter.circle_filled(point(f), 3.5, ink);
+                painter.circle_filled(point(f), 1.6, ui.visuals().window_fill);
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                text(ui);
+            });
         });
     };
     let Some(at) = w.resets_at else {

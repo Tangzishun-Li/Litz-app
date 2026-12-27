@@ -1388,7 +1388,10 @@ impl Devices {
                 if show_dashboard {
                     self.insights.subpage(ui, cx, self.report.as_ref());
                     ui.add_enabled_ui(!self.uploading, |ui| {
-                        self.meter.ui(ui, cx.store.dir(), cx.store.is_preview())
+                        let unpaired =
+                            self.read.is_none() && self.agent.is_none() && self.report.is_none();
+                        self.meter
+                            .ui(ui, cx.store.dir(), cx.store.is_preview(), unpaired)
                     });
                     if let Some(report) = &self.report {
                         if let Some(id) = monitor::dashboard(
