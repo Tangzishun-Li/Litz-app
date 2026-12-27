@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import site.litzs.pulse.data.*
+import site.litzs.pulse.interests.RatingScale
 
 @Composable
 internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
@@ -77,12 +78,17 @@ internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
                 }, { Text(stage.label) }, enabled = enabled)
             }
         }
-        Strong("我的评分  ·  " + (fields.score?.let { "$it / 10" } ?: "未评分"))
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (n in 0..10) {
-                val choice = n.takeIf { it != 0 }
-                FilterChip(fields.score == choice, { update(fields.copy(score = choice)) },
-                    { Text(choice?.toString() ?: "不评分") }, enabled = enabled)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Strong("我的评分  ·  " + (fields.score?.let { "$it / 10" } ?: "未评分"),
+                modifier = Modifier.weight(1f), lines = 2)
+            TextButton({ update(fields.copy(score = null)) }, enabled = enabled && fields.score != null) {
+                Text("不评分")
+            }
+        }
+        RatingScale(fields.score, enabled) { update(fields.copy(score = it)) }
+        edit.radarScore?.takeIf { it != fields.score }?.let { score ->
+            OutlinedButton({ update(fields.copy(score = score)) }, enabled = enabled) {
+                Text("采用雷达里的本机评分  ·  $score 分")
             }
         }
         TopicField("私人笔记", fields.note, 2000, enabled, "topic-note", lines = 4) {

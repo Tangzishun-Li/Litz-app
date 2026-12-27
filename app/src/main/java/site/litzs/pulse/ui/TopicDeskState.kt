@@ -12,7 +12,7 @@ internal enum class TopicPage(val label: String) {
     LIST("选题库"), STARS("星标"), RADAR("雷达"), MANUAL("手填"),
 }
 
-internal class TopicEdit(val initial: TopicDraft, local: Boolean) {
+internal class TopicEdit(val initial: TopicDraft, local: Boolean, val radarScore: Int? = null) {
     var value by mutableStateOf(initial)
     var stored by mutableStateOf(initial.takeIf { local })
     var discarded = false
@@ -135,16 +135,18 @@ internal class TopicDeskState(
         notice = "已读取 ${list.size} 条站点选题"
     }
 
-    fun edit(value: TopicDraft) {
+    fun edit(value: TopicDraft, radarScore: Int? = null) {
         notice = ""
         warning = ""
-        editor = TopicEdit(value, local.orEmpty().any { it.local == value.local })
+        editor = TopicEdit(value, local.orEmpty().any { it.local == value.local }, radarScore)
     }
 
     fun pick(repo: String, source: TopicSource, score: Int? = null) {
         val pending = local.orEmpty().firstOrNull { it.repo.equals(repo, true) }
         val existing = remote.orEmpty().firstOrNull { it.draft.repo.equals(repo, true) }
-        edit(pending ?: existing?.draft ?: TopicDraft(repo, source, TopicFields(score = score), site = studio?.site.orEmpty()))
+        val known = pending ?: existing?.draft
+        if (known != null) edit(known, score?.takeIf { it != known.fields.score })
+        else edit(TopicDraft(repo, source, TopicFields(score = score), site = studio?.site.orEmpty()))
     }
 
     private suspend fun store(edit: TopicEdit, remove: Boolean = false, acknowledged: TopicDraft? = null,

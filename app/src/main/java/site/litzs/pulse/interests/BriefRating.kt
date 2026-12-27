@@ -46,7 +46,7 @@ internal fun BriefDirectory(items: List<BriefItem>, close: () -> Unit, jump: (In
 }
 
 @Composable
-private fun RatingScale(selected: Int?, enabled: Boolean, choose: (Int) -> Unit) {
+internal fun RatingScale(selected: Int?, enabled: Boolean, choose: (Int) -> Unit) {
     for (row in 0..1) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             for (offset in 1..5) {

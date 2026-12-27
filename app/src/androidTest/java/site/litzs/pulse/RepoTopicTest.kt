@@ -450,6 +450,32 @@ class RepoTopicTest {
         }
     }
 
+    @Test fun radarScoreSeedsANewTopicButAnExistingDraftRequiresExplicitAdoption(): Unit = runBlocking {
+        val store = TopicDrafts(ctx)
+        val initial = TopicDraft("Demo/KeepScore", TopicSource.MANUAL, fields)
+        val fromRadar = TopicDraft("demo/keepscore", TopicSource.RADAR, TopicFields(score = 10))
+        val state = TopicDeskState(ctx, this, null)
+        val before = store.list(null)
+        check(before.none { it.repo.equals(initial.repo, true) })
+        try {
+            store.replace(null, initial)
+            state.load(fromRadar)
+            withTimeout(10_000) { while (state.busy) delay(10) }
+            val edit = checkNotNull(state.editor)
+            assertEquals(initial, edit.value)
+            assertEquals(10, edit.radarScore)
+            assertFalse(edit.dirty)
+            state.pick("Demo/NewScore", TopicSource.RADAR, 7)
+            val fresh = checkNotNull(state.editor)
+            assertEquals(7, fresh.value.fields.score)
+            assertNull(fresh.radarScore)
+            assertEquals(initial, store.list(null).single { it.local == initial.local })
+        } finally {
+            store.list(null).firstOrNull { it.local == initial.local }?.let { store.replace(it, null) }
+        }
+        assertEquals(before, store.list(null))
+    }
+
     @Test fun radarPickerPersistsOnlyChosenRepoAndItsNewNote() {
         val store = TopicDrafts(ctx)
         val repo = "Demo/Chosen"

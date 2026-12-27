@@ -50,9 +50,11 @@ internal class BriefZoom {
         val pivot = if (focus == Offset.Unspecified) Offset.Zero else focus - center
         val moved = pivot - (pivot - offset) * (next / scale) + pan
         val bounds = fitted * next - center
-        val x = bounds.x.coerceAtLeast(0f)
-        val y = bounds.y.coerceAtLeast(0f)
-        offset = Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y))
+        // Offset compares packed float bits. A stationary axis must stay +0f, even
+        // when a negative gesture would otherwise clamp to the lower bound -0f.
+        fun bounded(value: Float, limit: Float) =
+            if (limit <= 0f || value == 0f) 0f else value.coerceIn(-limit, limit)
+        offset = Offset(bounded(moved.x, bounds.x), bounded(moved.y, bounds.y))
         scale = next
     }
 

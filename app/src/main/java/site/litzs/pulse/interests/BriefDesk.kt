@@ -132,7 +132,12 @@ internal fun BriefDesk(
         planBrief(document.digest.items, active?.entries.orEmpty(), active?.brief ?: BriefState())
     }
     val full = remember(document.digest) { originalBrief(document.digest.items) }
-    val rows = if (original) full else plan.picks.map { it.item }
+    // A lazy interval can be evaluated while its parent is recomposing. Keep each row
+    // and its optional reason together so switching modes never indexes the other list.
+    val showingOriginal = original
+    val rows: List<Pair<BriefItem, BriefPick?>> = remember(showingOriginal, full, plan) {
+        if (showingOriginal) full.map { it to null } else plan.picks.map { it.item to it }
+    }
 
     fun fail(message: String) {
         notice = message
@@ -350,11 +355,11 @@ internal fun BriefDesk(
                 verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
                 item(key = "brief-head") {
-                    PanelBox(Modifier.testTag(if (original) "brief-all-head" else "brief-quota"), color = Navy, pad = 15) {
+                    PanelBox(Modifier.testTag(if (showingOriginal) "brief-all-head" else "brief-quota"), color = Navy, pad = 15) {
                         Strong("本期图文推荐", 21, Panel)
-                        Small(if (original) "全部原刊 ${full.size} 项  ·  按原文顺序，重复项目已合并"
+                        Small(if (showingOriginal) "全部原刊 ${full.size} 项  ·  按原文顺序，重复项目已合并"
                             else "本机精选 ${rows.size} 项  ·  按收藏与忽略调整", Cloud, lines = 3)
-                        if (!original && rows.isNotEmpty()) {
+                        if (!showingOriginal && rows.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 if (plan.count(BriefBucket.FRESH) > 0)
@@ -367,9 +372,9 @@ internal fun BriefDesk(
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton({ original = !original }, Modifier.weight(1f, fill = false)
-                                .heightIn(min = 48.dp).testTag(if (original) "brief-all-back" else "brief-all-open")) {
-                                Text(if (original) "本机精选 · ${plan.picks.size}" else "查看全部原刊 · ${full.size}", color = Foam)
+                            TextButton({ original = !showingOriginal }, Modifier.weight(1f, fill = false)
+                                .heightIn(min = 48.dp).testTag(if (showingOriginal) "brief-all-back" else "brief-all-open")) {
+                                Text(if (showingOriginal) "本机精选 · ${plan.picks.size}" else "查看全部原刊 · ${full.size}", color = Foam)
                             }
                             TextButton({ help = true }, Modifier.heightIn(min = 48.dp).testTag("brief-help")) {
                                 Text("说明", color = Foam)
@@ -378,10 +383,9 @@ internal fun BriefDesk(
                     }
                 }
                 if (rows.isEmpty()) item {
-                    Notice(if (original) "这一期没有可显示的条目。" else "本期精选都已处理，可以切换到全部原刊。")
+                    Notice(if (showingOriginal) "这一期没有可显示的条目。" else "本期精选都已处理，可以切换到全部原刊。")
                 }
-                rows.forEachIndexed { index, row ->
-                    val pick = if (original) null else plan.picks[index]
+                rows.forEachIndexed { index, (row, pick) ->
                     val score = state.scores[repoBriefKey(row.repo)]
                     item(key = "brief-card-$index-${row.key}") {
                         BriefCard(

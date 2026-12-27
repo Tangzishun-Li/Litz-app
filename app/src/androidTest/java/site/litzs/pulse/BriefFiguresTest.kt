@@ -118,6 +118,8 @@ class BriefFiguresTest {
         zoom.layout(IntSize(1000, 800), 2000, 1000)
         zoom.move(1.5f, pan = Offset(900f, -900f))
         assertEquals(Offset(250f, 0f), zoom.offset)
+        assertFalse(zoom.pan(0f, -1f))
+        assertFalse(zoom.pan(0f, 1f))
         zoom.move(20f, pan = Offset(-9000f, 9000f))
         assertEquals(6f, zoom.scale, 0f)
         assertEquals(Offset(-2500f, 1100f), zoom.offset)
@@ -131,6 +133,8 @@ class BriefFiguresTest {
         zoom.reset()
         assertEquals(1f, zoom.scale, 0f)
         assertFalse(zoom.pan(1f, 1f))
+        assertFalse(zoom.pan(-1f, -1f))
+        assertEquals(Offset.Zero, zoom.offset)
     }
 
     @Test fun detachedManualCardOpensFullResolutionAndDropsTheViewerOnAccountOrStyleChange() {

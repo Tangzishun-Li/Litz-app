@@ -290,9 +290,14 @@ private fun TopicPicker(state: TopicDeskState) {
         LazyColumn(Modifier.fillMaxSize().testTag("topics-picker"), state = list,
             contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!stars) item {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RadarMode.entries.forEach { option ->
-                        FilterChip(mode == option, { state.radar = option }, { Text(option.label) })
+                Column(Modifier.fillMaxWidth()) {
+                    RadarMode.entries.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { option ->
+                                FilterChip(mode == option, { state.radar = option }, { Text(option.label) },
+                                    modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }

@@ -3623,6 +3623,10 @@ class RssWorkflowTest {
             }
             val digest = BriefParser.parse(html, day, "fixture-complete")
             assertEquals(17, digest.items.size)
+            val first = digest.items.first()
+            val combined = originalBrief(listOf(first.copy(image = "", caption = "", summary = ""),
+                first.copy(serial = 42)))
+            assertEquals(listOf(first), combined)
             val document = BriefDocument(account, 91L, BRIEF_FEED_TITLE, "fixture-complete", "午间版", day, digest)
             val visible = mutableStateOf(true)
             fun waitFor(tag: String) {
@@ -3691,6 +3695,8 @@ class RssWorkflowTest {
                 tapTag("brief-plan-0")
                 waitFor("topic-form")
                 ui.onNodeWithText("我的评分  ·  9 / 10").performScrollTo().assertIsDisplayed()
+                ui.onNodeWithContentDescription("已选 9 分").assertExists()
+                ui.onNodeWithTag("brief-score-10").performScrollTo().assertIsDisplayed()
                 gallery("rss-radar-topic")
                 assertEquals(2, calls.size)
                 assertEquals(saved, runBlocking { InterestVault(c).load().active.brief })
