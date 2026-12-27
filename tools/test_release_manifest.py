@@ -74,10 +74,17 @@ class ReleaseManifest(unittest.TestCase):
             publisher.select(None, "windows", "x64", "5.3.13", previews=True)
 
     def test_minor_upgrade_restarts_only_the_desktop_preview_number(self):
-        tag = "v5.4.0"
+        self.check_stable_and_desktop_upgrade("5.4.0", 55, "5.3.14", 54, "5.3.14-preview.2")
+
+    def test_patch_upgrade_uses_the_new_base_version_on_all_three_platforms(self):
+        self.check_stable_and_desktop_upgrade("5.4.1", 56, "5.4.0", 55, "5.4.0-preview.1")
+
+    def check_stable_and_desktop_upgrade(self, target, target_code, previous, previous_code, current):
+        tag = "v" + target
+        preview = target + "-preview.1"
         entries, assets = [], []
-        for platform, version, code in (("android", "5.4.0", 55), ("windows", "5.4.0-preview.1", 0),
-                                        ("macos", "5.4.0-preview.1", 0)):
+        for platform, version, code in (("android", target, target_code), ("windows", preview, 0),
+                                        ("macos", preview, 0)):
             body = ("fixture-" + platform).encode()
             entry = release.package_entry(tag, platform, version, code, len(body), hashlib.sha256(body).hexdigest())
             entries.append(entry)
@@ -86,14 +93,14 @@ class ReleaseManifest(unittest.TestCase):
         assets.append(asset(release.INDEX, raw, tag))
         published = dict(tag_name=tag, draft=False, prerelease=False, assets=assets)
         packages = release.verify_index(published, raw)
-        apk = publisher.select(packages, "android", "universal", "5.3.14", os_major=26, code=54)
-        self.assertEqual(("stable", 55, "Litz-5.4.0.apk"), (apk["channel"], apk["versionCode"], apk["name"]))
+        apk = publisher.select(packages, "android", "universal", previous, os_major=26, code=previous_code)
+        self.assertEqual(("stable", target_code, f"Litz-{target}.apk"),
+                         (apk["channel"], apk["versionCode"], apk["name"]))
         for platform, arch, os_major in (("windows", "x64", None), ("macos", "arm64", 14)):
-            current = "5.3.14-preview.2"
             with self.assertRaisesRegex(ValueError, "explicit"):
                 publisher.select(packages, platform, arch, current, os_major=os_major)
             item = publisher.select(packages, platform, arch, current, os_major=os_major, previews=True)
-            self.assertEqual(("preview", "5.4.0-preview.1"), (item["channel"], item["version"]))
+            self.assertEqual(("preview", preview), (item["channel"], item["version"]))
             with self.assertRaisesRegex(ValueError, "Not a desktop upgrade"):
                 publisher.select(packages, platform, arch, item["version"], os_major=os_major, previews=True)
 
