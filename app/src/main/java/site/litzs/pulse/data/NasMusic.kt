@@ -262,12 +262,12 @@ internal class NasMusic(val profile: NasProfile, private val client: Call.Factor
         require(t.document.startsWith(prefix) && t.key=="nas-"+digest(t.document))
         return id(t.document.removePrefix(prefix))
     }
-    suspend fun verifyRecording(t:Track, exact: Boolean = false) {
+    suspend fun verifyRecording(t:Track, online: Track? = null) {
         val source=identifier(t)
-        if(original==profile.identity && !exact)return
-        val key=MusicRoutes.verifiedKey(t,profile) + if (exact) ":exact" else ""
+        if(original==profile.identity && online == null)return
+        val key=MusicRoutes.verifiedKey(t,profile)
         val now=android.os.SystemClock.elapsedRealtime()
-        val previous=MusicRoutes.verified[key]
+        val previous=if (online == null) MusicRoutes.verified[key] else null
         if(previous!=null && now-previous<120000)return
         val other=try {
             song(query("getSong","id" to source).getJSONObject("song"))
@@ -278,9 +278,15 @@ internal class NasMusic(val profile: NasProfile, private val client: Call.Factor
                 it.document=="litz-nas:"+profile.identity+":"+source
             }?:throw RecordingConflict()
         }
-        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other) ||
-            exact && !t.sameAlbumRecording(other))
+        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other))
             throw RecordingConflict()
+        // Duration tolerances and absent recording IDs are not transitive. Validate the live
+        // copy against both endpoints, even if a different occurrence just checked the same NAS ID.
+        if (online != null) {
+            if (!online.sameAlbumRecording(t) || !t.sameAlbumRecording(other) ||
+                !online.sameAlbumRecording(other)) throw RecordingConflict()
+            return
+        }
         if(MusicRoutes.verified.size>400)MusicRoutes.verified.clear()
         MusicRoutes.verified[key]=now
     }

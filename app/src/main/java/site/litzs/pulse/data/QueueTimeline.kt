@@ -117,8 +117,25 @@ internal class PlaybackWindow(val count:Int,val mode:QueueMode,val start:Int,
         return at<=3 && (loop || shown.first()!=0) || at>=shown.lastIndex-4 && (loop || shown.last()!=count-1)
     }
     fun skip(index:Int,by:Int)=order[Math.floorMod(inverse[index]+by,count)]
+
+    /** Keep an automatic two-source choice out of Media3's speculative queue. The next real
+     * play creates its own source instead of racing an already buffered NAS representation.
+     * Retain the original page for shouldExtend, including long and shuffled lists. */
+    fun frame(index: Int, matched: (Int) -> Boolean): PlaybackFrame {
+        val page = around(index)
+        val slot = page.indexOf(index)
+        if (mode == QueueMode.ONE && matched(index))
+            return PlaybackFrame(page, page.take(slot + 1), index)
+        val boundary = (slot + 1..page.lastIndex).firstOrNull { matched(page[it]) }
+        if (boundary != null) return PlaybackFrame(page, page.take(boundary), page[boundary])
+        // A short repeating queue might otherwise preload a previous matched item on wrap.
+        val wrap = if (loop && page.size == count && page.any(matched)) page.first() else null
+        return PlaybackFrame(page, page, wrap)
+    }
     companion object {
         const val SIZE=48
         private const val LEFT=14
     }
 }
+
+internal class PlaybackFrame(val original: List<Int>, val visible: List<Int>, val continuation: Int?)

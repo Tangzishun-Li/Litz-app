@@ -40,7 +40,8 @@ internal class MatchedAudioSource(
     private val source: (Call.Factory) -> DataSource,
 ) : DataSource by ordinary {
     private val listeners = mutableSetOf<TransferListener>()
-    private var regular = false
+    private var ordinaryBytes = false
+    private var ordinaryPlan: MatchedPlan? = null
     private var pin: Boolean? = null
     private var entry: String? = null
     private var active: Branch? = null
@@ -139,13 +140,26 @@ internal class MatchedAudioSource(
 
     override fun open(dataSpec: DataSpec): Long {
         val next = dataSpec.customData as? MatchedPlan
-        if (next == null || regular || entry == null && !next.allowRace && next.fallback == null) {
-            if (entry != null) throw AudioRouteChanged()
-            regular = true
-            return ordinary.open(next?.request?.invoke(false, http) ?: dataSpec)
+        if (next == null) {
+            if (pin != null) throw AudioRouteChanged()
+            return ordinary.open(dataSpec)
         }
-        if (entry != null && entry != next.entry) throw AudioRouteChanged()
+        if (entry != null && entry != next.entry) {
+            // A new decoder occurrence is independent even if the recording ID is identical.
+            pin = null
+            ordinaryBytes = false
+        }
         entry = next.entry
+        if (ordinaryBytes || pin == null && !next.allowRace && next.fallback == null) {
+            // Opening a probe alone does not pin the decoder. Once it has received ordinary
+            // bytes, a seek must keep that relay and confirm its new, held receipt.
+            next.check()
+            val size = ordinary.open(next.request(false, http))
+            next.check()
+            ordinaryPlan = next
+            if (next.allowRace) next.report(false)
+            return size
+        }
         val race = pin == null && next.allowRace && next.fallback == null && dataSpec.position == 0L &&
             dataSpec.length == C.LENGTH_UNSET.toLong()
         listeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
@@ -169,7 +183,14 @@ internal class MatchedAudioSource(
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val chosen = active ?: return ordinary.read(buffer, offset, length)
+        val chosen = active
+        if (chosen == null) {
+            ordinaryPlan?.check?.invoke()
+            val count = ordinary.read(buffer, offset, length)
+            ordinaryPlan?.check?.invoke()
+            if (count > 0) ordinaryBytes = true
+            return count
+        }
         if (length == 0) return 0
         val request = requireNotNull(spec)
         val guard = requireNotNull(plan)
@@ -194,7 +215,10 @@ internal class MatchedAudioSource(
     }
 
     override fun close() {
-        val chosen = active ?: return ordinary.close()
+        val chosen = active ?: run {
+            ordinaryPlan = null
+            return ordinary.close()
+        }
         val previous = requireNotNull(spec)
         active = null
         spec = null
