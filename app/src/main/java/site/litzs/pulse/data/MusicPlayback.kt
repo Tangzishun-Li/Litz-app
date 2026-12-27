@@ -341,8 +341,9 @@ internal object LitzPlayer {
         deliveryEvidence.select(null, null, restart = true)
         pending=null
         CloudAudioRoute.forget()
+        // A queued PLAY with no pending deck drains in onStartCommand. Stopping the
+        // component externally can instead kill a Media3 foreground start in flight.
         service?.finishPlayback()
-        c.stopService(Intent(c,LitzPlaybackService::class.java))
         if (forget) {undoPoint(null);publish(c,Deck(),true)}
     }
 }
@@ -731,6 +732,11 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if (Part.MUSIC.enabled(this) && !stopping && (controllerInfo.uid == android.os.Process.myUid() ||
                 controllerInfo.isTrusted || (dispatchingButton && controllerInfo.uid < 0 &&
                     controllerInfo.packageName == packageName))) session else null
+
+    // The notification controller can still see the previous timeline during teardown.
+    // Let Media3 remove its notification without starting another foreground service.
+    override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean) =
+        super.onUpdateNotificationAsync(session, startInForegroundRequired && !stopping)
 
     private fun announceRestore() {
         // The system's foreground deadline starts at the key press. Don't wait
@@ -1266,7 +1272,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             } catch (_: Exception) {
                 result.setException(IllegalStateException("No resumable entry"))
                 if (forPlayback && !stopping && playlist.isEmpty() && LitzPlayer.pending == null)
-                    stopSelf()
+                    finishPlayback()
             }
         }
         job.invokeOnCompletion { if (!result.isDone) result.cancel(false) }
@@ -1359,8 +1365,11 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if (playlist.isNotEmpty())
             LitzPlayer.publish(this,state.copy(playing=false,loading=false,stopAt=0,stopAfter=false),true)
         if (LitzPlayer.service===this){ LitzPlayer.service=null;LitzPlayer.route.value=null;LitzPlayer.format.value=null;SongLyrics.embedded.value=null }
+        // The saved queue above outlives the decoder. Empty its timeline so Media3
+        // removes the controls, then end its foreground grace period even if paused.
+        player.clearMediaItems()
         player.stop()
-        stopSelf()
+        pauseAllPlayersAndStopSelf()
     }
 
     override fun onDestroy() {
