@@ -15,7 +15,6 @@ internal class CloudCopies(
     private val server: Long = ServiceProfile.revision.value,
     private val comparison: MatchedLibrary? = null,
 ) {
-    val likes = entries.filter { it.liked }.map { it.track.key }.toSet()
     private val offline = entries.filter { it.offline }.map { it.track.key }.toSet()
     private val tracks = entries.map { it.track }.filter { track ->
         track.onNas && owners.any { owner -> track.document.startsWith("litz-nas:" + owner + ":") }
@@ -63,7 +62,7 @@ internal class CloudCopies(
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { emptyList() }
             val pointers = DownloadReview.cloudPointers(c, profiles)
-            val entries = ListeningLibrary.entries(c, if (profiles.isEmpty()) MusicView.FAVORITES else MusicView.ALL)
+            val entries = if (profiles.isEmpty()) emptyList() else ListeningLibrary.entries(c, MusicView.ALL)
             ensureActive()
             val comparison = try {
                 if (profiles.isNotEmpty() && CloudAudioRoute.enabled(c) && MatchedMode.read(c).enabled(c) &&

@@ -204,34 +204,16 @@ private fun Modifier.lyricTitleMarquee(): Modifier = graphicsLayer {
 }.basicMarquee().padding(end = 16.dp)
 
 @Composable
-private fun FavoriteGlyph(liked: Boolean) {
-    if (!liked) {
-        Glyph(Mark.HEART, Quiet, 25.dp)
-        return
-    }
-    Canvas(Modifier.size(26.dp)) {
-        val u = size.minDimension / 24f
-        val heart = Path().apply {
-            moveTo(12*u, 21*u)
-            cubicTo(-5*u, 11*u, 4*u, -2*u, 12*u, 7*u)
-            cubicTo(20*u, -2*u, 29*u, 11*u, 12*u, 21*u)
-            this.close()
-        }
-        drawPath(heart, Copper)
-    }
-}
-
-@Composable
 internal fun PlayerFavoriteButton(favorite: CloudFavorite, closePanel: (() -> Unit)? = null) {
-    val label = if (closePanel != null || favorite.readOnly) favorite.action else if (favorite.liked) "取消喜欢" else "喜欢"
+    if (!favorite.available) return
     IconButton(onClick = {
         closePanel?.invoke()
         favorite.toggle()
     }, Modifier.size(48.dp).semantics {
         stateDescription = favorite.description
-        contentDescription = label
+        contentDescription = favorite.action
     }, enabled = favorite.enabled) {
-        if (favorite.readOnly) CloudHeart(26.dp) else FavoriteGlyph(favorite.liked)
+        if (favorite.liked) CloudHeart(26.dp) else Glyph(Mark.HEART, Quiet, 25.dp)
     }
 }
 
@@ -448,8 +430,6 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         if (page != 1 && options) {
                             PlayerOptions(
                                 t, { options = false }, { PlayerFavoriteButton(favorite) { options = false } },
-                                note = favorite.statusNote,
-                                onRetry = favorite.retry.takeIf { favorite.offline || favorite.failed },
                             ) { PlaybackActions() }
                         }
                     }
@@ -460,7 +440,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     confirmButton = { TextButton({ confirmClear=false; LitzPlayer.stop(c,true); close() }) {
                         Text("停止并清空", color=Copper)
                     } }, dismissButton = { TextButton({ confirmClear=false }) { Text("取消") } })
-                if(versions)key(deck.currentId, pairing) { MusicFinder(pairing,{versions=false},t){_,_->} }
+                if(versions)key(deck.currentId, pairing) { MusicFinder(pairing,{versions=false},t,expectedEntry=deck.currentId){_,_->} }
                 if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) },pairing=pairing){if(!playing)deck.toggleHere(c)}
                 if(controls)MusicPreferences(pairing=pairing) {controls=false}
                 if (timer) PlaybackTimer(deck) { timer=false }
