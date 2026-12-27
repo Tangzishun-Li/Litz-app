@@ -651,7 +651,7 @@ class SettingsRepository(context: Context) {
                     ) {
                         val old = latest[keyFleet]?.let { runCatching { storedFleet(it) }.getOrNull() }
                         FleetWrites.failedReceipt.value = FleetFailure(
-                            scope.authEpoch, scope.fleetRevision, startedRevision,
+                            scope.authEpoch, scope.fleetRevision, Part.deviceRevision.value,
                             old?.now, old?.receivedElapsed, connectionMessage(e),
                         )
                         changed = true

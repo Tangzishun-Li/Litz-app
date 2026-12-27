@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import site.litzs.pulse.data.*
 import site.litzs.pulse.desktop.PcRelay
 import site.litzs.pulse.ops.*
+import site.litzs.pulse.ui.ModuleLayout
 import site.litzs.pulse.ui.monitorHost
 import site.litzs.pulse.widget.*
 import org.junit.Assert.*
@@ -376,6 +377,46 @@ class QuotaStorageTest {
         } finally {
             PcSampleWorker.cancelAll(context)
             WidgetRefresh.clear(context, "DEVICES")
+        }
+    }
+
+    @Test fun editingTheDockCannotReviveAFailedDeviceSample() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val now = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60
+            val scope = repo.quotaScope()
+            val raw = """{"now":$now,"nodes":{"seoul":{"seen":$now,"cpu":99,"memory":20}}}"""
+            val synthetic = FleetEffects(trend = { _, _, _ -> }, alerts = { _, _, _ -> })
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, raw, scope, effects = synthetic))
+            val state = repo.current().copy(nodeOptions = mapOf("seoul" to NodeOptions(cpuLimit = 90)))
+            val receipt = requireNotNull(state.fleet).receivedElapsed
+            val host = Device.SEOUL
+            assertTrue(state.monitorHost(host, state.monitorClock(receipt, null)).warnings.isNotEmpty())
+            val offline = runCatching {
+                repo.readFleet(profile, scope, fetch = { throw IOException("synthetic") })
+            }.exceptionOrNull()
+            assertTrue(offline is IOException)
+            val failure = requireNotNull(FleetWrites.failedReceipt.value)
+            assertTrue(state.monitorClock(receipt, failure).expired)
+            val prefs = context.getSharedPreferences("sections_v3", 0)
+            val dock = prefs.getString("dock", null)
+            try {
+                ModuleLayout.restore(context, "BOOKS,MUSIC,LIBRARY")
+                assertTrue(Part.revision.value != scope.moduleRevision)
+                assertEquals(failure, FleetWrites.failedReceipt.value)
+                val clock = state.monitorClock(receipt + 1_000, failure)
+                assertTrue(clock.expired)
+                assertTrue(state.monitorHost(host, clock).warnings.isEmpty())
+                assertEquals("缓存", widgetReadings(state, listOf(host), clock).single().badge)
+                // The request captured before the edit must still fail its original commit gate.
+                val newer = fleetRaw(now + 1)
+                assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, newer, scope, effects = synthetic))
+                assertEquals(failure, FleetWrites.failedReceipt.value)
+                assertEquals(FleetSaveResult.Advanced,
+                    repo.saveFleet(profile, newer, repo.quotaScope(), effects = synthetic))
+                assertNull(FleetWrites.failedReceipt.value)
+            } finally {
+                prefs.edit().putString("dock", dock).commit()
+            }
         }
     }
 

@@ -33,6 +33,9 @@ enum class Part(val title: String, val explanation: String) {
 
     companion object {
         val revision = MutableStateFlow(0)
+        // A dock edit or a different module invalidates in-flight work but cannot
+        // turn a failed device sample back into a successful one.
+        internal val deviceRevision = MutableStateFlow(0)
 
         fun active(ctx: Context) = entries.filter { it.enabled(ctx) }.toSet()
     }
@@ -54,6 +57,7 @@ enum class Part(val title: String, val explanation: String) {
             FleetWrites.serialized {
                 parts.edit().putBoolean(name, enabled).apply()
                 revision.update { it + 1 }
+                deviceRevision.update { it + 1 }
                 FleetWrites.failedReceipt.value = null
                 WidgetRefresh.invalidateDevices(app)
             }

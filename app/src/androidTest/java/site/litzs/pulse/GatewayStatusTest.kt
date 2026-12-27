@@ -903,7 +903,7 @@ class GatewayStatusTest {
         }
         try {
             ui.runOnIdle {
-                FleetWrites.failedReceipt.value = FleetFailure(settings.fleetAuthEpoch, 0L, Part.revision.value,
+                FleetWrites.failedReceipt.value = FleetFailure(settings.fleetAuthEpoch, 0L, Part.deviceRevision.value,
                     fleet.now, fleet.receivedElapsed, "测试断网")
             }
             val warning = "刷新失败，以下为上次采样。"

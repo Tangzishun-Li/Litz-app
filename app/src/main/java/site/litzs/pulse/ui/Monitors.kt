@@ -129,7 +129,7 @@ internal fun rememberFleetClock(settings: SettingsState): FleetClock {
     val sample = settings.fleet
     val owner = LocalLifecycleOwner.current
     val failed by FleetWrites.failedReceipt.collectAsState()
-    val revision by Part.revision.collectAsState()
+    val revision by Part.deviceRevision.collectAsState()
     if (sample == null) return settings.monitorClock(0L, failed, revision)
     var elapsed by remember(sample, failed, revision) {
         mutableLongStateOf(android.os.SystemClock.elapsedRealtime())

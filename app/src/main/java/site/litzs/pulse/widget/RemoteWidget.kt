@@ -50,7 +50,7 @@ class RemoteWidget : GlanceAppWidget() {
         val initialOptions = widgetPreferences(context, id, widgetId)
         provideContent {
             val settings by repo.settings.collectAsState(initial)
-            val changes by Part.revision.collectAsState()
+            val changes by Part.deviceRevision.collectAsState()
             val on =
                 remember(changes, settings.pairing) {
                     Part.DEVICES.enabled(context) && settings.pairing != null
