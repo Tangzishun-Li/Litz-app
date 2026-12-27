@@ -27,6 +27,32 @@ internal fun slideFrame(fraction: Float, side: Int, behind: Boolean): PageFrame 
     return PageFrame(x = side * (if (behind) f - 1f else f))
 }
 
+/** Travel and lens shift are measured in logical slots, mirrored together at draw time. */
+internal data class DockFrame(
+    val travel: Float, val lensShift: Float, val stretch: Float,
+    private val target: Int, private val transfer: Float,
+) {
+    // A tap two slots away should never light up the tab passing through the centre.
+    fun focus(offset: Int): Float = when (offset) {
+        0 -> 1f - transfer
+        target -> transfer
+        else -> 0f
+    }
+}
+
+internal fun dockFrame(delta: Int, fraction: Float): DockFrame {
+    val f = if (delta == 0) 0f else fraction.coerceIn(0f, 1f)
+    // Reach towards the incoming tab, compress slightly on arrival, then settle.
+    // Both endpoints are neutral so a reversal retraces the gesture with no spring left running.
+    val pulse = 4f * f * (1f - f)
+    return DockFrame(
+        travel = delta * f,
+        lensShift = delta.coerceIn(-1, 1) * pulse * (.44f - .60f * f),
+        stretch = pulse * (.48f - .8f * f * f),
+        target = delta, transfer = f * f * (3f - 2f * f),
+    )
+}
+
 /** Side is physical motion. Tab order follows the layout direction. */
 internal fun adjacentTab(current: Int, side: Int, rtl: Boolean): Int = current + if (rtl) side else -side
 
