@@ -94,6 +94,11 @@ def _delivery(root, owner, auth, principal, data, grant, song):
         verify(c, scope, nas["id"] if nas else "")
         check(_grant(root, auth, scope) == grant, 403)
         job = c.execute("SELECT id,state,quality,changed FROM jobs WHERE track=?", (key,)).fetchone()
+        if job is not None:
+            # A fresh search can find the same track under a different account.
+            # Check the original job on both status and queue, including retries.
+            check(c.execute("SELECT 1 FROM nas_job_origin WHERE job=? AND scope=?",
+                            (job["id"], scope)).fetchone() is not None, 409)
         state = job["state"] if job else "new"
         retry = state == "failed" and job["quality"] == music_quality.AUTO
         proof = ""

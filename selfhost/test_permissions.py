@@ -905,6 +905,8 @@ class DesktopGrantTests(unittest.TestCase):
             payload.update(fields)
             status, raw = self.send(NETEASE, "POST", field(**payload), HTTP_AUTHORIZATION="Bearer " + who)
             self.assertEqual(expected, status, action)
+            if status == 409:
+                self.assertEqual(b"", raw)
             if status == 200:
                 self.assertNotIn(b"private", raw)
                 return raw if action == "play" else json.loads(raw)
@@ -1002,6 +1004,70 @@ class DesktopGrantTests(unittest.TestCase):
         request("play", 409, **selected)
         self.set_netease(library, "d" * 32)
         request("search", 409)
+
+    def failed_catalog_job(self):
+        import desktop_catalog
+        library, request, device, _ = self.desktop_catalog()
+        desktop_catalog.allow(self.root, library, device)
+        receiver = library.pair(dict(kind="nas", name="Fixture"))
+        joined = library.worker("/agent/join", "", field(kind="nas", code=receiver["code"]))
+        desktop_music.allow_nas(self.root, library, device)
+        result = request("search", source="netease")
+        selected = dict(key=result["key"], track=result["items"][0]["key"])
+        proof = request("status", **selected)["proof"]
+        self.assertEqual("waiting", request("queue", proof=proof, **selected)["state"])
+        auth = "Bearer " + joined["token"]
+        claim = library.worker("/agent/claim", auth, field())
+        library.worker("/agent/finish", auth, field(job=claim["job"], lease=claim["lease"], detail="storage"))
+        return library, request, selected, claim["job"]
+
+    def test_desktop_catalog_cannot_read_or_retry_previous_account_jobs(self):
+        import desktop_catalog
+        library, request, original, job = self.failed_catalog_job()
+        old_proof = request("status", **original)["proof"]
+        library.personal.finish_change(library, True)
+        scope = library.personal.account_scope(library)
+        self.assertNotEqual("a" * 32, scope)
+        desktop_music.allow(self.root, library)
+        token, device = self.enroll(["netease"])
+        desktop_catalog.allow(self.root, library, device)
+        desktop_music.allow_nas(self.root, library, device)
+        fresh = request("search", who=token, scope=scope, source="netease")
+        self.assertEqual(original["track"], fresh["items"][0]["key"])
+        selected = dict(who=token, scope=scope, key=fresh["key"], track=original["track"])
+        for state in ("failed", "waiting", "working", "done"):
+            with self.subTest(state=state):
+                with library.connect() as c:
+                    c.execute("UPDATE jobs SET state=? WHERE id=?", (state, job))
+                request("status", 409, **selected)
+                request("queue", 409, proof=old_proof, **selected)
+                with library.connect() as c:
+                    self.assertEqual([(job, state, "a" * 32)], [tuple(row) for row in c.execute(
+                        "SELECT j.id,j.state,n.scope FROM jobs j LEFT JOIN nas_job_origin n ON n.job=j.id")])
+
+    def test_desktop_catalog_missing_origin_invalidates_an_existing_confirmation(self):
+        library, request, selected, job = self.failed_catalog_job()
+        proof = request("status", **selected)["proof"]
+        self.assertTrue(proof)
+        with library.connect() as c:
+            c.execute("DELETE FROM nas_job_origin WHERE job=?", (job,))
+        request("queue", 409, proof=proof, **selected)
+        request("status", 409, **selected)
+        with library.connect() as c:
+            self.assertEqual([(job, "failed", "storage")], [tuple(row) for row in c.execute(
+                "SELECT id,state,detail FROM jobs")])
+            self.assertEqual(0, c.execute("SELECT COUNT(*) FROM nas_job_origin").fetchone()[0])
+
+    def test_desktop_catalog_current_account_can_confirm_one_retry(self):
+        library, request, selected, job = self.failed_catalog_job()
+        failed = request("status", **selected)
+        self.assertEqual("failed", failed["state"])
+        self.assertTrue(failed["proof"])
+        for _ in range(2):
+            self.assertEqual("waiting", request("queue", proof=failed["proof"], **selected)["state"])
+        with library.connect() as c:
+            self.assertEqual([(job, "waiting", "a" * 32)], [tuple(row) for row in c.execute(
+                "SELECT j.id,j.state,n.scope FROM jobs j LEFT JOIN nas_job_origin n ON n.job=j.id")])
 
     def test_desktop_nas_requires_specific_opt_in_and_rechecks_after_fetch(self):
         from fnos import inventory
