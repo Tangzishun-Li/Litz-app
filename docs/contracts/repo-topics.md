@@ -32,6 +32,7 @@
   "note": "核对示例素材。",
   "referenceUrl": "",
   "imageUrl": "",
+  "discoveredOn": "2025-12-31",
   "createdAt": "2026-01-01T04:00:00.000Z",
   "updatedAt": "2026-01-01T04:00:00.000Z",
   "publishedIn": [],
@@ -39,7 +40,7 @@
 }
 ```
 
-- 站点创建小写 UUID v4，保留首次来源与入库时间。日期使用 UTC 格式。首次入库时间不代表原始加星时间。
+- 站点创建小写 UUID v4，保留首次来源与入库时间。入库和更新时刻使用 UTC 格式。可选只读字段 `discoveredOn` 为站主在网页工作室补记的首次发现日期（`YYYY-MM-DD`，不做时区转换）。缺失或留空时只标为入库日期，不从加星时间猜测。应用提交选题时保留站点日期。
 - 仓库名为 `owner/repo`。链接必须是 GitHub 仓库主页，匹配到的项目名才会提交。来源为 `manual`、`stars` 或 `radar`。
 - 九个可编辑字段为 `stage`、`tried`、`selected`、`score`、`tag`、`summary`、`note`、`referenceUrl`、`imageUrl`。进度可选 `interested`、`later`、`tried`、`writing`、`archived`。试用阶段将已体验置为真，归档取消下期选择，其他阶段不抹去已体验记录。
 - 未评分传 JSON null，打分为 1–10 的整数。标签为单个关键词，最多 30 字，允许文字、数字和 `.-_+`。简介 600 字，私人笔记 2000 字。资料和图片地址可留空或填写不带凭据的 HTTPS 链接，各最多 500 字，不要粘贴临时签名和私有分享参数。服务端去掉首尾空白。不要把链接内容写入错误日志。
