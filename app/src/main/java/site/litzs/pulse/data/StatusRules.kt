@@ -84,20 +84,20 @@ internal fun Fleet.receiptClock(elapsedMillis: Long): FleetClock {
 
 /** Only a failure of this grant and this exact receipt can demote a live sample. */
 internal data class FleetFailure(
-    val authEpoch: Long, val fleetRevision: Long, val moduleRevision: Int,
+    val authEpoch: Long, val fleetRevision: Long, val deviceRevision: Int,
     val serverNow: Long?, val receivedElapsed: Long?, val message: String,
 )
 
 internal fun SettingsState.monitorClock(
     elapsedMillis: Long,
     failed: FleetFailure?,
-    moduleRevision: Int = Part.revision.value,
+    deviceRevision: Int = Part.deviceRevision.value,
 ): FleetClock {
     val clock = fleet?.receiptClock(elapsedMillis) ?: FleetClock(0L, 0L, hasReceipt = false)
     if (fleetRevision % 2L != 0L)
         return clock.copy(failure = "监控授权未通过，请核对时间和绑定，待新采样后手动刷新")
     if (failed == null || failed.authEpoch != fleetAuthEpoch || failed.fleetRevision != fleetRevision ||
-        failed.moduleRevision != moduleRevision || failed.serverNow != fleet?.now ||
+        failed.deviceRevision != deviceRevision || failed.serverNow != fleet?.now ||
         failed.receivedElapsed != fleet?.receivedElapsed) return clock
     return clock.copy(failure = failed.message)
 }

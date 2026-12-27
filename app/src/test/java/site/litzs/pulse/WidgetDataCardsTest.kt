@@ -297,7 +297,7 @@ class WidgetDataCardsTest {
         val failure = FleetFailure(4L, 2L, 6, 1000L, 10_000L, "测试断网")
         assertEquals("缓存", row(fleet, 10_000L, failure).badge)
         for (late in listOf(failure.copy(serverNow = 999L), failure.copy(receivedElapsed = 9_999L),
-            failure.copy(moduleRevision = 4), failure.copy(fleetRevision = 0L), failure.copy(authEpoch = 3L)))
+            failure.copy(deviceRevision = 4), failure.copy(fleetRevision = 0L), failure.copy(authEpoch = 3L)))
             assertEquals("在线", row(fleet, 10_000L, late).status)
         assertEquals("缓存", row(fleet, 9_999L).badge)
         assertEquals("缓存", row(fleet.copy(receivedElapsed = 0L), 10_000L).badge)
