@@ -12,7 +12,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "Tangzishun-Li/Litz-app"
-SHOTS = """home sunrise library settings devices widgets books book-sources book-subscriptions
+SHOTS = """home b5-playback-bar sunrise library settings devices widgets books book-sources book-subscriptions
 traffic owned-nodes owned-editor owned-widget music-floating-handle lyrics-actions
 music player lyrics queue catalog albums music-search karaoke music-manage music-interrupted music-versions
 feeds rss-independent rss-stream rss-inline
