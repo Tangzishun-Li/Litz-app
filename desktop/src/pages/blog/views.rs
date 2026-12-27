@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop_ui::{art, Scene};
 use chrono::{DateTime, Local};
 use egui::{Button, Color32, Frame, RichText, TextEdit};
 
@@ -102,12 +103,24 @@ fn document_rows(
                             .on_hover_text(row.name())
                             .clicked();
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(row.label())
-                                    .color(accent(ui))
-                                    .strong()
-                                    .size(13.),
-                            );
+                            let ink = if row.kind == "wiki" {
+                                if ui.visuals().dark_mode {
+                                    Color32::from_rgb(200, 191, 255)
+                                } else {
+                                    Color32::from_rgb(91, 74, 157)
+                                }
+                            } else {
+                                accent(ui)
+                            };
+                            Frame::new()
+                                .corner_radius(5)
+                                .inner_margin(egui::Margin::symmetric(7, 2))
+                                .fill(ink.gamma_multiply(0.10))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(row.label()).color(ink).strong().size(13.),
+                                    );
+                                });
                             ui.small(&details);
                         });
                         if !row.folder.is_empty() || !row.slug.is_empty() {
@@ -235,8 +248,12 @@ impl Blog {
                 return;
             }
             card(ui, |ui| {
+                let decorated = ui.available_width() >= 675.;
                 if let Some(session) = &self.session {
                     ui.horizontal_wrapped(|ui| {
+                        if decorated {
+                            notebook(ui, 105.);
+                        }
                         heading(ui, &session.site);
                         ui.colored_label(accent(ui), "工作室已连接");
                         refresh = ui.button("刷新站点文档").clicked();
@@ -253,6 +270,9 @@ impl Blog {
                     }
                 } else {
                     ui.horizontal_wrapped(|ui| {
+                        if decorated {
+                            notebook(ui, 105.);
+                        }
                         heading(ui, "本机写作");
                         if ui
                             .add_enabled(!self.preview, Button::new("登录站点"))
@@ -616,151 +636,123 @@ fn password_and_one_time_code_have_no_undo_or_redo_state() {
     });
 }
 
+fn notebook(ui: &mut Ui, width: f32) {
+    let (cover, _) = ui.allocate_exact_size(egui::vec2(width, width / 2.25), egui::Sense::hover());
+    art(ui, cover, Scene::Sketch, if width > 160. { 10 } else { 6 });
+    // The bookmark only crosses the painted sky, leaving the writing surface clear.
+    let ribbon = (width * 0.056).clamp(10., 20.);
+    let start = cover.right_top() - egui::vec2(ribbon * 2.1, 0.);
+    let at = |x, y| start + egui::vec2(x, y) * ribbon;
+    let color = Color32::from_rgb(184, 78, 52);
+    ui.painter()
+        .rect_filled(egui::Rect::from_min_max(start, at(1., 1.36)), 0., color);
+    for side in [0., 1.] {
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![at(0.5, 1.35), at(side, 1.35), at(side, 1.8)],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
 fn welcome(ui: &mut Ui, preview: bool) -> Option<&'static str> {
-    use egui::{vec2, Rect, Stroke};
-    const NAVY: Color32 = Color32::from_rgb(24, 40, 60);
-    const MINT: Color32 = Color32::from_rgb(133, 222, 198);
-    const PAPER: Color32 = Color32::from_rgb(236, 243, 251);
     let mut choice = None;
+    let paper = if ui.visuals().dark_mode {
+        Color32::from_rgb(35, 45, 60)
+    } else {
+        Color32::from_rgb(252, 249, 243)
+    };
     Frame::new()
-        .fill(NAVY)
-        .corner_radius(18)
-        .inner_margin(22)
+        .fill(paper)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(12)
+        .inner_margin(14)
         .show(ui, |ui| {
             let width = ui.available_width();
-            ui.set_min_width(width);
-            let art = width >= 460.;
-            if art {
-                let center = ui.next_widget_position() + vec2(width - 82., 65.);
-                let p = |x: f32, y: f32| center + vec2(x, y);
-                let draw = ui.painter();
-                let shape = Rect::from_min_max(p(-50., -50.), p(32., 50.));
-                draw.rect_filled(shape.translate(vec2(-12., -6.)), 8., MINT);
-                draw.rect_filled(shape, 8., PAPER);
-                draw.rect_filled(Rect::from_min_max(p(-37., -35.), p(-8., -27.)), 2., NAVY);
-                for row in 0..5 {
-                    let y = -13. + row as f32 * 11.;
-                    draw.line_segment(
-                        [p(-37., y), p(if row == 4 { -8. } else { 17. }, y)],
-                        Stroke::new(2_f32, Color32::from_rgb(117, 144, 169)),
-                    );
-                }
-                let nib = p(8., 37.);
-                let end = p(48., -20.);
-                draw.line_segment(
-                    [nib, end],
-                    Stroke::new(12_f32, Color32::from_rgb(255, 191, 146)),
-                );
-                draw.circle_filled(end, 6., Color32::from_rgb(251, 166, 114));
-                draw.line_segment([nib, nib + vec2(-5., 7.)], Stroke::new(4_f32, NAVY));
-            }
-            ui.scope(|ui| {
-                if art {
-                    ui.set_max_width(width - 154.);
-                }
-                ui.set_min_height(130.);
-                ui.label(
-                    RichText::new("本机写作")
-                        .size(24.)
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                ui.label(RichText::new("离线编辑 Markdown，草稿自动保存在本机。").color(PAPER));
-                ui.add_space(5.);
-                if ui
-                    .add(
-                        Button::new(RichText::new("写新文章").strong().color(NAVY))
-                            .fill(MINT)
-                            .corner_radius(12)
-                            .min_size(vec2(112., 34.)),
-                    )
-                    .clicked()
-                {
+            let mut actions = |ui: &mut Ui| {
+                ui.label(RichText::new("本机写作").size(24.).strong());
+                ui.label("离线编辑 Markdown，草稿自动保存在本机。");
+                ui.add_space(3.);
+                if primary(ui, "写新文章", true) {
                     choice = Some("post");
                 }
-            });
-        });
-    ui.add_space(6.);
-    let templates = [
-        ("wiki", "新建知识库", "按目录整理笔记与参考资料"),
-        ("login", "登录站点", "管理站点草稿与发布文章"),
-    ];
-    let n = if ui.available_width() >= 540. { 2 } else { 1 };
-    for chunk in templates.chunks(n) {
-        ui.columns(n, |cols| {
-            for (column, &(kind, title, subtitle)) in cols.iter_mut().zip(chunk) {
-                let enabled = kind != "login" || !preview;
-                let response = Frame::new()
-                    .corner_radius(16)
-                    .inner_margin(16)
-                    .fill(column.visuals().window_fill())
-                    .show(column, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        if !enabled {
-                            ui.disable();
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            let (r, _) =
-                                ui.allocate_exact_size(vec2(40., 40.), egui::Sense::hover());
-                            let p = |x: f32, y: f32| r.center() + vec2(x, y);
-                            let (bg, ink) = if kind == "login" {
-                                (
-                                    Color32::from_rgb(255, 233, 219),
-                                    Color32::from_rgb(175, 79, 41),
-                                )
-                            } else {
-                                (
-                                    Color32::from_rgb(226, 240, 250),
-                                    Color32::from_rgb(66, 87, 164),
-                                )
-                            };
-                            let draw = ui.painter_at(r);
-                            draw.rect_filled(r, 10., bg);
-                            if kind == "login" {
-                                let line = Stroke::new(1.8_f32, ink);
-                                draw.circle_stroke(r.center(), 11., line);
-                                draw.add(egui::Shape::ellipse_stroke(
-                                    r.center(),
-                                    vec2(5., 11.),
-                                    line,
-                                ));
-                                draw.line_segment([p(-11., 0.), p(11., 0.)], line);
-                            } else {
-                                for x in [-9., -3., 3.] {
-                                    draw.rect_filled(
-                                        Rect::from_min_max(p(x, -8.), p(x + 4., 8.)),
-                                        1.,
-                                        ink,
-                                    );
-                                }
-                                draw.line_segment(
-                                    [p(9., -6.), p(12., 7.)],
-                                    Stroke::new(3_f32, ink),
-                                );
+                ui.add_space(3.);
+                ui.separator();
+                for (kind, label, hint, ink) in [
+                    (
+                        "wiki",
+                        "新建知识库",
+                        "按目录整理笔记与参考资料",
+                        Color32::from_rgb(145, 128, 203),
+                    ),
+                    (
+                        "login",
+                        "登录站点",
+                        "管理站点草稿与发布文章",
+                        Color32::from_rgb(46, 163, 147),
+                    ),
+                ] {
+                    let enabled = kind != "login" || !preview;
+                    let response = Frame::new()
+                        .inner_margin(egui::Margin::symmetric(13, 8))
+                        .corner_radius(9)
+                        .fill(ui.visuals().window_fill().lerp_to_gamma(ink, 0.08))
+                        .stroke(egui::Stroke::new(1., ink.gamma_multiply(0.30)))
+                        .show(ui, |ui| {
+                            if !enabled {
+                                ui.disable();
                             }
-                            heading(ui, title);
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            heading(ui, label);
+                            ui.small(hint);
+                        })
+                        .response;
+                    if enabled {
+                        let hit = response
+                            .interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        hit.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                ui.is_enabled(),
+                                label,
+                            )
                         });
-                        ui.small(subtitle);
-                    })
-                    .response;
-                if enabled {
-                    let response = response
-                        .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if response.hovered() || response.has_focus() {
-                        column.painter().rect_stroke(
-                            response.rect,
-                            16.,
-                            Stroke::new(1.5_f32, accent(column)),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    if response.clicked() {
-                        choice = Some(kind);
+                        if hit.hovered() || hit.has_focus() {
+                            ui.painter().rect_stroke(
+                                hit.rect,
+                                9.,
+                                egui::Stroke::new(1.5_f32, accent(ui)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if hit.clicked() {
+                            choice = Some(kind);
+                        }
                     }
                 }
+            };
+            if width >= 760. {
+                let text = (width * 0.37).clamp(297., 455.);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(text, 1.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(text);
+                            actions(ui);
+                        },
+                    );
+                    ui.add_space(5.);
+                    let available = ui.available_width();
+                    notebook(ui, available);
+                });
+            } else {
+                notebook(ui, width);
+                ui.add_space(6.);
+                actions(ui);
             }
         });
-    }
     choice
 }

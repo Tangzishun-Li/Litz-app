@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop_ui::{art, Scene};
 use egui::{Button, Color32, ComboBox, Frame, TextEdit};
 
 fn accent(ui: &Ui) -> Color32 {
@@ -654,7 +655,11 @@ impl Interests {
         }
         let previous = self.filter.clone();
         let list_available = ui.available_width() >= 470.;
+        let stamp = ui.available_width() >= 545.;
         ui.horizontal_wrapped(|ui| {
+            if stamp {
+                sketch(ui, 90.);
+            }
             title(ui, "我的收藏");
             if list_available {
                 ui.selectable_value(&mut self.cards, false, "列表");
@@ -1416,62 +1421,38 @@ fn source_icon(ui: &mut Ui, origin: Origin, size: f32) {
     }
 }
 
+fn sketch(ui: &mut Ui, width: f32) {
+    let border = if width > 180. { 5. } else { 2. };
+    let height = (width - 2. * border) / 2.25 + 2. * border;
+    let (paper, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(paper, 4., Color32::from_rgb(255, 249, 231));
+    art(ui, paper.shrink(border), Scene::Sketch, 3);
+    if width > 180. {
+        let tape = egui::Rect::from_center_size(
+            paper.center_top() + egui::vec2(0., 2.),
+            egui::vec2((width * 0.21).clamp(54., 105.), 14.),
+        );
+        painter.rect_filled(
+            tape,
+            1.,
+            Color32::from_rgba_unmultiplied(252, 216, 161, 205),
+        );
+    } else {
+        painter.rect_stroke(
+            paper,
+            4.,
+            egui::Stroke::new(1., ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 fn welcome(ui: &mut Ui) -> Option<Source> {
     let mut selected = None;
     navy(ui, |ui| {
         let width = ui.available_width();
-        let art = width >= 400.;
-        let corner = ui.next_widget_position();
-        if art {
-            let center = corner + egui::vec2(width - 68., 58.);
-            for (degrees, color) in [
-                (-21f32, Color32::from_rgb(165, 183, 254)),
-                (-7., PEACH),
-                (12., MINT),
-            ] {
-                let rotate = egui::emath::Rot2::from_angle(degrees.to_radians());
-                let p = |x: f32, y: f32| center + rotate * egui::vec2(x, y);
-                let draw = ui.painter();
-                let corners =
-                    egui::Rect::from_min_max(egui::pos2(-34., -44.), egui::pos2(34., 44.));
-                let points = [
-                    corners.left_top(),
-                    corners.right_top(),
-                    corners.right_bottom(),
-                    corners.left_bottom(),
-                ];
-                draw.add(egui::Shape::convex_polygon(
-                    points.map(|v| p(v.x, v.y)).to_vec(),
-                    color,
-                    egui::Stroke::new(7_f32, color),
-                ));
-                if degrees > 0. {
-                    draw.circle_filled(p(15., -25.), 5., NAVY);
-                    let green = Color32::from_rgb(16, 121, 105);
-                    for points in [
-                        [(-28., 0.), (-11., -20.), (8., 0.)],
-                        [(-10., 0.), (9., -13.), (27., 0.)],
-                    ] {
-                        draw.add(egui::Shape::convex_polygon(
-                            points.map(|(x, y)| p(x, y)).to_vec(),
-                            green,
-                            egui::Stroke::NONE,
-                        ));
-                    }
-                    for y in [13., 24.] {
-                        draw.line_segment(
-                            [p(-25., y), p(if y > 20. { 0. } else { 20. }, y)],
-                            egui::Stroke::new(3_f32, NAVY),
-                        );
-                    }
-                }
-            }
-        }
-        ui.scope(|ui| {
-            ui.set_min_height(116.);
-            if art {
-                ui.set_max_width(width - 148.);
-            }
+        let mut intro = |ui: &mut Ui| {
             ui.label(
                 RichText::new("收藏项目、视频和笔记")
                     .size(23.)
@@ -1484,13 +1465,27 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
                 .add(
                     Button::new(RichText::new("粘贴链接或导入清单").strong().color(NAVY))
                         .fill(MINT)
-                        .corner_radius(12),
+                        .corner_radius(10),
                 )
                 .clicked()
             {
                 selected = Some(Source::Local);
             }
-        });
+        };
+        if width >= 610. {
+            ui.horizontal(|ui| {
+                sketch(ui, (width * 0.42).min(465.));
+                ui.add_space(12.);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    intro(ui);
+                });
+            });
+        } else {
+            sketch(ui, width);
+            ui.add_space(7.);
+            intro(ui);
+        }
     });
     ui.add_space(6.);
     title(ui, "导入公开收藏");
@@ -1512,10 +1507,16 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
     for group in items.chunks(columns) {
         ui.columns(columns, |uis| {
             for (column, &(source, origin, name, caption)) in uis.iter_mut().zip(group) {
+                let tint = if source == Source::Github {
+                    Color32::from_rgb(127, 154, 225)
+                } else {
+                    Color32::from_rgb(65, 192, 156)
+                };
                 let response = Frame::new()
-                    .fill(column.visuals().window_fill())
+                    .fill(column.visuals().window_fill().lerp_to_gamma(tint, 0.09))
+                    .stroke(egui::Stroke::new(1., tint.gamma_multiply(0.38)))
                     .inner_margin(16)
-                    .corner_radius(16)
+                    .corner_radius(11)
                     .show(column, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
@@ -1530,7 +1531,7 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
                 if response.hovered() || response.has_focus() {
                     column.painter().rect_stroke(
                         response.rect,
-                        16.,
+                        11.,
                         egui::Stroke::new(1.5_f32, accent(column)),
                         egui::StrokeKind::Inside,
                     );

@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop_ui::{art, Scene};
 use egui::{Align, Layout, Pos2, Rect, Sense};
 use std::collections::HashMap;
 
@@ -286,6 +287,68 @@ fn thumb(
     response
 }
 
+fn welcome(ui: &mut Ui) -> Option<Panel> {
+    let mut destination = None;
+    let blue = if ui.visuals().dark_mode {
+        Color32::from_rgb(30, 52, 70)
+    } else {
+        Color32::from_rgb(232, 245, 251)
+    };
+    surface(ui)
+        .inner_margin(14)
+        .corner_radius(12)
+        .fill(blue)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            let image_width = if width >= 665. {
+                (width * 0.48).min(664.)
+            } else {
+                width
+            };
+            let plane = |ui: &mut Ui| {
+                let size = Vec2::new(image_width, image_width / 2.25);
+                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                art(ui, r, Scene::News, 9);
+            };
+            let mut connect = |ui: &mut Ui| {
+                ui.label(RichText::new("从喜欢的站点开始").strong().size(21.));
+                ui.add_space(3.);
+                ui.label("添加订阅链接，导入 OPML，或接续已有阅读账号。");
+                ui.add_space(9.);
+                ui.horizontal_wrapped(|ui| {
+                    if action(ui, "管理订阅源").clicked() {
+                        destination = Some(Panel::Subscriptions);
+                    }
+                    if ui.button("连接 FreshRSS").clicked() {
+                        destination = Some(Panel::Settings);
+                    }
+                });
+            };
+            if width >= 665. {
+                ui.horizontal(|ui| {
+                    ui.add_space(6.);
+                    let text = (ui.available_width() - image_width - ui.spacing().item_spacing.x)
+                        .max(180.);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text, 1.),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text);
+                            connect(ui);
+                        },
+                    );
+                    plane(ui);
+                });
+            } else {
+                plane(ui);
+                ui.add_space(6.);
+                connect(ui);
+            }
+        });
+    destination
+}
+
 fn navigation_row(ui: &mut Ui, selected: bool, text: RichText, height: f32) -> egui::Response {
     let size = Vec2::new(ui.available_width(), height);
     ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
@@ -487,12 +550,22 @@ impl Feeds {
         for entry in self.data.entries.iter().filter(|e| !e.read) {
             *unread.entry(entry.source.as_str()).or_default() += 1;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("订阅源");
-            ui.weak(self.data.sources.len().to_string());
-            if ui.link("管理").clicked() {
-                self.panel = Panel::Subscriptions;
+        let show_stamp = ui.available_width() >= 177.;
+        ui.horizontal(|ui| {
+            if show_stamp {
+                let (stamp, _) = ui.allocate_exact_size(Vec2::new(77., 43.), Sense::hover());
+                art(ui, stamp, Scene::News, 7);
             }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                ui.strong("订阅源");
+                if ui
+                    .link(format!("管理 · {}", self.data.sources.len()))
+                    .clicked()
+                {
+                    self.panel = Panel::Subscriptions;
+                }
+            });
         });
         let width = ui.available_width();
         ui.push_id(("rss-nav-search", &self.accounts.current), |ui| {
@@ -752,29 +825,25 @@ impl Feeds {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if matching.is_empty() {
-                    surface(ui).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add_space(12.);
-                        if self.data.sources.is_empty() {
-                            ui.label(RichText::new("从喜欢的站点开始").strong().size(21.));
-                            ui.add_space(6.);
-                            ui.weak("添加订阅链接，导入 OPML，或接续已有阅读账号。");
-                            ui.horizontal_wrapped(|ui| {
-                                if action(ui, "管理订阅源").clicked() {
-                                    self.panel = Panel::Subscriptions;
-                                }
-                                if ui.button("连接 FreshRSS").clicked() {
-                                    self.connect.kind = Provider::Fresh;
-                                    self.panel = Panel::Settings;
-                                }
-                            });
-                        } else if self.data.entries.is_empty() {
-                            ui.strong("还没有文章，刷新后在这里阅读。");
-                        } else {
-                            ui.strong("目前没有符合条件的文章");
+                    if self.data.sources.is_empty() {
+                        if let Some(panel) = welcome(ui) {
+                            if panel == Panel::Settings {
+                                self.connect.kind = Provider::Fresh;
+                            }
+                            self.panel = panel;
                         }
-                        ui.add_space(12.);
-                    });
+                    } else {
+                        surface(ui).corner_radius(10).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add_space(12.);
+                            if self.data.entries.is_empty() {
+                                ui.strong("还没有文章，刷新后在这里阅读。");
+                            } else {
+                                ui.strong("目前没有符合条件的文章");
+                            }
+                            ui.add_space(12.);
+                        });
+                    }
                 }
                 for i in matching.iter().take(visible) {
                     let row = &self.data.entries[*i];
@@ -783,7 +852,7 @@ impl Feeds {
                     };
                     let mut clicked = false;
                     ui.push_id(&row.key, |ui| {
-                        surface(ui)
+                        let card = surface(ui)
                             .inner_margin(11)
                             .corner_radius(10)
                             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -947,6 +1016,14 @@ impl Feeds {
                                     }
                                 });
                             });
+                        if !row.read {
+                            let r = card.response.rect;
+                            let mark = Rect::from_min_size(
+                                r.left_top() + egui::vec2(1., 13.),
+                                egui::vec2(3., (r.height() - 26.).clamp(8., 48.)),
+                            );
+                            ui.painter().rect_filled(mark, 2, accent(ui));
+                        }
                     });
                     if clicked {
                         open = Some(row.key.clone());
