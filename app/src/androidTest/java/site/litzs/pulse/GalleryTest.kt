@@ -85,7 +85,7 @@ class GalleryTest {
                 ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).fetchSemanticsNodes().size == 4
         }
         ui.onNodeWithTag("home-music").assertIsDisplayed().assertHasClickAction()
-        ui.onNodeWithTag("home-book").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("home-book").assertIsDisplayed().assertHasClickAction().assertTextContains("继续看")
         ui.onNodeWithTag("home-book-action").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithTag("home-date").assertIsDisplayed()
         ui.onNodeWithContentDescription("打开设置").assertDoesNotExist()
@@ -516,6 +516,9 @@ class GalleryTest {
             playingDemo.show()
             awaitHome()
             ui.onNodeWithTag("home-music-action").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithContentDescription("首页上一首").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithContentDescription("首页下一首").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithTag("home-music").assertTextContains("潮汐信笺")
             capture("b5-playback-bar")
         } finally {
             playingDemo.close()

@@ -155,9 +155,12 @@ private fun Sleeve(t:Track,playing:Boolean,bounds:SleeveBounds,setTone:(Color)->
 }
 
 @Composable
-internal fun SkipButton(by: Int, ink: Color = Navy, edge: Dp = 52.dp, action: () -> Unit) {
+internal fun SkipButton(
+    by: Int, ink: Color = Navy, edge: Dp = 52.dp,
+    label: String = if (by < 0) "上一首" else "下一首", action: () -> Unit,
+) {
     IconButton(action,Modifier.size(edge)) {
-        Canvas(Modifier.size(24.dp).semantics { contentDescription=if(by<0)"上一首" else "下一首" }
+        Canvas(Modifier.size(24.dp).semantics { contentDescription = label }
             .graphicsLayer { scaleX=if(by<0)-1f else 1f }) {
             val u=size.width/24
             val triangle=Path().apply {
