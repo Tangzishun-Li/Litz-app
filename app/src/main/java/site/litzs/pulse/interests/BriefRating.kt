@@ -284,7 +284,9 @@ internal fun TopicFeedback(repo: String, client: RadarFeedback, current: () -> B
         if (receipt.isNotEmpty() || (event != null && event.base !== draft?.base)) return
         if (pending != null && event != null && pending !== event) return
         issue = ""
-        if (event != null) pending = event
+        // Discard before reloading. A failed read must not resurrect the previous note or retry.
+        pending = event
+        if (event == null) draft = null
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val running = currentCoroutineContext().job
             InterestSessions.register(running)
