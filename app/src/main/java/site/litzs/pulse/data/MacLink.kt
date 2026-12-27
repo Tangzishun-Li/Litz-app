@@ -62,6 +62,8 @@ internal fun macCheckTicket(held: MacStatus, latest: MacStatus): MacStatusCheck 
             ticketId = held.ticketId,
             pendingIds = latest.pendingIds,
             bookRequests = latest.bookRequests,
+            pairMusic = latest.pairMusic,
+            issuedMusic = held.issuedMusic,
         ),
     )
 }
@@ -99,6 +101,11 @@ internal class MacDevice(
         }
 }
 
+internal val MacGrant.requiresMonitor: Boolean
+    get() = this == MacGrant.FLOW || this == MacGrant.DETAILS || this == MacGrant.PROCESSES
+
+internal fun Set<MacGrant>.hasGrantDependencies() = MacGrant.MONITOR in this || none { it.requiresMonitor }
+
 // Deliberately no generated toString or serializable/saved state. The desktop gets
 // its own credential directly from the server, never a copy of the phone's key.
 internal class MacStatus(
@@ -117,6 +124,10 @@ internal class MacStatus(
     val pendingIds: Set<String>? = null,
     val cancelled: Int? = null,
     val bookRequests: Boolean = false,
+    // A status may suggest selections. Only a separate, matching issue receipt confirms a ticket.
+    val pairDefaults: Set<MacGrant> = emptySet(),
+    val pairMusic: Boolean = false,
+    val issuedMusic: Boolean = false,
 )
 internal class MacLinkFailure(val hint: String) : Exception()
 
@@ -128,6 +139,7 @@ internal class MacLink(
     init { require(edge == ServiceRoutes.endpoint(edge)) }
     // The desktop client deliberately never guesses an unfamiliar proxy path.
     val canIssue = edge.toHttpUrl().encodedPath == "/pulse-edge"
+    @Volatile private var musicOffer: Set<MacGrant>? = null
 
     suspend fun request(
         action: MacAction,
@@ -136,7 +148,10 @@ internal class MacLink(
         replaceId: String? = null,
         ticketId: String? = null,
         booksOnly: Boolean = false,
+        pairMusic: Boolean = false,
     ): MacStatus {
+        require(!pairMusic || action == MacAction.ISSUE && !booksOnly && MacGrant.NETEASE in grants &&
+            musicOffer?.containsAll(grants) == true)
         require(!booksOnly || canRequestBooks && action == MacAction.ISSUE && grants.isEmpty())
         require(action != MacAction.ISSUE || booksOnly || grants.isNotEmpty())
         require(action != MacAction.ISSUE || canIssue)
@@ -145,15 +160,14 @@ internal class MacLink(
         require(replaceId == null || replaceId.matches(TICKET_ID))
         require(ticketId == null || ticketId.matches(TICKET_ID))
         val requested = grants.toSortedSet(compareBy { it.ordinal })
-        require(action != MacAction.ISSUE || MacGrant.MONITOR in requested || requested.none {
-            it == MacGrant.FLOW || it == MacGrant.DETAILS || it == MacGrant.PROCESSES
-        })
+        require(action != MacAction.ISSUE || requested.hasGrantDependencies())
         require(action != MacAction.REVOKE ||
             (device != null && (device == "legacy" || device.matches(Regex("[0-9a-f]{16}")))))
         val body = JSONObject().put("v", 2).put("action", action.wire)
         if (action == MacAction.ISSUE) {
             body.put("grants", JSONArray(requested.map { it.wire }))
             if (booksOnly) body.put("booksOnly", true)
+            if (pairMusic) body.put("pairMusic", true)
             if (replaceId != null) body.put("replaceId", replaceId)
         }
         if (action == MacAction.CANCEL && ticketId != null) body.put("ticketId", ticketId)
@@ -168,7 +182,11 @@ internal class MacLink(
                 )
             }
             return when (action) {
-                MacAction.STATUS -> parseStatus(reply)
+                MacAction.STATUS -> parseStatus(reply).also { status ->
+                    musicOffer = if (status.pairMusic) status.supported.filterTo(mutableSetOf()) {
+                        it.wire !in status.unsupported
+                    } else null
+                }
                 MacAction.DEVICES -> {
                     val devices = parseDevices(reply)
                     MacStatus(devices.isNotEmpty(), 0, devices = devices)
@@ -183,16 +201,23 @@ internal class MacLink(
                     } else if (reply.has("booksOnly")) {
                         throw MacLinkFailure("配对码类型与选择不符，请刷新后重新核对。")
                     }
-                    parseIssue(reply, requested)
+                    val confirmedMusic = optionalMusic(reply)
+                    if (confirmedMusic != pairMusic || reply.keys().asSequence().any { it.endsWith("Grants") })
+                        throw MacLinkFailure("服务器确认的权限与选择不符，未接受本次配对码。")
+                    parseIssue(reply, requested, confirmedMusic)
                 }
                 MacAction.CANCEL -> parseCancel(reply)
                 MacAction.REVOKE -> parseRevoke(reply, device!!)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: MacLinkFailure) {
+            if (action == MacAction.STATUS) musicOffer = null
             throw e
         } catch (e: java.io.IOException) {
             throw e
         } catch (_: Exception) {
+            if (action == MacAction.STATUS) musicOffer = null
             throw MacLinkFailure("服务器返回的授权结果不符合当前协议，未修改本机状态。")
         }
     }
@@ -211,6 +236,12 @@ internal class MacLink(
         return Triple(enabled, ends, supported)
     }
 
+    private fun optionalMusic(reply: JSONObject): Boolean {
+        if (!reply.has("pairMusic")) return false
+        return reply.opt("pairMusic") as? Boolean
+            ?: throw MacLinkFailure("服务器返回的电脑音乐授权标记无效。")
+    }
+
     private fun parseStatus(reply: JSONObject): MacStatus {
         val (enabled, ends, supported) = statusFields(reply)
         val devices = parseDevices(reply)
@@ -227,12 +258,19 @@ internal class MacLink(
         if (devices.any { d -> d.grants.any { it !in supported } }) {
             throw MacLinkFailure("服务器返回的设备授权超出声明范围，未修改本机状态。")
         }
+        val defaults = if (reply.has("pairDefaults")) parseGrantArray(reply.optJSONArray("pairDefaults"))
+            else emptySet()
+        val music = optionalMusic(reply)
+        if (!defaults.hasGrantDependencies() || defaults.any { it !in supported || it.wire in unsupported } ||
+            music && (MacGrant.NETEASE !in supported || MacGrant.NETEASE.wire in unsupported))
+            throw MacLinkFailure("服务器建议的授权类别与可用范围不符，请刷新核对。")
         return MacStatus(enabled, ends, devices = devices, pending = pending, legacy = legacy,
             supported = supported, unsupported = unsupported, pendingIds = pendingIds,
+            pairDefaults = defaults, pairMusic = music,
             bookRequests = canRequestBooks && reply.opt("bookRequests") == true)
     }
 
-    private fun parseIssue(reply: JSONObject, requested: Set<MacGrant>): MacStatus {
+    private fun parseIssue(reply: JSONObject, requested: Set<MacGrant>, music: Boolean): MacStatus {
         val code = reply.get("code") as? String
             ?: throw MacLinkFailure("服务器未返回有效配对码。")
         if (!code.matches(Regex("[A-Z2-7]{20}"))) {
@@ -251,12 +289,13 @@ internal class MacLink(
         }
         val supported = combinedGrants(reply, "supported", "extraSupported")
         val unsupported = parseStrings(reply.optJSONArray("unsupported"))
-        if (!returned.all { it in supported }) {
+        if (!returned.all { it in supported && it.wire !in unsupported }) {
             throw MacLinkFailure("服务器返回的授权类别不受支持。")
         }
         val ticketId = parseIssueTicketId(reply)
         return MacStatus(false, ends, code, returned, pending = 1,
             supported = supported, unsupported = unsupported, ticketId = ticketId,
+            issuedMusic = music,
             bookRequests = canRequestBooks && reply.opt("bookRequests") == true)
     }
 
@@ -376,14 +415,17 @@ internal class MacLink(
     companion object {
         fun from(settings: SettingsState, bookAccess: DesktopBookAccess? = null): MacLink? {
             val routes = ServiceProfile.routes
+            val binding = ServiceProfile.bindingRevision.value
             if (!settings.servicesReady || !Seoul.supports(settings.pairing)) return null
             return MacLink(routes.edge, canRequestBooks = bookAccess != null) { json ->
                 withContext(Dispatchers.IO) {
-                    check(ServiceProfile.routes == routes)
+                    fun checkOwner() = check(ServiceProfile.routes == routes && ServiceProfile.bindingRevision.value == binding)
+                    checkOwner()
                     val checkBooks = if (JSONObject(json).opt("booksOnly") == true)
                         requireNotNull(bookAccess) else null
                     checkBooks?.checkOwner()
                     val signed = PhoneIdentity.request(routes.edge, "/desktop/link", json.toByteArray())
+                    checkOwner()
                     checkBooks?.checkOwner()
                     val response = suspendCancellableCoroutine<String> { wait ->
                         val call = Seoul.desktopCall(signed)
@@ -398,7 +440,7 @@ internal class MacLink(
                             }
                         })
                     }
-                    check(ServiceProfile.routes == routes)
+                    checkOwner()
                     checkBooks?.checkOwner()
                     response
                 }
