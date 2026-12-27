@@ -1,6 +1,7 @@
 package site.litzs.pulse.rss
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.work.*
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -36,6 +37,7 @@ internal data class ReaderPlan(
     override fun toString() = "ReaderPlan(private)"
 
     companion object {
+        const val REMOTE_DEFAULT = 30
         const val MIN = 15
         const val MAX = 365 * 24 * 60
         // These are the exact positive values understood by older releases.
@@ -76,7 +78,7 @@ internal object ReaderSchedule {
     @Volatile internal var widgetRefreshObserver: ((WorkRequest, Data) -> Unit)? = null
     private val workers = Mutex()
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-clock", 0)
-    private var running: ReaderSession? = null
+    private var running: Job? = null
     private val accounts = MutableStateFlow(0L)
     val accountsChanged: StateFlow<Long> = accounts.asStateFlow()
     @Volatile var epoch = 0L
@@ -154,16 +156,37 @@ internal object ReaderSchedule {
     }
 
     fun interrupt() = synchronized(RssRequests) {
-        running?.stop()
+        running?.cancel()
         running = null
+    }
+
+    // A saved zero is intentional. Never infer a remote account from a bare account hash:
+    // a device-only reader would otherwise start contacting arbitrary sites in the background.
+    private fun initializePlan(c: Context, who: String): Boolean {
+        val store = prefs(c)
+        if (listOf("minutes.", "period.", "open.", "resume.", "intervals.", "notify.", "wifi.",
+                "charging.", "pages.", "days.").any { store.contains(it + who) }) return false
+        val minutes = if (store.getString("selected", null) != null) {
+            val login = runCatching { ReaderAccounts.load(c).login }.getOrNull() ?: return false
+            if (login.id != who) return false
+            if (login.service == ReaderService.Local) 0 else ReaderPlan.REMOTE_DEFAULT
+        } else {
+            // Verifies the route, account, module and inbox capability together.
+            PulseService.readerIndex(c) ?: return false
+            ReaderPlan.REMOTE_DEFAULT
+        }
+        store.edit { putInt("minutes." + who, minutes) }
+        return minutes > 0
     }
 
     fun reconcile(c: Context, replace: Boolean = false): Unit = synchronized(RssRequests) {
         val store = prefs(c)
         val manager = WorkManager.getInstance(c)
-        val settings = if (Part.READ_YOU.enabled(c)) owner(c)?.let { plan(c, it) } else null
-        val previous = store.getString("revision", null)
-        if (settings == null || !settings.automatic || previous == null) {
+        val who = if (Part.READ_YOU.enabled(c)) owner(c) else null
+        val initialized = who != null && initializePlan(c, who)
+        val settings = who?.let { plan(c, it) }
+        val previous = store.getString("revision", null)?.takeIf { it.isNotBlank() }
+        if (settings == null || !settings.automatic) {
             if (settings == null) {
                 store.edit().remove(MANUAL_REVISION).remove(MANUAL_OWNER).remove(MANUAL_ACTIVE).apply()
                 ReaderCards.resetRefreshThrottle(c)
@@ -177,9 +200,10 @@ internal object ReaderSchedule {
             return@synchronized
         }
         if (settings.notify) ReaderReminders.arm(c) else ReaderReminders.clear(c)
-        // Replace the legacy part-RSS work once, without creating a plan or changing constraints.
-        val migrate = !store.getBoolean("independent", false)
-        val revision = if (migrate) UUID.randomUUID().toString() else previous
+        // A restored schedule can lack its transient work revision. Re-arm it once,
+        // then KEEP on later launches so opening the app cannot postpone the next tick.
+        val migrate = !store.getBoolean("independent", false) || previous == null || initialized
+        val revision = if (migrate) UUID.randomUUID().toString() else checkNotNull(previous)
         if (migrate) store.edit().putString("revision", revision).apply()
         val network = if (settings.wifi) NetworkType.UNMETERED else NetworkType.CONNECTED
         val constraints = Constraints.Builder().setRequiredNetworkType(network)
@@ -217,7 +241,10 @@ internal object ReaderSchedule {
         newRows(before, after).map { it.rule.priority }
 
     suspend fun run(c: Context, revision: String, period: Int? = null) {
-        workers.withLock { runPeriod(c, revision, period) }
+        workers.withLock {
+            // Cancelling a tick on plan changes must not stop the foreground reader or its caller.
+            coroutineScope { launch { runPeriod(c, revision, period) } }
+        }
     }
 
     /** Explicit widget refresh reuses the same verified session/download path and lock.
@@ -403,39 +430,52 @@ internal object ReaderSchedule {
         val ticket = RssRequests.reading.generation.value
         val settings = plan(c, who)
         val minutes = period ?: settings.minutes // legacy work requests have no explicit period
+        val attached = RssIntegration.installed(c)
+        val live = attached as? ReaderSession
+        if (attached != null && live?.account != who) return
         fun current() = RssRequests.reading.active(c, ticket) && minutes in settings.periods &&
-            prefs(c).getString("revision", null) == revision && who == owner(c) && RssIntegration.installed(c) == null
-        if (!current()) return
-        var session: ReaderSession? = null
+            prefs(c).getString("revision", null) == revision && who == owner(c) && RssIntegration.installed(c) === attached
+        val job = currentCoroutineContext().job
+        synchronized(RssRequests) {
+            if (!current() || running != null) return
+            running = job
+        }
+        var owned: ReaderSession? = null
         var result = ""
         try {
-            val login = ReaderAccounts.load(c).login
-            val remote = if (login != null) DirectReader.open(c, login, ticket) else {
-                val pair = SettingsRepository(c).networkPairing() ?: throw PulseServiceError("请检查设备绑定")
-                val index = PulseService.readerIndex(c)
-                    ?: throw PulseServiceError("请先重新读取订阅状态")
-                GatewayReader(c, pair, index)
-            }
-            if (remote.account != who) return
-            val reader = synchronized(RssRequests) {
-                if (!current() || running != null) return
-                ReaderSession(c, remote).also { session = it; running = it }
+            // An activity left on the reading tab can remain installed for hours while
+            // the phone is locked. Borrow its serialized session instead of dropping every tick.
+            val reader = live ?: run {
+                val login = ReaderAccounts.load(c).login
+                val remote = if (login != null) DirectReader.open(c, login, ticket) else {
+                    val pair = SettingsRepository(c).networkPairing() ?: throw PulseServiceError("请检查设备绑定")
+                    val index = PulseService.readerIndex(c)
+                        ?: throw PulseServiceError("请先重新读取订阅状态")
+                    GatewayReader(c, pair, index)
+                }
+                if (remote.account != who) return
+                synchronized(RssRequests) {
+                    if (!current() || running !== job) return
+                    ReaderSession(c, remote).also { owned = it }
+                }
             }
             reader.open()
-            val previous = reader.shelf.value
+            val scope = ReaderSyncScope(settings, minutes)
+            var previous = reader.shelf.value
             val downloaded = withTimeoutOrNull(420_000L) {
-                reader.downloadResult(RssQuery(limit = 12), settings.pages, ReaderSyncScope(settings, minutes))
+                reader.downloadResult(RssQuery(limit = 12), settings.pages, scope,
+                    beforeRead = { previous = it })
             }
             synchronized(RssRequests) {
-                if (!current() || running !== reader) return
+                if (!current() || running !== job || !job.isActive) return
                 val after = reader.shelf.value
                 if (settings.notify) {
-                    ReaderReminders.accept(c, who, newRows(previous, after))
+                    val eligible = after.directory.feeds.filter(scope::includes).mapTo(hashSetOf()) { it.id }
+                    ReaderReminders.accept(c, who, newRows(previous, after).filter { it.feed in eligible })
                     if (previous.directory.fetchedAt == 0L && after.directory.fetchedAt > 0L) {
-                        val activeFeeds = after.directory.feeds.filterNot { it.disabled }.map { it.id }.toSet()
                         val existingUnread = after.rows.count { row ->
                             val rule = after.rules[row.entry.feed]
-                            row.entry.feed in activeFeeds && row.entry.unread &&
+                            row.entry.feed in eligible && row.entry.unread &&
                                 rule?.notify == true && rule.priority != ReaderPriority.Off
                         }
                         ReaderReminders.firstSyncBaseline(c, who, existingUnread, after.directory.fetchedAt)
@@ -459,12 +499,12 @@ internal object ReaderSchedule {
             }
         } finally {
             synchronized(RssRequests) {
-                if (current() && result.isNotBlank() && running === session) {
+                if (current() && result.isNotBlank() && running === job && job.isActive) {
                     prefs(c).edit().putString("report." + who,
                         (System.currentTimeMillis() / 1000).toString() + "|" + result).apply()
                 }
-                if (running === session) running = null
-                session?.stop()
+                if (running === job) running = null
+                owned?.stop()
             }
         }
     }

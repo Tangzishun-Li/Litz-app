@@ -162,9 +162,13 @@ internal object ReaderReminders {
         WorkManager.getInstance(c).enqueueUniqueWork(NAME, ExistingWorkPolicy.REPLACE, backup)
     }
 
-    suspend fun deliver(c: Context, changed: Long? = null, now: LocalDateTime = LocalDateTime.now()) {
-        val who = ReaderSchedule.owner(c) ?: return
+    suspend fun deliver(
+        c: Context, changed: Long? = null, now: LocalDateTime = LocalDateTime.now(),
+        changedFeeds: Set<Long> = emptySet(), account: String? = null,
+    ) {
         val epoch = ReaderSchedule.epoch
+        val who = ReaderSchedule.owner(c) ?: return
+        if (account != null && account != who) return
         if (!allowed(c, who) || entries(c).isEmpty()) return
         val nowEpoch = now.atZone(ZoneId.systemDefault()).toEpochSecond()
         ReaderIntents.lock(who).withLock {
@@ -221,7 +225,7 @@ internal object ReaderReminders {
                                 scheduledTime = dueEpoch, attemptTime = nowEpoch,
                             )
                         }
-                        item.feed == changed || due.hour * 60 + due.minute !in item.rule.reminders -> {
+                        item.feed == changed || item.feed in changedFeeds || due.hour * 60 + due.minute !in item.rule.reminders -> {
                             nextReminder(item.rule.reminders, now)?.let {
                                 next[key] = it
                                 nextMeta[key] = (info ?: QueueMeta(

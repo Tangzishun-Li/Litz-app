@@ -1571,6 +1571,146 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun readYouRemoteRefreshDefaultsRecoverMissingRevisionAndRespectManualAccounts() {
+        val prefs = c.getSharedPreferences("rss-reader-clock", 0)
+        val accounts = ReaderAccounts.load(c)
+        val remote = ReaderLogin(freshEndpoint("https://reader.invalid/rss"), java.util.UUID.randomUUID().toString(), "fixture")
+        val local = ReaderLogin("device", java.util.UUID.randomUUID().toString(), "local", ReaderService.Local)
+        val wm = WorkManager.getInstance(c)
+        fun jobs() = wm.getWorkInfosForUniqueWork("rss-reader-periodic").get(10, TimeUnit.SECONDS)
+            .filterNot { it.state.isFinished }.map { it.id }
+        fun select(login: ReaderLogin) {
+            ReaderAccounts().withLogin(login).save(c, RssRequests.reading.generation.value)
+        }
+        try {
+            select(remote)
+            assertEquals(ReaderPlan(minutes = 30), ReaderSchedule.plan(c, remote.id))
+            ui.waitUntil(10_000) { jobs().size == 1 }
+            val original = jobs().single()
+            val previous = prefs.getString("revision", null)
+            prefs.edit().remove("revision").apply()
+            ReaderSchedule.reconcile(c)
+            ui.waitUntil(10_000) { jobs().singleOrNull()?.let { it != original } == true }
+            val restored = prefs.getString("revision", null)
+            assertFalse(restored.isNullOrBlank())
+            assertNotEquals(previous, restored)
+            ReaderSchedule.reconcile(c)
+            assertEquals(restored, prefs.getString("revision", null))
+            ReaderSchedule.save(c, remote.id, ReaderPlan())
+            select(local)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, local.id))
+            select(remote)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, remote.id))
+            ui.waitUntil(10_000) { jobs().isEmpty() }
+            val custom = ReaderPlan(minutes = 47, wifi = false, charging = true, intervals = mapOf(81L to 0))
+            ReaderSchedule.save(c, remote.id, custom)
+            select(local)
+            select(remote)
+            assertEquals(custom, ReaderSchedule.plan(c, remote.id))
+        } finally {
+            accounts.save(c, RssRequests.reading.generation.value)
+        }
+    }
+
+    @Test fun readYouPeriodicRefreshUsesLiveSessionWithoutResettingItsPagesOrClosingIt(): Unit = runBlocking {
+        val prefs = c.getSharedPreferences("rss-reader-clock", 0)
+        val previous = prefs.getString("selected", null)
+        val source = fixture()
+        val query = RssQuery(limit = 12)
+        val feeds = CopyOnWriteArrayList<Long?>()
+        val entered = CompletableDeferred<Unit>()
+        try {
+            ReaderSchedule.changed(c, source.account)
+            // The session must be created after the account epoch changes.
+            val active = ReaderSession(c, source)
+            RssIntegration.install(c, active)
+            try {
+                source.page = { RssBatch(listOf(source.story), "004") }
+                active.download(query)
+                source.page = { q ->
+                    feeds.add(q.feed)
+                    RssBatch(source.rows.filter { q.feed == null || it.feed == q.feed }, null)
+                }
+                ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30))
+                val revision = checkNotNull(prefs.getString("revision", null))
+                ReaderSchedule.run(c, revision, 30)
+                assertEquals(3, active.shelf.value.rows.size)
+                assertEquals("004", active.shelf.value.pages[query.pageKey])
+                assertTrue(ReaderSchedule.report(c, source.account).contains("同步完成"))
+                val partial = ReaderPlan(minutes = 47, intervals = mapOf(82L to 0))
+                ReaderSchedule.save(c, source.account, partial)
+                val latest = checkNotNull(prefs.getString("revision", null))
+                ReaderSchedule.run(c, revision, 30)
+                ReaderSchedule.run(c, latest, 47)
+                assertEquals(listOf(null, 81L), feeds)
+                source.page = { entered.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+                val tick = launch(Dispatchers.IO) { ReaderSchedule.run(c, latest, 47) }
+                withTimeout(10_000) { entered.await() }
+                ReaderSchedule.save(c, source.account, ReaderPlan())
+                withTimeout(10_000) { tick.join() }
+                assertSame(active, RssIntegration.installed(c))
+                assertEquals("001", active.article("001").entry.id)
+                assertTrue(source.writes.isEmpty())
+            } finally {
+                RssIntegration.uninstall(active)
+            }
+        } finally {
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun readYouChannelDraftSelectsOnlyOneFeedAndKeepsGlobalAlertsOffUntilChosen() {
+        val source = fixture()
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+        fun choose(tag: String) {
+            ui.waitUntil(10_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+            ui.waitForIdle()
+        }
+        fun press(label: String) {
+            ui.onNodeWithText(label).performSemanticsAction(SemanticsActions.OnClick)
+            ui.waitForIdle()
+        }
+        try {
+            ReaderSchedule.changed(c, source.account)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                seed.sync(source.account, null)
+                seed.saveRule(81, null, site.litzs.pulse.rss.SourceRule(fullContent = true))
+                seed.stop()
+            }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) { RssReaderHost(null, null) {} }
+                }
+            }
+            choose("rss-refresh-alerts")
+            choose("rss-source-alerts")
+            ui.onNodeWithTag("rss-period-search").performTextReplacement("自然")
+            ui.onNodeWithTag("rss-alert-82").assertDoesNotExist()
+            choose("rss-alert-81")
+            press("接收提醒")
+            ui.onNode(hasText("同步后立即") and isSelectable()).assertIsSelected()
+            ui.onNode(hasText("每天定时") and isSelectable()).assertExists()
+            press("仅此频道每 30 分钟刷新")
+            press("返回频道列表")
+            press("返回并继续设置")
+            val active = RssIntegration.installed(c) as ReaderSession
+            assertFalse(active.shelf.value.rules.getValue(81L).notify)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, source.account))
+            press("保存同步设置")
+            ui.waitUntil(10_000) { ui.onAllNodesWithTag("rss-source-alerts").fetchSemanticsNodes().isEmpty() }
+            assertEquals(ReaderPlan(intervals = mapOf(81L to 30)), ReaderSchedule.plan(c, source.account))
+            assertTrue(active.shelf.value.rules.getValue(81L).notify)
+            assertTrue(active.shelf.value.rules.getValue(81L).fullContent)
+            assertFalse(active.shelf.value.rules[82L]?.notify == true)
+            assertTrue(source.writes.isEmpty())
+        } finally {
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
     @Test fun readYouScheduledSourcesLeaveManualRowsAndPaginationAlone(): Unit = runBlocking {
         val source = fixture()
         val reader = ReaderSession(c, source)

@@ -135,7 +135,11 @@ private fun ReaderRoute(
         val resources = LocalReaderResources.current
         val session = remember(resources) { ReaderSession(c, remote, resources) }
         DisposableEffect(session) {
-            if (RssRequests.reading.active(c, ticket)) RssIntegration.install(c, session)
+            if (RssRequests.reading.active(c, ticket)) {
+                RssIntegration.install(c, session)
+                // The first gateway bind can complete after the app's startup reconciliation.
+                if (session.gateway) ReaderSchedule.reconcile(c)
+            }
             onDispose { RssIntegration.uninstall(session) }
         }
         if (start == ReaderStart.Inbox || start == ReaderStart.Resume) {
