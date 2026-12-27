@@ -22,6 +22,7 @@ ESTIMATE_KBPS = {"standard": 128, "higher": 192, "high": 320}
 MAX_DURATION = {"standard": 900, "higher": 360, "high": 360}
 QUALITY_ORDER = {"standard": 1, "higher": 2, "high": 3}
 DEFAULT_MAX_BYTES = 24 << 20
+MAX_ID3_BYTES = 12 << 20  # fnos/companions.py MAX_TAG, including the 10-byte header
 OVERHEAD_BYTES = 1 << 20
 MIN_BYTES = 1024
 RECEIVER_FORMATS = ("mp3",)
@@ -274,18 +275,57 @@ def _mp3_header(data, pos):
     return bitrate, length, rate
 
 
+def _audio_offset(data):
+    if data[:3] != b"ID3":
+        return 0
+    if len(data) < 10 or data[3] not in (2, 3, 4) or any(v >= 128 for v in data[6:10]):
+        return None
+    offset = 10 + sum(b << shift for b, shift in zip(data[6:10], (21, 14, 7, 0)))
+    if offset > MAX_ID3_BYTES:
+        return None
+    if data[3] == 4 and data[5] & 0x10:
+        offset += 10
+    return offset
+
+
+def mirror_quality(data, duration, tiers):
+    """Validate every frame before delivery, matching the receiver's MPEG-1 Layer III clock."""
+    if type(duration) is not int or not 1 <= duration <= 900 or not MIN_BYTES <= len(data) <= DEFAULT_MAX_BYTES:
+        return "", "quality_limit"
+    pos = _audio_offset(data)
+    if pos is None:
+        return "", "quality_format"
+    end = len(data) - (128 if data[-128:-125] == b"TAG" else 0)
+    allowed = {BITRATES[tier] for tier in tiers}
+    elapsed = weighted = 0
+    while pos < end:
+        header = _mp3_header(data, pos)
+        if not header or data[pos + 1] & 0xfe != 0xfa:
+            return "", "quality_format"
+        bitrate, length, rate = header
+        if pos + length > end:
+            return "", "quality_format"
+        if bitrate not in allowed:
+            return "", "quality_rights"
+        seconds = 1152 / rate
+        elapsed += seconds
+        weighted += seconds * bitrate
+        pos += length
+    if pos != end or not elapsed or abs(elapsed - duration) > min(1.5, duration * 0.1):
+        return "", "quality_format"
+    # The duration-weighted tier is for display only. Every frame above has
+    # already passed the exact grant, including frames after the initial peek.
+    mean = round(weighted / elapsed)
+    return max((q for q in tiers if BITRATES[q] <= mean), key=BITRATES.get), ""
+
+
 def mp3_bitrate(data):
-    """Returns the lowest bitrate among the first valid MP3 frames, or None."""
+    """Legacy display estimate from the first valid frames. Never use as a grant."""
     if not isinstance(data, (bytes, bytearray)) or len(data) < 4:
         return None
-    offset = 0
-    if data[:3] == b"ID3":
-        if len(data) < 10 or data[3] not in (2, 3, 4) or any(v >= 128 for v in data[6:10]):
-            return None
-        offset = 10 + (((data[6] & 0x7f) << 21) | ((data[7] & 0x7f) << 14)
-                       | ((data[8] & 0x7f) << 7) | (data[9] & 0x7f))
-        if data[3] == 4 and (data[5] & 0x10):
-            offset += 10
+    offset = _audio_offset(data)
+    if offset is None:
+        return None
     end = min(len(data), offset + 4096)
     for start in range(offset, max(offset, end - 3)):
         first = _mp3_header(data, start)
@@ -323,13 +363,6 @@ def inspect_audio(prefix):
 
 
 def prefix_size(data):
-    """Peek bounded lead bytes, skipping a large ID3v2 tag before the first frame."""
-    if len(data) >= 10 and data[:3] == b"ID3" and data[3] in (2, 3, 4) and all(
-            v < 128 for v in data[6:10]):
-        tag = (((data[6] & 0x7f) << 21) | ((data[7] & 0x7f) << 14)
-               | ((data[8] & 0x7f) << 7) | (data[9] & 0x7f))
-        if data[3] == 4 and (data[5] & 0x10):
-            tag += 10
-        needed = 10 + tag + 4096
-        return min(512 * 1024, max(65536, needed))
-    return 65536
+    """Include the bounded ID3 tag and enough room for two complete frames."""
+    offset = _audio_offset(data)
+    return max(65536, offset + 4096) if offset is not None else 0

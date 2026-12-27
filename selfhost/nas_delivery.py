@@ -436,37 +436,52 @@ class Delivery:
             else:
                 # Large Gin c.Data responses normally use chunked transfer.
                 check(response.chunked, 502, _NO_AUDIO)
-            self._lease()
-            head = response.read(10)
-            check(bool(head), 502, _NO_AUDIO)
-            want = music_quality.prefix_size(head)
-            if self.size is not None:
-                want = min(want, self.size)
-            chunks = [head]
-            left = want - len(head)
-            while left > 0:
-                part = response.read(min(left, 65536))
-                if not part:
-                    break
-                chunks.append(part)
-                left -= len(part)
-            self.prefix = b"".join(chunks)
-            actual = music_quality.inspect_audio(self.prefix)
-            if actual is None:
-                raise Problem(502, "quality_format")
+            self.deadline = time.monotonic() + 180
+            self._read_for_inspection()
+            if self.mirror:
+                check("mp3" in self.receiver_formats, 409, "quality_receiver")
+                quality, reason = music_quality.mirror_quality(self.prefix, item["duration"], allowed_tiers)
+                check(not reason, 502 if reason == "quality_format" else 409, reason)
+                self._lease()
             else:
-                if actual["format"] not in self.receiver_formats:
-                    raise Problem(409, "quality_receiver")
-                if actual["format"] != "mp3":
-                    raise Problem(502, "quality_format")
-                if self.mirror:
-                    check(actual["quality"] in allowed_tiers and
-                          actual["bitrate"] == music_quality.BITRATES[actual["quality"]],
-                          409, "quality_rights")
-                self.actual_quality = actual["quality"]
-                self._record_actual(actual["quality"])
+                actual = music_quality.inspect_audio(self.prefix)
+                check(actual is not None, 502, "quality_format")
+                check(actual["format"] in self.receiver_formats, 409, "quality_receiver")
+                check(actual["format"] == "mp3", 502, "quality_format")
+                quality = actual["quality"]
+            self.actual_quality = quality
+            self._record_actual(quality)
         except (KeyError, TypeError, ValueError, RecursionError, OSError, HTTPException):
             raise Problem(502, _NO_AUDIO) from None
+
+    def _read_for_inspection(self):
+        # Mirror grants apply to every frame. Buffer one bounded response in
+        # memory under _GATE and validate it before the gateway sends HTTP 200.
+        # Legacy deliveries only need a prefix for their quality indication.
+        self._lease()
+        head = self.feed.read(10)
+        check(len(head) == 10, 502, "quality_format")
+        peek = music_quality.prefix_size(head)
+        check(peek, 502, "quality_format")
+        limit = self.size if self.size is not None else self.max_bytes
+        want = limit if self.mirror else min(limit, peek)
+        self.prefix = bytearray(head)
+        next_check = 1 << 20
+        while len(self.prefix) < want:
+            block = self.feed.read(min(want - len(self.prefix), 65536))
+            check(time.monotonic() <= self.deadline, 504, _NO_AUDIO)
+            if not block:
+                break
+            check(len(block) <= want - len(self.prefix), 413, "quality_limit")
+            self.prefix.extend(block)
+            if len(self.prefix) >= next_check:
+                self._lease()
+                next_check += 1 << 20
+        if self.mirror:
+            check(self.size in (None, len(self.prefix)), 502, "quality_format")
+            if len(self.prefix) == limit:
+                check(not self.feed.read(1), 413, "quality_limit")
+            check(time.monotonic() <= self.deadline, 504, _NO_AUDIO)
 
     def _record_actual(self, actual):
         if not actual:
@@ -480,12 +495,14 @@ class Delivery:
         checksum = hashlib.sha256()
         sent = 0
         next_check = 0
-        end = time.monotonic() + 180
         try:
-            pending = self.prefix
+            pending = memoryview(self.prefix)
             while True:
                 if pending:
-                    block, pending = pending[:65536], pending[65536:]
+                    block, pending = pending[:65536].tobytes(), pending[65536:]
+                elif self.mirror:
+                    # Never append uninspected bytes from the upstream socket.
+                    break
                 else:
                     block = self.feed.read(65536)
                 if not block:
@@ -494,11 +511,11 @@ class Delivery:
                     self._lease()
                     next_check = sent + (1 << 20)
                 sent += len(block)
-                if sent > self.max_bytes or time.monotonic() > end:
+                if sent > self.max_bytes or time.monotonic() > self.deadline:
                     return
                 checksum.update(block)
                 yield block
-            if sent >= 1024 and self.size in (None, sent):
+            if sent >= 1024 and self.size in (None, sent) and time.monotonic() <= self.deadline:
                 self._lease()
                 yield checksum.digest()
         except (OSError, HTTPException, sqlite3.Error, Problem):
@@ -508,4 +525,5 @@ class Delivery:
             self.close()
 
     def close(self):
+        self.prefix = b""
         self.stack.close()
