@@ -7,12 +7,26 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from urllib.parse import urlsplit
+
+# The original isolated container mounts only receiver.py and inventory.py.
+# Keep serving audio if an existing installation has not added the new mount.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+companions = None
+if Path(__file__).with_name("companions.py").is_file():
+    if __package__:
+        from . import companions
+    else:
+        import companions
+
+
 def base_url(value):
     url=urlsplit(value)
     if not (url.scheme=="https" and url.hostname and not url.username and not url.password and not url.query and not url.fragment):
@@ -177,7 +191,20 @@ def _existing(path, account, duration):
         return "storage", 0
 
 
-def receive(item, library=LIBRARY, *, delivery=None):
+def _complete(target, key, result, companion_status):
+    if result[0] in ("saved", "exists") and companions is not None:
+        try:
+            status = companions.save(target, result[1], key)
+        except Exception:
+            # The audio is already committed. An optional file must never
+            # turn a successful delivery into an audio retry.
+            status = {"lyrics": "failed", "cover": "failed"}
+        if companion_status is not None:
+            companion_status.update(status)
+    return result
+
+
+def receive(item, library=LIBRARY, *, delivery=None, companion_status=None):
     if (not isinstance(item, dict) or item.get("source") not in SOURCES
             or not re.fullmatch("[A-Za-z0-9_=.:\\-]{1,128}", str(item.get("id", "")))
             or not re.fullmatch("[a-f0-9]{24}", str(item.get("key", "")))):
@@ -197,9 +224,10 @@ def receive(item, library=LIBRARY, *, delivery=None):
     stem = sanitize(params["artist"]) + " - " + sanitize(params["name"]) + " [" + item["key"][:12] + "]"
     account = delivery is not None
     for ext in (".mp3", ".flac", ".m4a", ".wav", ".ogg", ".aac", ".webm"):
-        found = _existing(library / (stem + ext), account, item.get("duration"))
+        target = library / (stem + ext)
+        found = _existing(target, account, item.get("duration"))
         if found:
-            return found
+            return _complete(target, item["key"], found, companion_status)
     tmp = library / (".pulse-" + secrets.token_hex(12) + ".part")
     size = 0
     try:
@@ -255,8 +283,9 @@ def receive(item, library=LIBRARY, *, delivery=None):
         except FileExistsError:
             # A second lease may finish at exactly the same instant. Use only
             # the winning complete file. Never replace it or follow a symlink.
-            return _existing(target, account, item.get("duration")) or ("storage", 0)
-        return "saved", size
+            found = _existing(target, account, item.get("duration")) or ("storage", 0)
+            return _complete(target, item["key"], found, companion_status)
+        return _complete(target, item["key"], ("saved", size), companion_status)
     except (ValueError, OSError):
         return "storage", 0
     finally:
@@ -287,20 +316,21 @@ def cycle(token, state=STATE):
         pending.unlink()
     # The phone must explicitly request each scan. There is no automatic scan at startup.
     consent = os.environ.get("PULSE_ALLOW_MANUAL_INDEX", "1") == "1"
-    claim = call("claim", {"catalog": consent, "audio": "v1",
-                           "formats": ["mp3"], "max_bytes": ACCOUNT_LIMIT}, token)
+    capabilities = {"catalog": consent, "audio": "v1", "formats": ["mp3"], "max_bytes": ACCOUNT_LIMIT}
+    if companions is not None:
+        capabilities["companions"] = True
+    claim = call("claim", capabilities, token)
     if "scan" in claim and consent:
         if __package__:
             from . import inventory
         else:
-            import sys
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
             import inventory
         count = inventory.publish(claim, token, call)
         print("曲库扫描停止" if count is None else "曲库扫描完毕，共处理 %d 首" % count, flush=True)
         return 1
     if "track" not in claim:
         return max(10, min(300, int(claim.get("wait", 30))))
+    status = {}
     if "audio" in claim:
         # A refusal, expiry or failed transfer can never switch to a different
         # identity or trigger a second anonymous download.
@@ -309,17 +339,23 @@ def cycle(token, state=STATE):
         except ValueError:
             detail, size = "unavailable", 0
         else:
-            detail, size = receive(claim["track"], delivery=req)
+            detail, size = receive(claim["track"], delivery=req, companion_status=status)
     else:
-        detail, size = receive(claim["track"])
+        detail, size = receive(claim["track"], companion_status=status)
     receipt = {"job": claim["job"], "lease": claim["lease"], "bytes": size, "detail": detail}
+    if claim.get("companions") is True:
+        receipt.update(status)
     write_atomic(pending, json.dumps(receipt))
     print("任务结果", detail, flush=True)
+    if status:
+        print("歌词", status["lyrics"], "封面", status["cover"], flush=True)
     return 1
 
 
 def run():
     os.umask(0o077)
+    if companions is None:
+        print("未挂载 companions.py，仅接收音频。", flush=True)
     token = None
     backoff = 5
     last_code = ""

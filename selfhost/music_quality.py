@@ -204,6 +204,21 @@ def track_problem(snapshot, quality, duration):
     return ""
 
 
+def mirror_tiers(snapshot, duration):
+    """Explicitly supported MP3 tiers, best first, before per-song authorization."""
+    if snapshot.get("manual") is not True:
+        return (), "quality_unsupported"
+    candidates = []
+    reason = "quality_unavailable"
+    for tier in reversed(MANUAL):
+        problem = track_problem(snapshot, tier, duration)
+        if not problem:
+            candidates.append(tier)
+        elif problem in ("quality_limit", "quality_receiver"):
+            reason = problem
+    return tuple(candidates), "" if candidates else reason
+
+
 def note_for(quality, actual):
     quality = quality if quality in VALUES else AUTO
     if actual in QUALITY_ORDER:
