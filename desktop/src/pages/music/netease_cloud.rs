@@ -6,11 +6,7 @@ use super::{
     *,
 };
 use crate::pages::devices;
-use reqwest::{
-    header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE},
-    redirect::Policy,
-    Client,
-};
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -23,7 +19,8 @@ const MAX_LISTS: usize = 50;
 // limit before reusing the public NetEase converter.
 const MAX_TRACKS: usize = 3000;
 
-const NO_AUTH: &str = "请先启用设备监控，并在设备页连接服务器。已有配对无需再次登录网易云。";
+pub(super) const NO_AUTH: &str =
+    "请先启用设备监控，并在设备页连接服务器。已有配对无需再次登录网易云。";
 const AUTH_CHANGED: &str = "设备监控配对已变更，已清除旧歌单并重新读取";
 const AUTH_REMOVED: &str = "设备监控授权已解除，旧歌单已清除";
 const AUTH_FAILED: &str = "请确认设备连接有效，并在服务器为当前桌面开启网易云歌单只读权限";
@@ -101,6 +98,11 @@ struct OpenReply {
 #[derive(Default)]
 pub(super) struct Cloud {
     pub(super) entries: Vec<CloudEntry>,
+    // Only presentation metadata survives Back. Never remember stream handles,
+    // wire responses, credentials or search terms in navigation history.
+    pub(super) history: session_cache::History<(String, String, String), Snapshot>,
+    opened_at: Option<Instant>,
+    pub(super) connections: connections::Connections,
     pub(super) open: Option<CloudOpen>,
     pub(super) backup: Option<backup::Panel>,
     pub(super) catalog: Option<catalog::Panel>,
@@ -143,6 +145,7 @@ impl Cloud {
         }
         Some(super::online::Access {
             auth: std::sync::Arc::new(auth),
+            connections: self.connections.clone(),
             catalog: false,
             scope: self.scope.clone()?,
             key: self.open.as_ref()?.key.clone(),
@@ -194,7 +197,35 @@ impl Cloud {
             false
         }
     }
+    pub(super) fn clear_history(&mut self) {
+        self.history.clear();
+        self.opened_at = None;
+    }
+
+    pub(super) fn close(&mut self) -> bool {
+        if self.cancel_open() {
+            return true;
+        }
+        let Some(open) = self.open.take() else {
+            return false;
+        };
+        self.streams.clear();
+        if let (Some(identity), Some(scope), Some(loaded)) =
+            (&self.identity, &self.scope, self.opened_at.take())
+        {
+            let rows = open.snapshot.songs.len();
+            self.history.remember(
+                (identity.clone(), scope.clone(), open.key),
+                open.snapshot,
+                rows,
+                loaded,
+            );
+        }
+        true
+    }
+
     pub(super) fn leave(&mut self) {
+        self.cancel_open();
         self.catalog = None;
         self.backup = None;
         let resume =
@@ -248,13 +279,15 @@ impl Cloud {
     }
 
     fn start_lists(&mut self, auth: devices::DesktopRead) {
+        self.clear_history();
         self.backup = None;
         self.identity = Some(auth.identity.clone());
         self.pending_auto = false;
         self.message = None;
         self.loading = Some(Loading::Lists);
+        let connections = self.connections.clone();
         self.job = Some(Job::run(move |stop| {
-            fetch_lists(&auth, &stop).map(Reply::Lists)
+            fetch_lists(&connections, &auth, &stop).map(Reply::Lists)
         }));
     }
 
@@ -275,14 +308,28 @@ impl Cloud {
             return;
         };
         let key = key.to_owned();
+        self.preview(&auth.identity, &scope, &key);
+        let connections = self.connections.clone();
+        self.job = Some(Job::run(move |stop| {
+            fetch_open(&connections, &auth, &scope, &key, now_ms(), &stop).map(Reply::Open)
+        }));
+    }
+
+    fn preview(&mut self, identity: &str, scope: &str, key: &str) {
         self.backup = None;
         self.streams.clear();
-        self.open = None;
+        self.opened_at = None;
         self.message = None;
-        self.loading = Some(Loading::Open(key.clone()));
-        self.job = Some(Job::run(move |stop| {
-            fetch_open(&auth, &scope, &key, now_ms(), &stop).map(Reply::Open)
-        }));
+        self.loading = Some(Loading::Open(key.to_owned()));
+        let page = (identity.to_owned(), scope.to_owned(), key.to_owned());
+        self.open = self
+            .history
+            .take(&page, Instant::now())
+            .map(|(snapshot, _)| CloudOpen {
+                key: key.to_owned(),
+                songs: Default::default(),
+                snapshot,
+            });
     }
 
     /// Detect an unlinked or replaced monitoring credential before polling a
@@ -307,6 +354,8 @@ impl Cloud {
     }
 
     fn clear_account_state(&mut self) {
+        self.clear_history();
+        self.connections = Default::default();
         self.catalog = None;
         self.backup = None;
         self.job = None;
@@ -334,6 +383,7 @@ impl Cloud {
     /// Returns true when visible data changed and cached matching must be
     /// rebuilt by the owning Music page.
     pub(super) fn tick(&mut self, store: &Store) -> bool {
+        self.history.expire(Instant::now());
         let auth_changed = self.sync_auth(store);
         let Some(result) = Job::poll(&mut self.job) else {
             return auth_changed;
@@ -341,13 +391,23 @@ impl Cloud {
         let loading = self.loading.take();
         match result {
             Ok(Reply::Lists(data)) => self.apply_lists(data),
-            Ok(Reply::Open(data)) => self.apply_open(data),
+            Ok(Reply::Open(data)) => {
+                // A preview already built the mapping. Reuse it only when the
+                // independently validated, ordered track list is unchanged.
+                let unchanged = self.scope.as_ref() == Some(&data.scope)
+                    && self.open.as_ref().is_some_and(|open| {
+                        open.key == data.key && open.snapshot.songs == data.snapshot.songs
+                    });
+                self.apply_open(data);
+                return !unchanged;
+            }
             Err(error) => self.apply_error(loading, error),
         }
         true
     }
 
     fn apply_lists(&mut self, data: ListData) {
+        self.clear_history();
         let changed = self
             .scope
             .as_deref()
@@ -374,6 +434,7 @@ impl Cloud {
             return;
         }
         self.message = None;
+        self.opened_at = Some(Instant::now());
         self.streams = data.streams;
         self.open = Some(CloudOpen {
             songs: Default::default(),
@@ -495,8 +556,18 @@ fn net_error(error: reqwest::Error) -> &'static str {
 }
 
 pub(super) fn request(auth: &devices::DesktopRead, body: Value, stop: &Stop) -> Outcome<Vec<u8>> {
+    // Catalog operations and backups retain independent timeout policies.
+    metadata(&connections::Connections::default(), auth, body, stop)
+}
+
+fn metadata(
+    connections: &connections::Connections,
+    auth: &devices::DesktopRead,
+    body: Value,
+    stop: &Stop,
+) -> Outcome<Vec<u8>> {
     let mut bytes = Vec::new();
-    transfer(auth, body, stop, false, |chunk, _| {
+    transfer(connections, auth, body, stop, false, |chunk, _| {
         bytes.extend_from_slice(chunk);
         Ok(())
     })?;
@@ -504,6 +575,7 @@ pub(super) fn request(auth: &devices::DesktopRead, body: Value, stop: &Stop) -> 
 }
 
 pub(super) fn transfer(
+    connections: &connections::Connections,
     auth: &devices::DesktopRead,
     body: Value,
     stop: &Stop,
@@ -523,28 +595,23 @@ pub(super) fn transfer(
     let url = endpoint(auth)?;
     let body = serde_json::to_vec(&body).map_err(|_| UNAVAILABLE)?;
     stop.check()?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let (runtime, client) = connections
+        .get(ipv4, |mut builder| {
+            if ipv4 {
+                builder =
+                    builder.local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+            }
+            builder
+                .https_only(true)
+                .connect_timeout(Duration::from_secs(6))
+                .read_timeout(Duration::from_secs(if backup { 45 } else { 18 }))
+                .http1_only()
+        })
         .map_err(|_| UNAVAILABLE)?;
     runtime.block_on(async {
-        let mut builder = Client::builder();
-        if ipv4 {
-            builder = builder.local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-        }
-        let client = builder
-            .no_proxy()
-            .retry(reqwest::retry::never())
-            .https_only(true)
-            .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(6))
-            .timeout(Duration::from_secs(if audio { 180 } else if backup { 48 } else if catalog { 24 } else { 12 }))
-            .read_timeout(Duration::from_secs(if backup { 45 } else { 18 }))
-            .http1_only()
-            .build()
-            .map_err(|_| UNAVAILABLE)?;
         let request = client
             .post(url)
+            .timeout(Duration::from_secs(if audio { 180 } else if backup { 48 } else if catalog { 24 } else { 12 }))
             .bearer_auth(auth.token.as_str())
             .header("X-Litz-Playback", "1")
             .header(ACCEPT, if audio { "audio/*" } else { "application/json" })
@@ -632,20 +699,26 @@ pub(super) fn transfer(
     })
 }
 
-fn fetch_lists(auth: &devices::DesktopRead, stop: &Stop) -> Outcome<ListData> {
-    let bytes = request(auth, json!({"op": "lists"}), stop)?;
+fn fetch_lists(
+    connections: &connections::Connections,
+    auth: &devices::DesktopRead,
+    stop: &Stop,
+) -> Outcome<ListData> {
+    let bytes = metadata(connections, auth, json!({"op": "lists"}), stop)?;
     stop.check()?;
     decode_lists(&bytes)
 }
 
 fn fetch_open(
+    connections: &connections::Connections,
     auth: &devices::DesktopRead,
     scope: &str,
     key: &str,
     when: i64,
     stop: &Stop,
 ) -> Outcome<OpenData> {
-    let bytes = request(
+    let bytes = metadata(
+        connections,
         auth,
         json!({"op": "open", "scope": scope, "key": key}),
         stop,
@@ -825,6 +898,57 @@ mod tests {
             decode_open(&vec![b' '; MAX_RESPONSE + 1], &scope, &key, 12).err(),
             Some(TOO_LARGE)
         );
+    }
+
+    #[test]
+    fn preview_is_immediate_but_cannot_restore_streams_or_cross_accounts() {
+        let mut cloud = Cloud::default();
+        let scope = "a".repeat(32);
+        let key = "b".repeat(24);
+        cloud.identity = Some("one".into());
+        cloud.scope = Some(scope.clone());
+        let populate = |cloud: &mut Cloud| {
+            let body = json_bytes(json!({
+                "scope": scope,
+                "name": "Playlist",
+                "tracks": [{"name":"Song","ar":[],"dt":42000}],
+                "streams": ["c".repeat(24)]
+            }));
+            cloud.apply_open(decode_open(&body, &scope, &key, 1).unwrap());
+            assert_eq!(cloud.streams.len(), 1);
+            assert!(cloud.close());
+            assert!(cloud.streams.is_empty());
+        };
+        populate(&mut cloud);
+        for (id, other_scope, other_key) in [
+            ("two", scope.clone(), key.clone()),
+            ("one", "d".repeat(32), key.clone()),
+            ("one", scope.clone(), "e".repeat(24)),
+        ] {
+            cloud.preview(id, &other_scope, &other_key);
+            assert!(cloud.open.is_none());
+            assert!(cloud.close());
+        }
+        cloud.preview("one", &scope, &key);
+        assert_eq!(cloud.open.as_ref().unwrap().snapshot.songs[0].title, "Song");
+        assert!(cloud.loading_open(&key));
+        assert!(cloud.streams.is_empty());
+        cloud.leave();
+        assert!(cloud.open.is_none());
+        assert!(!cloud.loading_open(&key));
+
+        populate(&mut cloud);
+        cloud.apply_lists(ListData {
+            scope: scope.clone(),
+            entries: Vec::new(),
+        });
+        cloud.preview("one", &scope, &key);
+        assert!(cloud.open.is_none());
+        assert!(cloud.close());
+        populate(&mut cloud);
+        cloud.forget_page_state();
+        cloud.preview("one", &scope, &key);
+        assert!(cloud.open.is_none());
     }
 
     #[test]

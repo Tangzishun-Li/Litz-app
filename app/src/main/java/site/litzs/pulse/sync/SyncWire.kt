@@ -27,7 +27,7 @@ internal val syncKinds = linkedMapOf(
     "history" to "最近播放",
     "read" to "RSS 已读",
     "star" to "RSS 星标",
-    "interest" to "兴趣馆收藏",
+    "interest" to "收藏夹",
     "favorites" to "喜欢的音乐",
     "queue" to "播放队列与位置",
 )

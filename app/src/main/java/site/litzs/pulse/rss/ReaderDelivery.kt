@@ -52,8 +52,14 @@ internal object ReaderDelivery {
 
     fun enabled(c: Context): Boolean = block(c) == null
 
+    private fun channelId(priority: ReaderPriority) = "rss-reader-" + priority.code
+
+    fun channelBlocked(c: Context, priority: ReaderPriority): Boolean =
+        c.getSystemService(NotificationManager::class.java)?.getNotificationChannel(channelId(priority))
+            ?.importance == NotificationManager.IMPORTANCE_NONE
+
     fun channel(c: Context, priority: ReaderPriority): String {
-        val id = "rss-reader-" + priority.code
+        val id = channelId(priority)
         val importance = when (priority) {
             ReaderPriority.Urgent -> NotificationManager.IMPORTANCE_HIGH
             ReaderPriority.Normal -> NotificationManager.IMPORTANCE_DEFAULT

@@ -146,12 +146,8 @@ internal fun ShelfHeader(
             }
         } else {
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-                val summary=when {
-                    category=="私密" -> "仅本机"
-                    large -> "${inventory.size} 本"
-                    else -> "${inventory.size} 本藏书"
-                }
-                Strong(summary,14,Quiet,Modifier.weight(1f))
+                if (category == "私密") Strong("仅本机",14,Quiet,Modifier.weight(1f))
+                else Spacer(Modifier.weight(1f))
                 if(cloud)IconButton({show(ShelfPanel.SYNC)}){Glyph(Mark.CLOUD,Quiet,21.dp,"云端书库")}
                 IconButton({keyword(!keywords)}) { Glyph(if(keywords)Mark.CLOSE else Mark.SEARCH,desc="搜索书架") }
                 IconButton(manage) {Glyph(Mark.EDIT,desc="管理书架")}

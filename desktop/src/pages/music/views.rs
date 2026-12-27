@@ -657,9 +657,46 @@ impl Music {
             },
             _ => ("我的曲库".into(), self.db.sort_ids.clone()),
         };
+        let list = if let Tab::List(key) = &self.tab {
+            let texture = ids.first().and_then(|id| {
+                self.art.track(
+                    self.db.tracks.get(id)?,
+                    self.db.stats.get(id),
+                    self.remote.profile.as_ref().filter(|_| self.db.nas_art),
+                    false,
+                )
+            });
+            let source = if self.db.playlists.get(key).is_some_and(|l| l.netease) {
+                "手机歌单"
+            } else {
+                "自建歌单"
+            };
+            let kind = if self.db.heart_entry.as_ref() == Some(key) {
+                landing::ArtKind::Heart
+            } else {
+                landing::ArtKind::Playlist
+            };
+            let seconds = playlist_ui::total_seconds(
+                ids.iter()
+                    .map(|id| self.db.tracks.get(id).map_or(0, |t| t.duration / 1000)),
+            );
+            playlist_ui::banner(
+                ui,
+                key,
+                &title,
+                kind,
+                texture,
+                &playlist_ui::metadata(source, ids.len(), seconds),
+            );
+            true
+        } else {
+            false
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.add(Label::new(RichText::new(&title).size(19.).strong()).wrap());
-            muted(ui, format!("{} 首", ids.len()));
+            if !list {
+                ui.add(Label::new(RichText::new(&title).size(19.).strong()).wrap());
+                muted(ui, format!("{} 首", ids.len()));
+            }
             if self.tab == Tab::Queue {
                 self.mode_menu(ui);
                 if self.undo.is_some() && link(ui, "撤销移除").clicked() {

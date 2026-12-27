@@ -54,7 +54,6 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
     val updated by AppUpdate.state.collectAsState()
     val version=site.litzs.pulse.BuildConfig.VERSION_NAME
     LazyColumn(Modifier.fillMaxSize().testTag("litz-settings-list"),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item { Heading("设置","Litz  $version") }
         item {
             PanelBox(color=Navy,pad=18,click={open(Destination.CONNECTION)}) {
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -62,9 +61,9 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                     Column(Modifier.weight(1f)) {
                         Strong("连接设置",19,Ink)
                         Small(when {
-                            settings.localOnly -> "仅本机使用  ·  连接自己的服务器"
-                            settings.servicesReady -> "手机已绑定  ·  测试连接与电脑通道"
-                            else -> "手机绑定与配置恢复"
+                            settings.localOnly -> "仅本机使用"
+                            settings.servicesReady -> "手机已绑定"
+                            else -> "未绑定"
                         },Cloud)
                     }
                     Glyph(Mark.NEXT,Foam,18.dp)
@@ -82,7 +81,6 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                         }
                         Spacer(Modifier.height(13.dp))
                         Strong("设备总览",17)
-                        Small("状态、趋势与负载",Tide)
                     }
                 }
                 PanelBox(Modifier.weight(1f),SoftPlum,15,{open(Destination.WIDGETS)}) {
@@ -93,7 +91,6 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                     }
                     Spacer(Modifier.height(13.dp))
                     Strong("桌面小组件",17)
-                    Small("统一小组件 · 添加、编辑与摆放",Plum)
                 }
             }
         }
@@ -101,11 +98,11 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
             item { Section("设备与巡检") }
             item {
                 PanelBox(pad = 7) {
-                    SettingRow(Mark.SERVER, "设备管理", "添加主机、修改名称、分组和排序") {
+                    SettingRow(Mark.SERVER, "设备管理") {
                         open(Destination.MANAGE)
                     }
                     HorizontalDivider(color = Line)
-                    SettingRow(Mark.SERVER, "巡检与备份", "设备巡检、网关只读连接与通知，后台间隔、静默和预期离线") {
+                    SettingRow(Mark.SERVER, "巡检与备份") {
                         open(Destination.OPS_SETTINGS)
                     }
                 }
@@ -113,22 +110,22 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
         }
         item { Section("管理") }
         if (showLibrary) item {
-            Shortcut(Mark.LIBRARY, "工具组", "浏览未固定到底部的功能", Tide, SoftSea) {
+            Shortcut(Mark.LIBRARY, "工具组", "", Tide, SoftSea) {
                 open(Destination.LIBRARY)
             }
         }
         item {
             PanelBox(pad=7) {
-                SettingRow(Mark.GRID,"模块与底部导航","已启用 "+active.size+" 项  ·  排列常用入口"){open(Destination.MODULES)}
+                SettingRow(Mark.GRID,"模块与底部导航"){open(Destination.MODULES)}
                 HorizontalDivider(color=Line)
-                SettingRow(Mark.CLOCK,"刷新与提醒","小组件更新、采样计划与负载阈值"){open(Destination.SCHEDULE)}
+                SettingRow(Mark.CLOCK,"刷新与提醒"){open(Destination.SCHEDULE)}
             }
         }
         if (readingEnabled) {
             item { Section("阅读") }
             item {
                 PanelBox(pad = 0) {
-                    SettingRow(Mark.READ, "阅读器设置", "音量键、方向键和翻页器") {
+                    SettingRow(Mark.READ, "阅读器设置") {
                         showReadingSettings = true
                     }
                 }
@@ -138,19 +135,19 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
             item { Section("RSS 阅读") }
             item {
                 PanelBox(pad = 7) {
-                    SettingRow(Mark.SERVER, "阅读账号", "网关、本地与直连服务") { reader = ReaderStart.Accounts }
+                    SettingRow(Mark.SERVER, "阅读账号") { reader = ReaderStart.Accounts }
                     HorizontalDivider(color = Line)
-                    SettingRow(Mark.CLOCK, "同步与提醒", "按订阅设置间隔、网络条件与通知") { reader = ReaderStart.Sync }
+                    SettingRow(Mark.CLOCK, "同步与提醒") { reader = ReaderStart.Sync }
                     HorizontalDivider(color = Line)
-                    SettingRow(Mark.NOTE, "显示与排版", "正文、图片和文章列表样式") { reader = ReaderStart.Style }
+                    SettingRow(Mark.NOTE, "显示与排版") { reader = ReaderStart.Style }
                     HorizontalDivider(color = Line)
-                    SettingRow(Mark.SORT, "手势与操作", "滑动、切篇与自动已读") { reader = ReaderStart.Gestures }
+                    SettingRow(Mark.SORT, "手势与操作") { reader = ReaderStart.Gestures }
                 }
             }
         }
         item { Section("数据与版本") }
         if (Part.READER in active) item {
-            Shortcut(Mark.LIBRARY,"云端书库","收藏、书源订阅、阅读位置与异地副本",Tide,SoftSea) { library=true }
+            Shortcut(Mark.LIBRARY,"云端书库","",Tide,SoftSea) { library=true }
         }
         item { ArchiveEntry() }
         item {
@@ -160,18 +157,17 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
         item { Section("外观与说明") }
         item { FontOption() }
         item { AppIconOption() }
-        item { Shortcut(Mark.NOTE,"关于 Litz","开发者、服务与隐私、证书和开源组件",Tide,SoftSea) {open(Destination.ABOUT)} }
+        item { Shortcut(Mark.NOTE,"关于 Litz","",Tide,SoftSea) {open(Destination.ABOUT)} }
     }
 }
 
 @Composable
-private fun SettingRow(icon:Mark,title:String,sub:String,action:()->Unit) {
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action).padding(11.dp),
+private fun SettingRow(icon:Mark,title:String,action:()->Unit) {
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action).heightIn(min = 52.dp).padding(11.dp),
         horizontalArrangement=Arrangement.spacedBy(13.dp),verticalAlignment=Alignment.CenterVertically) {
         Glyph(icon,Tide,22.dp)
         Column(Modifier.weight(1f)) {
             Strong(title, 16, modifier = Modifier.fillMaxWidth(), lines = 2)
-            Small(sub, modifier = Modifier.fillMaxWidth())
         }
         Glyph(Mark.NEXT,Quiet,17.dp)
     }
@@ -183,7 +179,6 @@ internal fun ModulePreferences(open:(Destination)->Unit) {
     val owner = LocalLifecycleOwner.current
     val active = LocalParts.current
     LazyColumn(Modifier.fillMaxSize().testTag("litz-modules-list"),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item { Heading("模块与底部导航","点名称进入，右侧开关控制模块是否运行") }
         item { DockSettings() }
         item { Section("功能模块") }
         item {
@@ -204,7 +199,6 @@ internal fun ModulePreferences(open:(Destination)->Unit) {
                             Badge(p.mark, if (on) Lime else Quiet, if (on) SoftBlue else Paper, 37.dp)
                             Column(Modifier.weight(1f)) {
                                 Strong(p.menuName, color = if (on) Print else Quiet)
-                                Small(p.explanation, lines = 3)
                             }
                             if (on) Glyph(Mark.NEXT, Quiet, 16.dp)
                         }

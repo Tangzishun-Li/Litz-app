@@ -34,7 +34,7 @@ class NavigationTest {
     }
     @Test fun customDockRetainsVisibleContentEntrances() {
         gate()
-        waitFor("打开设置", true)
+        waitTag("home-date")
         val driver = InstrumentationRegistry.getInstrumentation()
         val context = driver.targetContext
         val before = ModuleLayout.saved(context)
@@ -75,7 +75,7 @@ class NavigationTest {
             ui.onNodeWithTag("interests-desk").assertIsDisplayed()
             back()
             ui.onNodeWithTag("home-library").performClick()
-            waitFor("未固定到底部")
+            waitTag("library-list")
             ui.onNodeWithTag("library-open-READ_YOU").assertIsDisplayed()
             ui.onNodeWithTag("library-resume-READ_YOU").assertIsDisplayed()
             back()
@@ -112,7 +112,7 @@ class NavigationTest {
 
     @Test fun readingAndMusicPresetRequiresAnExplicitChoiceAndSupportsDockSwipes() {
         gate()
-        waitFor("打开设置", true)
+        waitTag("home-date")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val before = ModuleLayout.saved(context)
         val selected = listOf(Destination.BOOKS, Destination.READ_YOU, Destination.MUSIC)
@@ -122,7 +122,7 @@ class NavigationTest {
             ui.waitUntil(14000) { ui.onAllNodesWithTag("litz-settings-list").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText("模块与底部导航"))
             ui.onNodeWithText("模块与底部导航").performClick()
-            waitFor("点名称进入")
+            waitFor("底部导航")
             check(ModuleLayout.saved(context) == ModuleLayout.defaults)
             ui.onNodeWithTag("dock-reader-preset").performScrollTo().assertIsEnabled().performClick()
             ui.onNodeWithTag("dock-reader-preset").assertIsNotEnabled()
@@ -131,7 +131,7 @@ class NavigationTest {
             ui.waitUntil(14000) { ui.onAllNodesWithTag("dock-READ_YOU").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("dock-READ_YOU").assertTextContains("RSS 阅读").assertIsDisplayed()
             ui.onNodeWithTag("dock-HOME").performClick()
-            waitFor("打开设置", true)
+            waitTag("home-date")
             ui.onNodeWithTag("litz-dock").performTouchInput {
                 down(Offset(width * .8f, center.y))
                 moveBy(Offset(-width * .45f, 0f))
@@ -151,23 +151,81 @@ class NavigationTest {
 
     @Test fun swipeAndRestore(){
         gate()
-        waitFor("打开设置",true)
+        waitTag("home-date")
         move(true,true)
-        ui.onNodeWithContentDescription("打开设置").assertExists()
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
+        ui.onNodeWithContentDescription("打开设置").assertDoesNotExist()
         ui.onNodeWithTag("dock-HOME").assertTextContains("首页").assertIsSelected()
         move(true)
         waitForShelf()
         move(true)
-        waitFor("未固定到底部的模块")
+        waitTag("library-list")
         ui.onNodeWithTag("dock-LIBRARY").assertIsSelected()
         move(false)
         waitForShelf()
         ui.runOnUiThread{ui.activity.onBackPressedDispatcher.onBackPressed()}
-        waitFor("打开设置",true)
+        waitTag("home-date")
     }
-    private fun waitFor(label:String,desc:Boolean){
-        if(!desc) waitFor(label) else ui.waitUntil(14000){
-            ui.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty()
+    private fun waitTag(tag: String) {
+        ui.waitUntil(14_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        ui.waitForIdle()
+    }
+
+    @Test fun orbitShowsFiveSlotsAndWrapsInBothDirections() {
+        gate()
+        waitTag("home-date")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val roots = ModuleLayout.visible(context, Part.active(context))
+        check(roots == ModuleLayout.standard)
+        fun centered(dest: Destination) {
+            ui.waitForIdle()
+            ui.onAllNodes(hasAnyAncestor(hasTestTag("litz-dock")) and hasClickAction()).assertCountEquals(5)
+            val box = ui.onNodeWithTag("litz-dock").fetchSemanticsNode().boundsInRoot
+            val tab = ui.onNodeWithTag("dock-" + dest.name).assertIsSelected().assertIsDisplayed()
+            check(kotlin.math.abs(tab.fetchSemanticsNode().boundsInRoot.center.x - box.center.x) < 2f)
+        }
+        centered(Destination.HOME)
+        ui.onNodeWithTag("dock-MUSIC").assertDoesNotExist()
+        for (step in listOf(-1, 1)) for (i in 1..roots.size) {
+            ui.onNodeWithTag("litz-dock").performTouchInput {
+                swipe(Offset(width * .5f, center.y), Offset(width * (.5f - .24f * step), center.y), 280)
+            }
+            centered(roots[Math.floorMod(i * step, roots.size)])
+        }
+        ui.onNodeWithTag("dock-SETTINGS").performClick()
+        centered(Destination.SETTINGS)
+        ui.onNodeWithTag("dock-HOME").performClick()
+        centered(Destination.HOME)
+    }
+
+    @Test fun customOrderSurvivesArchiveWhileLegacyAndDisabledModulesStayIndependent() {
+        gate()
+        waitTag("home-date")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("sections_v3", 0)
+        val previous = ModuleLayout.saved(context).joinToString(",") { it.name }
+        val record = prefs.getString(ModuleLayout.RING, null)
+        try {
+            val order = ModuleLayout.standard + Destination.INTERESTS
+            ui.runOnIdle { ModuleLayout.storeOrder(context, order) }
+            val settings = kotlinx.coroutines.runBlocking { LibrarySettings.snapshot(context) }.getJSONObject("sections_v3")
+            val old = settings.getString("dock")
+            val extra = settings.getString(ModuleLayout.RING)
+            check(ModuleLayout.parse(old) == ModuleLayout.defaults)
+            check(ModuleLayout.visible(context, Part.active(context) - Part.INTERESTS) == ModuleLayout.standard)
+            check(ModuleLayout.decodeRing(old, extra + ",HOME") == null)
+            check(ModuleLayout.decodeRing(old, extra + ",UNKNOWN") == null)
+            check(ModuleLayout.decodeRing("MUSIC,BOOKS,LIBRARY", extra) == null)
+            ui.runOnIdle { ModuleLayout.restore(context, old) }
+            check(ModuleLayout.order(context) == ModuleLayout.standard)
+            ui.runOnIdle { ModuleLayout.restore(context, old, extra) }
+            check(ModuleLayout.order(context) == order)
+            ui.runOnIdle { ModuleLayout.storeOrder(context, listOf(Destination.HOME, Destination.SETTINGS)) }
+            ui.onNodeWithTag("dock-HOME").assertIsSelected()
+            ui.onNodeWithTag("dock-SETTINGS").assertHasClickAction()
+            ui.onNodeWithTag("home-library").assertIsDisplayed()
+        } finally {
+            ui.runOnIdle { ModuleLayout.restore(context, previous, record) }
         }
     }
 }

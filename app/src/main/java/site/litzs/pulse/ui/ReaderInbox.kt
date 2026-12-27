@@ -486,8 +486,16 @@ internal fun ReaderInbox(
             else if (actions.ready && section <= 1) Tool(Mark.REFRESH, "同步文章", Tide, SoftSea) {
                 if (section == 0) refresh() else actions.fetch(RssQuery(limit = 12), 3)
             }
+            if (actions.ready && section <= 1) {
+                IconButton({ syncSettings = true }, Modifier.testTag("rss-refresh-alerts")) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Glyph(Mark.CLOCK, Tide, 18.dp, "自动刷新与频道提醒")
+                        Text("提醒", color = Tide, fontSize = 11.sp)
+                    }
+                }
+            }
             if (section == 0) Tool(Mark.MORE, "阅读选项", Navy) { menu = true }
-            else ReaderAvatar(shelf.profile, accountName, 42.dp) { profile = true }
+            else if (section != 1) ReaderAvatar(shelf.profile, accountName, 42.dp) { profile = true }
         }
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!actions.ready) {

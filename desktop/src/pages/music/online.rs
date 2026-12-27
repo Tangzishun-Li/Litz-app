@@ -23,6 +23,7 @@ pub(super) enum Route {
 #[derive(Clone)]
 pub(super) struct Access {
     pub auth: Arc<DesktopRead>,
+    pub connections: connections::Connections,
     pub catalog: bool,
     pub scope: String,
     pub key: String,
@@ -50,6 +51,7 @@ impl Request {
         consume: impl FnMut(&[u8], Option<u64>) -> Outcome<()>,
     ) -> Outcome<()> {
         netease_cloud::transfer(
+            &self.access.connections,
             &self.access.auth,
             self.body("play"),
             stop,
@@ -60,6 +62,7 @@ impl Request {
     pub fn words(&self, stop: &Stop) -> Outcome<Vec<lyrics::Line>> {
         let mut bytes = Vec::new();
         netease_cloud::transfer(
+            &self.access.connections,
             &self.access.auth,
             self.body("words"),
             stop,
@@ -159,6 +162,46 @@ impl Session {
         }
         Self::from_items(access, items, index, mode)
     }
+    // Keep the existing occurrence IDs and shuffle order when another row of
+    // exactly this view is selected. A different account, filter, recording,
+    // mapping or explicit override must build a new session instead.
+    fn reselect(
+        &mut self,
+        access: &Access,
+        rows: &[usize],
+        start: usize,
+        open: &netease_cloud::CloudOpen,
+        keys: &[String],
+        mapping: &Matching,
+    ) -> bool {
+        if self.access.catalog
+            || access.catalog
+            || self.access.auth.identity != access.auth.identity
+            || self.access.scope != access.scope
+            || self.access.key != access.key
+            || self.items.len() != rows.len()
+        {
+            return false;
+        }
+        let Some(index) = rows.iter().position(|&i| i == start) else {
+            return false;
+        };
+        let same = self.items.iter().zip(rows).all(|(item, &row)| {
+            item.row == row
+                && item.manual.is_none()
+                && Some(&item.key) == keys.get(row)
+                && Some(&item.song) == open.snapshot.songs.get(row)
+                && mapping.slots.get(row).is_some_and(|slot| {
+                    item.local.as_ref() == slot.and_then(|i| mapping.playable.get(i))
+                })
+        });
+        if !same || !self.queue.select(index) {
+            return false;
+        }
+        self.access = access.clone();
+        true
+    }
+
     pub(super) fn single(access: Access, key: String, song: Song, row: usize) -> Option<Self> {
         if !access.catalog {
             return None;
@@ -257,25 +300,39 @@ impl Session {
 
 impl Music {
     pub(super) fn play_cloud_rows(&mut self, store: &Store, rows: &[usize], start: usize) {
-        let session = self.cloud.access(store).and_then(|access| {
-            let open = self.cloud.open.as_ref()?;
-            let mapping = open.snapshot.mapping(&self.db);
-            Session::new(
-                access,
-                rows,
-                start,
-                open,
-                &self.cloud.streams,
-                &mapping,
-                self.db.queue.mode,
-            )
-        });
-        if let Some(session) = session {
-            self.online = Some(session);
+        if self.select_cloud_rows(store, rows, start).is_some() {
             self.start_online(false);
         } else {
             self.tell("播放授权已变化，请重新打开歌单");
         }
+    }
+
+    fn select_cloud_rows(&mut self, store: &Store, rows: &[usize], start: usize) -> Option<()> {
+        let access = self.cloud.access(store)?;
+        let open = self.cloud.open.as_ref()?;
+        // The detail panel can also play cloud rows outside the cloud tab.
+        // In that case self.matched might belong to an imported playlist.
+        let owned;
+        let mapping = match self.matched.as_ref() {
+            Some(m) if self.tab == Tab::Cloud => m,
+            _ => {
+                owned = open.snapshot.mapping(&self.db);
+                &owned
+            }
+        };
+        let keys = &self.cloud.streams;
+        let mode = self.db.queue.mode;
+        if let Some(session) = self.online.as_mut() {
+            if session.queue.mode == mode
+                && session.reselect(&access, rows, start, open, keys, mapping)
+            {
+                return Some(());
+            }
+        }
+        self.online = Some(Session::new(
+            access, rows, start, open, keys, mapping, mode,
+        )?);
+        Some(())
     }
 
     pub(super) fn current_track(&self) -> Option<&Track> {
@@ -523,6 +580,7 @@ fn only_a_single_verified_relay_recording_can_compete_for_the_current_row() {
     db.nas_account = Some(profile.account.clone());
     db.tracks.insert(track.id.clone(), track.clone());
     let access = Access {
+        connections: Default::default(),
         catalog: false,
         auth: Arc::new(DesktopRead {
             origin: "https://example.invalid".into(),
@@ -593,12 +651,71 @@ fn only_a_single_verified_relay_recording_can_compete_for_the_current_row() {
 }
 
 #[test]
+fn second_selection_keeps_a_large_queue_only_while_all_rows_match() {
+    let auth = |identity: &str| {
+        Arc::new(DesktopRead {
+            origin: "https://example.invalid".into(),
+            token: Zeroizing::new("fixture".into()),
+            identity: identity.into(),
+        })
+    };
+    let mut access = Access {
+        connections: Default::default(),
+        catalog: false,
+        auth: auth("one"),
+        scope: "a".repeat(32),
+        key: "b".repeat(24),
+    };
+    let tracks = vec![json!({"name":"Synthetic","ar":[],"dt":60000}); 3_000];
+    let mut open = netease_cloud::CloudOpen {
+        key: access.key.clone(),
+        snapshot: Snapshot::netease_cloud("Playlist", &tracks, 1).unwrap(),
+        songs: Default::default(),
+    };
+    let mut mapping = Matching {
+        slots: vec![None; tracks.len()],
+        playable: vec!["local".into()],
+    };
+    let rows: Vec<_> = (0..tracks.len()).collect();
+    let mut keys: Vec<_> = rows.iter().map(|i| format!("{i:024x}")).collect();
+    let mut current = Session::new(
+        access.clone(),
+        &rows,
+        0,
+        &open,
+        &keys,
+        &mapping,
+        Mode::Ordered,
+    )
+    .unwrap();
+    let last = current.queue.slots.last().unwrap().uid.clone();
+    current.queue.ms = 1234;
+    assert!(current.reselect(&access, &rows, 2_999, &open, &keys, &mapping));
+    assert_eq!(current.queue.ms, 0);
+    assert_eq!(current.queue.active().unwrap().uid, last);
+    assert!(!current.reselect(&access, &rows[1..], 1, &open, &keys, &mapping));
+    access.auth = auth("two");
+    assert!(!current.reselect(&access, &rows, 1, &open, &keys, &mapping));
+    access.auth = auth("one");
+    keys.swap(0, 1);
+    assert!(!current.reselect(&access, &rows, 1, &open, &keys, &mapping));
+    keys.swap(0, 1);
+    mapping.slots[0] = Some(0);
+    assert!(!current.reselect(&access, &rows, 1, &open, &keys, &mapping));
+    mapping.slots[0] = None;
+    open.snapshot.songs[0].title = "Other recording".into();
+    assert!(!current.reselect(&access, &rows, 1, &open, &keys, &mapping));
+    assert_eq!(current.queue.index, 2_999);
+}
+
+#[test]
 fn sessions_preserve_occurrences_and_never_replace_the_saved_queue() {
     let mut app = Music::default();
     let local = library::fixture("Library");
     app.index_tracks(vec![local.clone()]);
     app.db.queue.replace(vec![local.id.clone()], 0, 8900, &[]);
     let access = Access {
+        connections: Default::default(),
         catalog: false,
         auth: Arc::new(DesktopRead {
             origin: "https://example.invalid".into(),

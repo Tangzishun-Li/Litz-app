@@ -88,6 +88,54 @@ class ReadingPerformanceTest {
         } finally {bitmap.recycle()}
     }
 
+    @Test fun homeBookContinuesOnlyTheDisplayedPublicBookAndKeepsShelfAccess() {
+        val prefs = ReaderStore.prefs(ctx)
+        val prior = prefs.getString("current", null)
+        val id = digest("home-continue-test")
+        val quiet = id + "quiet"
+        var selected: Destination? = null
+        var summary by mutableStateOf(Glimpse("山野札记", a = 32))
+        try {
+            prefs.edit().putString("current", id).apply()
+            ui.setContent {
+                ChajianTheme {
+                    Box(Modifier.width(280.dp)) {
+                        ListenAndRead(setOf(Part.READER), summary) { selected = it }
+                    }
+                }
+            }
+            val card = ui.onNodeWithTag("home-book")
+            card.assertIsDisplayed().assertTextContains("继续看").assertTextContains("山野札记").performClick()
+            ui.runOnIdle { assertEquals(Destination.READING, selected) }
+            ui.onNodeWithTag("home-book-action").assertIsDisplayed().performClick()
+            ui.runOnIdle {
+                assertEquals(Destination.BOOKS, selected)
+                selected = null
+                prefs.edit().putBoolean(quiet, true).apply()
+            }
+            // The card was composed before privacy changed. The click must still recheck it.
+            card.performClick()
+            ui.runOnIdle {
+                assertEquals(Destination.BOOKS, selected)
+                selected = null
+                prefs.edit().remove(quiet).putString("current", digest("different-book")).apply()
+            }
+            card.performClick()
+            ui.runOnIdle {
+                assertEquals(Destination.BOOKS, selected)
+                selected = null
+                prefs.edit().remove("current").apply()
+                summary = Glimpse()
+            }
+            ui.onNodeWithTag("home-book-action").assertDoesNotExist()
+            ui.onNodeWithText("山野札记").assertDoesNotExist()
+            card.assertTextContains("阅读").performClick()
+            ui.runOnIdle { assertEquals(Destination.BOOKS, selected) }
+        } finally {
+            prefs.edit().remove(quiet).putString("current", prior).apply()
+        }
+    }
+
     @Test fun chooseOneOfHundredsOfGroupsAndRetryOnlyTheFailedBook() {
         val folders=List(350){FOLDER+"书单 "+(it+1)}
         val tabs=listOf("全部","在读","收藏")+folders
@@ -503,7 +551,8 @@ class ReadingPerformanceTest {
                 assertEquals(widthDp, host.resources.configuration.screenWidthDp)
                 val entry = settingOnHome("阅读器设置")
                 assertReadable("阅读器设置", inSettingsHome)
-                assertReadable("音量键、方向键和翻页器", inSettingsHome)
+                ui.onNode(hasText("音量键、方向键和翻页器") and inSettingsHome).assertDoesNotExist()
+                entry.assertHasClickAction()
                 openPageKeySettings(entry)
                 assertReadable("按键翻页", !inSettingsHome)
                 for (label in listOf(volumePageKey, hardwarePageKey)) {
@@ -587,6 +636,9 @@ class ReadingPerformanceTest {
         val hardware = hardwarePageKey
         val shelf = hasTestTag("shelf-volume-" + book.id)
         exercisePageKeySettings()
+        ui.onNodeWithTag("dock-SETTINGS").assertIsSelected()
+        ui.onNodeWithTag("dock-HOME").performClick()
+        await(hasTestTag("dock-HOME") and isSelected())
         ui.onNodeWithTag("dock-BOOKS").performClick()
         await(shelf)
         val originalCallback = ui.runOnIdle { host.window.callback }

@@ -61,7 +61,7 @@ class InteractionRegressionTest {
     }
 
     private fun setting(label: String) {
-        ui.onNodeWithContentDescription("打开设置").performClick()
+        ui.onNodeWithTag("dock-SETTINGS").performClick()
         see("连接设置")
         reveal(label)
         tap(label)
@@ -231,7 +231,8 @@ class InteractionRegressionTest {
         gesture(right = true, cancel = true)
         see("已绑定这台手机")
         gesture(right = false, cancel = false)
-        see("Litz  " + BuildConfig.VERSION_NAME)
+        see("连接设置")
+        ui.onNodeWithTag("dock-SETTINGS").assertIsSelected()
         ui.onNodeWithText("已绑定这台手机").assertDoesNotExist()
         check(PhoneIdentity.fingerprint() == key)
         assertTrue(runBlocking { SettingsRepository(c).registered() })

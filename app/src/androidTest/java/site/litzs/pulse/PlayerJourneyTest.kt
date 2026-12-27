@@ -114,6 +114,59 @@ class PlayerJourneyTest {
         lyrics.delete()
     }
 
+    @Test fun homeMiniPlayerControlsTheLiveOccurrenceAndHidesSongDetails() {
+        val prefs = MusicRoutes.prefs(c)
+        val before = prefs.getBoolean("hide-song", false)
+        val duplicates = Deck(listOf(songs[0], songs[1], songs[0]), 1, 5200, 120_000)
+        val button = ui.onNodeWithTag("home-music-action")
+        try {
+            ui.runOnIdle {
+                prefs.edit().putBoolean("hide-song", false).apply()
+                LitzPlayer.adopt(c, duplicates)
+            }
+            waitTag("home-music-action")
+            button.assertIsDisplayed().performClick()
+            until("play the displayed track") {
+                val d = LitzPlayer.state.value
+                d.playing && d.currentId == duplicates.currentId && d.position >= duplicates.position
+            }
+            val session = checkNotNull(LitzPlayer.service)
+            fun tap(label: String) {
+                val control = hasTestTag("home-music-action") and hasContentDescription(label)
+                ui.waitUntil(12_000) { ui.onAllNodes(control).fetchSemanticsNodes().size == 1 }
+                button.assertContentDescriptionEquals(label).performClick()
+            }
+            tap("暂停播放")
+            until("pause from home") { !LitzPlayer.state.value.playing && !LitzPlayer.state.value.loading }
+            val paused = LitzPlayer.state.value
+            tap("播放")
+            until("resume the same occurrence") {
+                val d = LitzPlayer.state.value
+                d.playing && d.currentId == paused.currentId && d.position >= paused.position
+            }
+            ui.onNodeWithContentDescription("首页下一首").assertIsDisplayed().performClick()
+            until("skip to second copy") {
+                val d = LitzPlayer.state.value
+                d.playing && d.currentId == duplicates.ids.last()
+            }
+            ui.onNodeWithContentDescription("首页上一首").assertIsDisplayed().performClick()
+            until("return to the middle occurrence") {
+                val d = LitzPlayer.state.value
+                d.playing && d.currentId == duplicates.currentId
+            }
+            assertSame(session, LitzPlayer.service)
+            assertEquals(duplicates.ids, LitzPlayer.state.value.ids)
+            ui.runOnIdle { prefs.edit().putBoolean("hide-song", true).apply() }
+            waitTag("home-music-action", false)
+            ui.onNodeWithTag("home-music").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithText(songs[1].name, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText(songs[1].artist, useUnmergedTree = true).assertDoesNotExist()
+            assertTrue(LitzPlayer.state.value.playing)
+        } finally {
+            ui.runOnIdle { prefs.edit().putBoolean("hide-song", before).apply() }
+        }
+    }
+
     @Test fun pullingDownKeepsMusicPlayingAndClosingRetainsTheQueueUntilExplicitResume() {
         val original = LitzPlayer.state.value
         ui.runOnIdle { LitzPlayer.toggle(c) }
@@ -158,7 +211,7 @@ class PlayerJourneyTest {
         assertEquals(closed.ids, recovered.ids)
         saved.remove("playerClosed")
         assertFalse(LitzPlayer.readQueue(saved).dismissed)
-        ui.onNodeWithTag("dock-MUSIC").performClick()
+        ui.onNodeWithTag("home-music").performClick()
         waitTag("music-restore")
         val music = ui.onNodeWithTag("litz-current-page").fetchSemanticsNode().boundsInRoot
         val restore = ui.onNodeWithTag("music-restore").fetchSemanticsNode().boundsInRoot
@@ -400,7 +453,7 @@ class PlayerJourneyTest {
 
     @Test fun oneDockAcrossTabsQueueBackCancelAndLyricsOwnTheirScroll() {
         val id = LitzPlayer.state.value.currentId
-        for ((tag, label) in listOf("dock-LIBRARY" to "工具组", "dock-MUSIC" to "音乐", "dock-HOME" to "首页")) {
+        for ((tag, label) in listOf("dock-LIBRARY" to "工具组", "dock-MUSIC" to "音乐", "dock-SETTINGS" to "设置", "dock-HOME" to "首页")) {
             ui.onNodeWithTag(tag).assertTextContains(label).performClick()
             ui.waitForIdle()
             ui.onNodeWithTag(tag).assertIsSelected()
@@ -776,7 +829,7 @@ class PlayerJourneyTest {
             ListeningLibrary.save(c, "雨后循环", listOf(songs[2], songs[0], songs[2]))
         }
         try {
-            ui.onNodeWithTag("dock-MUSIC").assertTextContains("音乐").performClick()
+            ui.onNodeWithTag("home-music").assertHasClickAction().performClick()
             waitTag("music-tab-1")
             ui.onNodeWithTag("music-tab-1").performClick()
             ui.onNodeWithText("歌单").performScrollTo().performClick()

@@ -252,6 +252,19 @@ internal class ReaderSession(
         this.assign(feed, kind)
         rule(feed, option)
     }
+    // Apply all channel drafts in one local transaction. Source assignment, article display
+    // preferences and remote companion settings do not belong to the reminders editor.
+    suspend fun saveReminderSettings(days: Int, drafts: Map<Long, SourceRule>) = local(drafts.isNotEmpty()) {
+        this.retention(days)
+        val shelf = state.value
+        for ((id, draft) in drafts) {
+            val feed = shelf.directory.feeds.firstOrNull { it.id == id } ?: continue
+            val old = shelf.rules[id] ?: SourceRule()
+            rule(id, old.copy(priority = draft.priority, reminders = draft.reminders,
+                notify = draft.notify && draft.priority != ReaderPriority.Off && (!feed.disabled || old.notify)))
+        }
+    }
+
     suspend fun receiveRules(settings: ReaderTopics): Int = local(true) {
         check(hasCompanion)
         val shelf = state.value
@@ -522,6 +535,7 @@ internal class ReaderSession(
         query: RssQuery,
         pages: Int = 1,
         automatic: ReaderSyncScope? = null,
+        beforeRead: ((ReaderShelf) -> Unit)? = null,
     ): ReaderDownloadResult =
         withContext(ReaderSyncDefer()) {
             perform {
@@ -530,6 +544,7 @@ internal class ReaderSession(
                 require(query.cursor == null || remote.validCursor(query.cursor))
                 var eligible = false
                 val result = network.withLock {
+                    beforeRead?.invoke(state.value)
                     val directory = remote.directory()
                     require(query.feed == null || directory.feeds.any { it.id == query.feed })
                     val feeds = directory.feeds.filter { feed ->
@@ -538,16 +553,16 @@ internal class ReaderSession(
                     eligible = feeds.isNotEmpty()
                     if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
                     val budget = pages * query.limit
-                    if (automatic == null || feeds.size == directory.feeds.size)
+                    if (automatic == null || (automatic.period == null && feeds.size == directory.feeds.size))
                         return@withLock stream(query, directory, budget)
 
-                    // A partial refresh must not replace the cursor for the whole inbox or
-                    // overwrite a source's manual pagination. Always save the full directory.
+                    // Periodic reads can share a foreground session. Preserve its inbox and
+                    // source cursors even when every subscription is due in the same tick.
                     local { saveSources(directory) }
                     val selected = when {
                         feeds.isEmpty() -> ReaderDownloadResult(RssBatch(emptyList(), null))
-                        // Fever only exposes a shared item stream. Filter before persistence.
-                        remote is FeverReader ->
+                        // Keep a single merged request for a full interval or a Fever account.
+                        feeds.size == directory.feeds.size || remote is FeverReader ->
                             stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
                         else -> selectedStreams(query, directory, feeds, budget)
                     }

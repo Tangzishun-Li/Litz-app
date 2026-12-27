@@ -4,7 +4,7 @@ package site.litzs.pulse.data
 internal enum class PreviewChannel(val suffix: String, val title: String, val summary: String) {
     MUSIC("music", "音乐", "收藏集、播放队列和歌词"),
     READER("reader", "阅读", "书架、订阅搜书和换源"),
-    INTERESTS("interests", "兴趣馆", "跨平台收藏和兴趣回顾"),
+    INTERESTS("interests", "收藏夹", "跨平台收藏和兴趣回顾"),
     RSS("rss", "RSS", "来源维护、健康与文章预览"),
     INTEGRATED("preview.1", "整合预览", "音乐、设备、飞牛网关与蜜蜂记账")
 }

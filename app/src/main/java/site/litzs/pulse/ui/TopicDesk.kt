@@ -243,7 +243,7 @@ private fun TopicPicker(state: TopicDeskState) {
             list.scrollToItem(0)
             if (pasted) return@LaunchedEffect
             if (!interests || (current && !rss)) {
-                note = if (!interests) "兴趣馆已停用，可手填仓库或在雷达粘贴链接。" else "RSS 阅读已停用，可切换到简报收藏或粘贴链接。"
+                note = if (!interests) "收藏夹已停用，可手填仓库或在雷达粘贴链接。" else "RSS 阅读已停用，可切换到简报收藏或粘贴链接。"
                 rows = emptyList()
                 return@LaunchedEffect
             }
@@ -272,7 +272,7 @@ private fun TopicPicker(state: TopicDeskState) {
                         }
                     }
                     note = active.name + "  ·  " + when {
-                        stars -> "当前兴趣馆的 GitHub Stars 和仓库收藏"
+                        stars -> "当前收藏夹的 GitHub Stars 和仓库收藏"
                         mode == RadarMode.RATED -> "本机项目评分，从高到低排列"
                         else -> "已在简报中收藏的仓库"
                     }

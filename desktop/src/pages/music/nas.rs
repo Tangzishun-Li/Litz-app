@@ -8,7 +8,6 @@ use super::{
 };
 use reqwest::{
     header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE},
-    redirect::Policy,
     Client, Request,
 };
 use serde::{Deserialize, Serialize};
@@ -36,6 +35,8 @@ pub(super) struct Profile {
     pub gate: String,
     pub lan: bool,
     pub account: String,
+    #[serde(skip)]
+    pub(super) connections: super::connections::Connections,
 }
 impl Drop for Profile {
     fn drop(&mut self) {
@@ -66,6 +67,7 @@ impl Profile {
                 && (!self.user.is_empty() || p.password == self.password)
         });
         self.account = same.map(|v| v.account.clone()).unwrap_or_else(fresh);
+        self.connections = Default::default();
         Ok(())
     }
     fn url(&self) -> Outcome<Url> {
@@ -203,18 +205,18 @@ impl Profile {
         received: impl FnOnce(Option<String>),
     ) -> Outcome<()> {
         stop.check()?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        let media = op == "stream";
+        let (runtime, client) = self
+            .connections
+            .get(media, |builder| {
+                builder
+                    .connect_timeout(Duration::from_secs(7))
+                    .read_timeout(Duration::from_secs(if media { 30 } else { 12 }))
+                    .timeout(Duration::from_secs(if media { 240 } else { 21 }))
+            })
             .map_err(|_| UNAVAILABLE)?;
         runtime.block_on(async{
-            let media=op=="stream";
-            let client=Client::builder().redirect(Policy::none()).no_proxy()
-                .connect_timeout(Duration::from_secs(7))
-                .read_timeout(Duration::from_secs(if media{30}else{12}))
-                .timeout(Duration::from_secs(if media{240}else{21}))
-                .build().map_err(|_|UNAVAILABLE)?;
-            let request=self.request(&client,op,params)?;
+            let request=self.request(client,op,params)?;
             let transfer=async{
                 let mut res=client.execute(request).await.map_err(|_|UNAVAILABLE)?;
                 match res.status().as_u16(){
@@ -476,7 +478,7 @@ pub(super) struct Page {
     pub tracks: Vec<Track>,
     pub more: bool,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Group {
     pub id: String,
     pub title: String,
@@ -485,7 +487,7 @@ pub(super) struct Group {
     pub album: bool,
     pub art: String,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) enum Section {
     #[default]
     Albums,
@@ -507,7 +509,7 @@ impl Section {
         }
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Query {
     pub section: Section,
     pub index: usize,
@@ -662,6 +664,10 @@ mod tests {
     #[test]
     fn requests_do_not_put_secrets_in_urls() {
         let p = example();
+        assert!(serde_json::to_value(&p)
+            .unwrap()
+            .get("connections")
+            .is_none());
         let c = Client::new();
         let r = p.request(&c, "stream", &[("id", "example")]).unwrap();
         assert_eq!(r.method(), "POST");

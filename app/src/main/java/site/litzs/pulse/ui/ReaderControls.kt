@@ -1,7 +1,9 @@
 package site.litzs.pulse.ui
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -12,7 +14,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.AlertKind
+import site.litzs.pulse.data.AlertOutcome
 import site.litzs.pulse.data.AlertRecordStore
 import site.litzs.pulse.data.Feed
 import site.litzs.pulse.data.Part
@@ -26,20 +31,44 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
     val accountRevision by ReaderSchedule.accountsChanged.collectAsState()
     val partRevision by Part.revision.collectAsState()
     val currentOwner = remember(c, accountRevision, partRevision) { ReaderSchedule.owner(c) }
+    val opened = remember(who) { accountRevision }
+    if (accountRevision != opened || !Part.READ_YOU.enabled(c)) {
+        LaunchedEffect(who) { close() }
+        return
+    }
     var draft by remember(who) { mutableStateOf(ReaderSchedule.plan(c, who)) }
     val report = remember(who) { ReaderSchedule.report(c, who) }
     val shelf by session.shelf.collectAsState()
     var changeDefault by remember(who) { mutableStateOf(false) }
     var bySource by remember(who) { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        draft = draft.copy(notify = granted)
-        if (!granted) message = "未授予系统通知权限，仍可同步阅读内容。"
+    var channels by remember(who) { mutableStateOf(false) }
+    var changes by remember(who) { mutableStateOf(emptyMap<Long, SourceRule>()) }
+    val rules = remember(shelf.rules, changes) { shelf.rules + changes }
+    val selected = remember(shelf.directory, rules) {
+        shelf.directory.feeds.filter { !it.disabled }.mapNotNull { feed ->
+            rules[feed.id]?.takeIf { it.notify && it.priority != ReaderPriority.Off }?.let { feed.id to it.priority }
+        }
     }
-    LibrarySheet("同步与提醒", close, "只应用到当前阅读账号") {
+    var message by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    val revision = rememberAlertRevision()
+    var permissionRevision by remember { mutableIntStateOf(0) }
+    val block = remember(revision, permissionRevision) { ReaderDelivery.block(c) }
+    val blocked = remember(revision, permissionRevision, selected) {
+        selected.map { it.second }.distinct().filter { ReaderDelivery.channelBlocked(c, it) }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        permissionRevision++
+    }
+    fun notifications(enable: Boolean) {
+        draft = draft.copy(notify = enable)
+        if (enable && block?.outcome == AlertOutcome.SKIPPED_PERMISSION && Build.VERSION.SDK_INT >= 33)
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    LibrarySheet("同步与提醒", close, initiallyFull = true) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Strong("后台间隔", 17)
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Strong("自动刷新", 17)
             ReaderIntervalRow("默认间隔", readerInterval(draft.minutes), Modifier.testTag("rss-default-period")) {
                 changeDefault = true
             }
@@ -47,38 +76,46 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                 else draft.intervals.size.toString() + " 项单独设置", Modifier.testTag("rss-source-periods")) {
                 bySource = true
             }
-            Small("可输入分钟、小时或天数。后台最短 15 分钟，休眠或省电时可能延后。保存后按本次设置重新计时。", lines = 5)
+            if (!draft.automatic) TextButton({ draft = draft.copy(minutes = ReaderPlan.REMOTE_DEFAULT) }) {
+                Text("启用每 30 分钟刷新")
+            }
             if (report.isNotBlank()) {
                 val time = report.substringBefore('|').toLongOrNull()
                 Small("上次后台同步  " + (time?.let { minuteTime(it) } ?: "") + "  " + report.substringAfter('|'), lines = 4)
             }
-            PreferenceFlag("打开最新文章时同步一次", draft.onStart) { draft = draft.copy(onStart = it) }
             if (draft.automatic || draft.onStart) {
-                if (!session.localOnly) {
-                    Strong("每次最多下载 " + draft.pages * 12 + " 篇", 15)
-                    Slider(draft.pages.toFloat(), { draft = draft.copy(pages = kotlin.math.round(it).toInt()) },
-                        valueRange = 1f..10f, steps = 8)
-                }
                 PreferenceFlag("仅使用不计流量的网络", draft.wifi) { draft = draft.copy(wifi = it) }
                 PreferenceFlag("仅充电时同步", draft.charging) { draft = draft.copy(charging = it) }
             }
-            if (draft.automatic) {
-                PreferenceFlag("新文章提醒", draft.notify) {
-                    if (it && !ReaderDelivery.enabled(c) && Build.VERSION.SDK_INT >= 33)
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    else draft = draft.copy(notify = it)
+            HorizontalDivider(color = Line)
+            ReaderIntervalRow("频道提醒", if (selected.isEmpty()) "选择频道"
+                else "已选 " + selected.size + " 个", Modifier.testTag("rss-source-alerts")) { channels = true }
+            PreferenceFlag("新文章提醒", draft.notify, ::notifications)
+            if (draft.notify) {
+                val manual = selected.count { (id, _) -> (draft.intervals[id] ?: draft.minutes) == 0 }
+                when {
+                    selected.isEmpty() -> Small("尚未选择提醒频道")
+                    manual > 0 -> Notice("有 " + manual + " 个频道仅手动刷新，暂不提醒。", true)
                 }
-                if (draft.notify && !ReaderDelivery.enabled(c)) Notice("请在系统设置中允许 Litz 的订阅通知。", true)
-                Small("仅提醒在「订阅」中单独开启通知的来源。首次同步建立基准，不通知已有未读。通知只显示数量。", lines = 4)
+                if (block != null) Notice(block.detail, true)
+                for (priority in blocked) {
+                    TextButton({
+                        c.openAlertSettings(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, c.packageName)
+                            .putExtra(Settings.EXTRA_CHANNEL_ID, ReaderDelivery.channel(c, priority)))
+                    }) { Text("「阅读 · " + priority.label + "」已关闭 · 系统设置") }
+                }
                 TextButton({
-                    try {
-                        c.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, c.packageName))
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        message = "请在系统的应用设置中打开 Litz 通知。"
-                    }
+                    c.openAlertSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, c.packageName))
                 }) { Text("系统通知渠道设置") }
                 ScreenOffHelp()
+            }
+            PreferenceFlag("打开最新文章时同步一次", draft.onStart) { draft = draft.copy(onStart = it) }
+            if ((draft.automatic || draft.onStart) && !session.localOnly) {
+                Strong("每次最多下载 " + draft.pages * 12 + " 篇", 15)
+                Slider(draft.pages.toFloat(), { draft = draft.copy(pages = kotlin.math.round(it).toInt()) },
+                    valueRange = 1f..10f, steps = 8)
             }
             AlertRecordsPanel(
                 records = remember(who, currentOwner, partRevision) {
@@ -90,11 +127,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                 title = "RSS 提醒记录",
                 testTag = "rss-alert-records",
             )
-            Notice(when {
-                session.localOnly -> "手机直连 HTTPS 来源，后台每次轮换最多 18 个到期订阅。单独设置的间隔优先于原采集等级。"
-                session.fever -> "Fever 只提供合并文章流，手机只保存和提醒本次到期的订阅。"
-                else -> "只读服务已收录的文章。分开同步时每次轮换最多 18 个来源，不触发服务端抓取、标记写回或 AI 简报。"
-            })
+            if (session.localOnly) Small("手机将直连所选订阅源。")
             HorizontalDivider(color = Line)
             Strong("已读缓存保留时间", 17)
             val days = listOf(0, 1, 2, 3, 7, 14, 30)
@@ -108,19 +141,35 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
             if (ReaderSchedule.owner(c) != who) message = "阅读账号已变化，请重新打开。"
             else {
                 val chosen = draft
+                val edits = changes
+                saving = true
                 actions.work {
-                    retention(chosen.archive)
-                    ReaderSchedule.save(c, who, chosen)
-                    close()
+                    try {
+                        saveReminderSettings(chosen.archive, edits)
+                        ReaderSchedule.save(c, who, chosen)
+                        if (edits.isNotEmpty() && chosen.notify && chosen.automatic) withContext(Dispatchers.IO) {
+                            ReaderReminders.deliver(c.applicationContext, changedFeeds = edits.keys, account = who)
+                        }
+                        close()
+                    } finally {
+                        saving = false
+                    }
                 }
             }
-        }, Modifier.fillMaxWidth().padding(vertical = 12.dp)) { Text("保存同步设置") }
+        }, Modifier.fillMaxWidth().padding(vertical = 12.dp), enabled = !saving) { Text("保存同步设置") }
     }
     if (changeDefault) ReaderIntervalEditor("默认间隔", draft.minutes, close = { changeDefault = false }) {
         draft = draft.copy(minutes = checkNotNull(it))
         changeDefault = false
     }
-    if (bySource) ReaderIntervals(shelf.directory, draft, { draft = it }) { bySource = false }
+    if (bySource || channels) ReaderIntervals(
+        shelf.directory, draft, { draft = it }, if (channels) rules else null,
+        updateRule = { id, rule -> changes = changes + (id to rule) },
+        enableAlerts = { notifications(true) },
+    ) {
+        bySource = false
+        channels = false
+    }
 }
 
 @Composable

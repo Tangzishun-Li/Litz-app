@@ -1,6 +1,5 @@
 package site.litzs.pulse.ui
 
-import android.app.NotificationManager
 import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
@@ -25,17 +24,14 @@ import site.litzs.pulse.rss.ReaderReminders
 import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.rss.SourceRule
 
-private fun Context.openAlertSettings(intent: Intent) {
+internal fun Context.openAlertSettings(intent: Intent) {
     if (runCatching { startActivity(intent) }.isFailure) {
         runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
     }
 }
 
 @Composable
-internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (SourceRule) -> Unit) {
-    val context = LocalContext.current
-    val times = rule.reminders
-    var edit by remember { mutableStateOf<Int?>(null) }
+internal fun rememberAlertRevision(): Int {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycle) {
@@ -45,11 +41,20 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    return revision
+}
+
+@Composable
+internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (SourceRule) -> Unit) {
+    val context = LocalContext.current
+    val times = rule.reminders
+    var edit by remember { mutableStateOf<Int?>(null) }
+    val revision = rememberAlertRevision()
     val precise = remember(revision) { ReaderReminders.precise(context) }
     val channel = remember(rule.priority) { ReaderDelivery.channel(context, rule.priority) }
-    val allowed = remember(channel, revision) {
-        ReaderDelivery.enabled(context) && context.getSystemService(NotificationManager::class.java)
-            .getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
+    val blocked = remember(channel, revision) {
+        ReaderDelivery.block(context)?.detail ?: if (ReaderDelivery.channelBlocked(context, rule.priority))
+            "系统已关闭「阅读 · " + rule.priority.label + "」通知" else null
     }
     ReaderSegments(listOf("同步后立即", "每天定时"), if (times.isEmpty()) 0 else 1) {
         if (it == 0) update(rule.copy(reminders = emptySet())) else if (times.isEmpty()) edit = -1
@@ -63,7 +68,7 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
             }
         }
         if (times.size < 6) TextButton({ edit = -1 }) { Text("添加提醒时刻") }
-        Small("按手机当地时间汇总后台已同步、仍未读的新文章。没有新增就不提醒。移除所有时刻后改为同步后立即提醒。", lines = 5)
+        Small("仅汇总已同步、仍未读的新文章。")
         if (!precise && Build.VERSION.SDK_INT >= 31) {
             Small("系统可能推迟息屏通知。允许「闹钟和提醒」后可更准时，联网同步仍受省电设置影响。", lines = 4)
             TextButton({
@@ -73,7 +78,7 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
         }
     }
     if (!enabled) Notice("请开启「同步与提醒」中的新文章提醒，并为此来源设置后台间隔。", true)
-    if (!allowed) Notice("系统已关闭此类通知。", true)
+    if (blocked != null) Notice(blocked, true)
     TextButton({
         context.openAlertSettings(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, channel))
