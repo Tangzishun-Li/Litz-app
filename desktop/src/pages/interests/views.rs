@@ -1442,7 +1442,7 @@ fn sketch(ui: &mut Ui, width: f32) {
         painter.rect_stroke(
             paper,
             4.,
-            egui::Stroke::new(1., ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::Stroke::new(1_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
             egui::StrokeKind::Inside,
         );
     }
@@ -1514,7 +1514,7 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
                 };
                 let response = Frame::new()
                     .fill(column.visuals().window_fill().lerp_to_gamma(tint, 0.09))
-                    .stroke(egui::Stroke::new(1., tint.gamma_multiply(0.38)))
+                    .stroke(egui::Stroke::new(1_f32, tint.gamma_multiply(0.38)))
                     .inner_margin(16)
                     .corner_radius(11)
                     .show(column, |ui| {

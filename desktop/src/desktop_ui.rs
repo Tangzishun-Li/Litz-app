@@ -80,6 +80,7 @@ pub(crate) fn theme(ui: &mut Ui) {
     style.spacing.button_padding = vec2(12., 8.);
     style.spacing.interact_size.y = 34.;
     style.spacing.icon_width = 17.;
+    style.spacing.slider_rail_height = 6.;
     style.spacing.icon_spacing = 6.;
     style.spacing.menu_margin = Margin::same(7);
     style.spacing.scroll.dormant_handle_opacity = 0.24;
@@ -98,13 +99,13 @@ pub(crate) fn theme(ui: &mut Ui) {
     v.window_fill = surface;
     v.extreme_bg_color = choose(C::from_rgb(253, 254, 255), C::from_rgb(16, 31, 42));
     v.faint_bg_color = choose(C::from_rgb(232, 240, 241), C::from_rgb(34, 53, 65));
-    v.window_stroke = Stroke::new(1., border);
+    v.window_stroke = Stroke::new(1_f32, border);
     v.menu_corner_radius = 12.into();
     v.popup_shadow = shadow(dark);
     v.hyperlink_color = accent;
     v.selection.bg_fill = tint;
-    v.selection.stroke = Stroke::new(1.5, accent);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1., ink);
+    v.selection.stroke = Stroke::new(1.5_f32, accent);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1_f32, ink);
     v.widgets.noninteractive.bg_stroke = v.window_stroke;
     for (state, fill, line, fg) in [
         (&mut v.widgets.inactive, surface, border, ink),
@@ -120,10 +121,13 @@ pub(crate) fn theme(ui: &mut Ui) {
         state.corner_radius = 9.into();
         state.weak_bg_fill = fill;
         state.bg_fill = fill;
-        state.bg_stroke = Stroke::new(1., line);
-        state.fg_stroke = Stroke::new(1.5, fg);
+        state.bg_stroke = Stroke::new(1_f32, line);
+        state.fg_stroke = Stroke::new(1.5_f32, fg);
         state.expansion = 0.;
     }
+    // Buttons use weak_bg_fill. Sliders draw the inactive rail straight on the panel.
+    v.widgets.inactive.bg_fill = choose(C::from_rgb(201, 221, 223), C::from_rgb(61, 86, 98));
+    v.slider_trailing_fill = true;
 }
 
 pub(crate) fn shadow(dark: bool) -> egui::epaint::Shadow {
@@ -174,7 +178,7 @@ pub(crate) fn select(id: impl std::hash::Hash) -> egui::ComboBox {
                     mid + vec2(0., 2. * d),
                     mid + vec2(4., -2. * d),
                 ],
-                Stroke::new(1.7, c),
+                Stroke::new(1.7_f32, c),
             ));
         })
 }
@@ -278,7 +282,7 @@ pub(crate) fn search_box(
             ui.painter()
                 .circle_filled(center, 11., ui.visuals().selection.bg_fill);
         }
-        let line = Stroke::new(1.5, if clear.hovered() { accent } else { muted });
+        let line = Stroke::new(1.5_f32, if clear.hovered() { accent } else { muted });
         for dir in [-1., 1.] {
             let delta = vec2(4., dir * 4.);
             ui.painter()
@@ -316,7 +320,7 @@ pub(crate) fn search_box(
             frame,
             rounding,
             fill,
-            Stroke::new(if focused { 1.5 } else { 1. }, ink),
+            Stroke::new(if focused { 1.5 } else { 1_f32 }, ink),
             StrokeKind::Inside,
         ),
     );
@@ -324,7 +328,7 @@ pub(crate) fn search_box(
         ui.painter().rect_stroke(
             frame.expand(1.5),
             rounding + 1,
-            Stroke::new(2., accent.gamma_multiply(0.13)),
+            Stroke::new(2_f32, accent.gamma_multiply(0.13)),
             StrokeKind::Middle,
         );
     }
@@ -352,6 +356,10 @@ mod tests {
                 let before = ui.style().clone();
                 ui.scope(|ui| {
                     theme(ui);
+                    assert_ne!(
+                        ui.visuals().widgets.inactive.bg_fill,
+                        ui.visuals().window_fill
+                    );
                     ui.set_width(190.);
                     let mut draft = String::new();
                     let response = search(ui, &mut draft, "筛选", 280.);

@@ -298,11 +298,18 @@ impl Shell {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label("界面比例");
-                ui.add(
-                    egui::Slider::new(&mut self.prefs.zoom, 85..=140)
-                        .suffix("%")
-                        .step_by(5.),
-                );
+                ui.scope(|ui| {
+                    let tint = accent(ui);
+                    ui.spacing_mut().slider_width = (ui.available_width() - 150.).clamp(84., 200.);
+                    ui.spacing_mut().interact_size.y = 25.;
+                    ui.visuals_mut().selection.bg_fill = tint;
+                    ui.visuals_mut().widgets.inactive.fg_stroke = egui::Stroke::new(2_f32, tint);
+                    ui.add(
+                        egui::Slider::new(&mut self.prefs.zoom, 85..=140)
+                            .suffix("%")
+                            .step_by(5.),
+                    );
+                });
                 if ui.small_button("还原").clicked() {
                     self.prefs.zoom = 100;
                 }
@@ -703,9 +710,9 @@ fn theme_preview(
     });
     let painter = ui.painter_at(rect);
     let border = if selected || response.has_focus() {
-        egui::Stroke::new(2., accent(ui))
+        egui::Stroke::new(2_f32, accent(ui))
     } else if response.hovered() {
-        egui::Stroke::new(1., accent(ui))
+        egui::Stroke::new(1_f32, accent(ui))
     } else {
         ui.visuals().window_stroke
     };

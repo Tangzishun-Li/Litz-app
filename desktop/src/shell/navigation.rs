@@ -101,7 +101,7 @@ impl Shell {
                 ocean.add_triangle(1, 2, 3);
                 ui.painter().add(ocean);
                 ui.visuals_mut().widgets.noninteractive.bg_stroke =
-                    Stroke::new(1., C::from_white_alpha(27));
+                    Stroke::new(1_f32, C::from_white_alpha(27));
                 ui.spacing_mut().item_spacing.y = 3.;
                 if !self.integrated_title() {
                     let (brand, response) = button(ui, ui.available_width(), 52., "Litz · 工作台");
@@ -217,7 +217,7 @@ impl Shell {
             ui.painter().rect_stroke(
                 r.shrink(1.),
                 10,
-                Stroke::new(1.5, C::WHITE),
+                Stroke::new(1.5_f32, C::WHITE),
                 StrokeKind::Inside,
             );
         }
@@ -475,7 +475,8 @@ impl Shell {
         let screen = ctx.screen_rect();
         let dark = ctx.style().visuals.dark_mode;
         let popup_id = egui::Id::new("jump");
-        let area = egui::Modal::default_area(popup_id).anchor(
+        // Keyboard search must be immediately readable over photos and the underlying title.
+        let area = egui::Modal::default_area(popup_id).fade_in(false).anchor(
             egui::Align2::CENTER_TOP,
             vec2(0., (screen.height() * 0.12).clamp(12., 125.)),
         );
@@ -649,7 +650,7 @@ impl Shell {
                                 }
                                 if selected {
                                     let center = r.right_center() - vec2(23., 0.);
-                                    let pen = Stroke::new(1.6, accent(ui));
+                                    let pen = Stroke::new(1.6_f32, accent(ui));
                                     p.add(egui::Shape::line(
                                         vec![
                                             center + vec2(6., -5.),

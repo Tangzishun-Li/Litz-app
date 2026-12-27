@@ -25,7 +25,7 @@ mod text;
 use crate::shared::{now_ms, Context};
 use catalog::{GroupRule, Hit, Serial, Source};
 use content::Document;
-use egui::{Align, Color32, Layout, RichText, Ui, Vec2};
+use egui::{Align, Color32, Layout, RichText, Ui};
 use reader::{trim_title, Session};
 use runtime::{accent, action, address, get, surface, tabs, Cache, Cancel, Job, Picture, Pictures};
 use state::{Book, Changes, Shelf};
@@ -849,7 +849,7 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    Vec2::new(w, 610.),
+                    egui::Vec2::new(w, 610.),
                 )),
                 events,
                 ..Default::default()

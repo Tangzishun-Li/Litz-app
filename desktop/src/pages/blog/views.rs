@@ -1,7 +1,7 @@
 use super::*;
 use crate::desktop_ui::{art, Scene};
 use chrono::{DateTime, Local};
-use egui::{Button, Color32, Frame, RichText, TextEdit};
+use egui::{Button, Color32, Frame, RichText};
 
 pub(super) fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -623,7 +623,7 @@ fn password_and_one_time_code_have_no_undo_or_redo_state() {
         egui::CentralPanel::default().show(ctx, |ui| {
             for salt in ["studio-password", "studio-code"] {
                 let id = password(ui, &mut "synthetic".to_string(), salt);
-                let state = TextEdit::load_state(ctx, id).unwrap();
+                let state = egui::TextEdit::load_state(ctx, id).unwrap();
                 let empty = (
                     egui::text::CCursorRange::one(Default::default()),
                     String::new(),
@@ -697,7 +697,7 @@ fn welcome(ui: &mut Ui, preview: bool) -> Option<&'static str> {
                         .inner_margin(egui::Margin::symmetric(13, 8))
                         .corner_radius(9)
                         .fill(ui.visuals().window_fill().lerp_to_gamma(ink, 0.08))
-                        .stroke(egui::Stroke::new(1., ink.gamma_multiply(0.30)))
+                        .stroke(egui::Stroke::new(1_f32, ink.gamma_multiply(0.30)))
                         .show(ui, |ui| {
                             if !enabled {
                                 ui.disable();
@@ -733,7 +733,7 @@ fn welcome(ui: &mut Ui, preview: bool) -> Option<&'static str> {
                     }
                 }
             };
-            if width >= 760. {
+            if width >= 636. {
                 let text = (width * 0.37).clamp(297., 455.);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(

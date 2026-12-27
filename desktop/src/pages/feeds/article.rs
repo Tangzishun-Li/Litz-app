@@ -301,13 +301,15 @@ fn welcome(ui: &mut Ui) -> Option<Panel> {
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .show(ui, |ui| {
             let width = ui.available_width();
-            let image_width = if width >= 665. {
+            let side_by_side = width >= 610.;
+            let image_width = if side_by_side {
                 (width * 0.48).min(664.)
             } else {
                 width
             };
             let plane = |ui: &mut Ui| {
-                let size = Vec2::new(image_width, image_width / 2.25);
+                let h = image_width / 2.25;
+                let size = Vec2::new(image_width, if side_by_side { h } else { h.min(170.) });
                 let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                 art(ui, r, Scene::News, 9);
             };
@@ -325,7 +327,7 @@ fn welcome(ui: &mut Ui) -> Option<Panel> {
                     }
                 });
             };
-            if width >= 665. {
+            if side_by_side {
                 ui.horizontal(|ui| {
                     ui.add_space(6.);
                     let text = (ui.available_width() - image_width - ui.spacing().item_spacing.x)

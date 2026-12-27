@@ -255,7 +255,7 @@ pub(super) fn search_box(
         egui::Stroke::new(1.5_f32, ink)
     } else if hover {
         egui::Stroke::new(
-            1.,
+            1_f32,
             ink.lerp_to_gamma(ui.visuals().window_stroke.color, 0.45),
         )
     } else {

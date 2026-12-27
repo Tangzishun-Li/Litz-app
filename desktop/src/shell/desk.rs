@@ -380,13 +380,7 @@ impl Shell {
                     format!("{a}   ·   {b}")
                 }
             })
-            .unwrap_or_else(|| {
-                if recent.is_none() {
-                    String::new()
-                } else {
-                    target.hint().into()
-                }
-            });
+            .unwrap_or_default();
         let w = ui.available_width();
         let (r, link) = button(ui, w, h, &heading);
         let dim = self.art.coast.size_vec2();
@@ -474,21 +468,27 @@ impl Shell {
             });
             remaining = &items[2..];
         }
-        let columns = match width {
-            w if w >= 1250. => 4,
-            w if w >= 888. => 3,
-            w if w >= 470. => 2,
-            _ => 1,
-        };
+        let illustrated = !home
+            && width >= 580.
+            && remaining.len() >= 2
+            && remaining
+                .iter()
+                .all(|page| matches!(page, Books | Music | Feeds));
+        let columns = grid_columns(width, remaining.len());
         for row in remaining.chunks(columns) {
-            ui.columns(columns, |cells| {
+            ui.columns(row.len(), |cells| {
                 for (ui, &page) in cells.iter_mut().zip(row) {
                     let summary = if page == Ledger {
                         self.ledger_preview.clone()
                     } else {
                         page.card_summary(&self.store)
                     };
-                    if module_row(ui, page, summary.as_ref(), home) {
+                    let clicked = if illustrated {
+                        picture_link(ui, page, summary.as_ref())
+                    } else {
+                        module_row(ui, page, summary.as_ref(), home)
+                    };
+                    if clicked {
                         self.go(page);
                     }
                 }
@@ -569,6 +569,18 @@ impl Shell {
     }
 }
 
+fn grid_columns(width: f32, count: usize) -> usize {
+    let max: usize = match width {
+        w if w >= 1250. => 4,
+        w if w >= 888. => 3,
+        w if w >= 470. => 2,
+        _ => 1,
+    };
+    // Balance four entries as 2 + 2 on a laptop. Size the last row to its actual contents.
+    let count = count.max(1);
+    count.div_ceil(count.div_ceil(max))
+}
+
 fn scene_for(page: Page) -> Option<Scene> {
     match page {
         Books => Some(Scene::Books),
@@ -584,13 +596,13 @@ fn scene_for(page: Page) -> Option<Scene> {
 fn chevron(ui: &Ui, at: egui::Pos2, ink: C) {
     ui.painter().add(egui::Shape::line(
         vec![at - vec2(2., 4.), at + vec2(2., 0.), at + vec2(-2., 4.)],
-        egui::Stroke::new(1.5, ink),
+        egui::Stroke::new(1.5_f32, ink),
     ));
 }
 
 fn picture_link(ui: &mut Ui, page: Page, summary: Option<&(String, String)>) -> bool {
     let w = ui.available_width().max(1.);
-    let h = (w * 0.34).clamp(118., 166.);
+    let h = (w * 0.38).clamp(124., 178.);
     let (r, hit) = button(ui, w, h, page.title());
     let hover = hit.hovered() || hit.has_focus();
     let t = ui
@@ -599,8 +611,12 @@ fn picture_link(ui: &mut Ui, page: Page, summary: Option<&(String, String)>) -> 
     let tint = tone(page, ui.visuals().dark_mode);
     let p = ui.painter();
     let bg = ui.visuals().window_fill;
-    p.rect_filled(r, 14, bg);
-    let poster_w = if w < 320. { w * 0.39 } else { w * 0.47 };
+    p.rect_filled(r, 14, bg.lerp_to_gamma(tint, 0.035 + 0.035 * t));
+    let poster_w = if w < 355. {
+        w * 0.39
+    } else {
+        (w * 0.49).min(350.)
+    };
     let poster = Rect::from_min_size(r.min + vec2(6., 6.), vec2(poster_w - 6., h - 12.));
     if let Some(scene) = scene_for(page) {
         desktop_ui::art(ui, poster, scene, 10);
@@ -616,12 +632,13 @@ fn picture_link(ui: &mut Ui, page: Page, summary: Option<&(String, String)>) -> 
     );
     let text = pos2(poster.right() + 14., r.top());
     let avail = r.right() - text.x - 13.;
-    glyph(ui, page, text + vec2(11., 26.), tint);
+    let title_y = if summary.is_some() { 24. } else { h * 0.33 };
+    glyph(ui, page, text + vec2(11., title_y), tint);
     label(
         ui,
-        text + vec2(30., 26.),
+        text + vec2(30., title_y),
         avail - 30.,
-        17.,
+        if w >= 382. { 21. } else { 17. },
         ui.visuals().text_color(),
         page.title(),
     );
@@ -642,24 +659,31 @@ fn picture_link(ui: &mut Ui, page: Page, summary: Option<&(String, String)>) -> 
             quiet(ui),
             sub,
         );
-    } else {
-        label(
-            ui,
-            text + vec2(0., h * 0.50),
-            avail,
-            13.5,
-            quiet(ui),
-            page.hint(),
-        );
     }
     let cta = match (page, summary.is_some()) {
         (Music, false) => "打开曲库",
         (Books, false) => "打开书架",
+        (Feeds, false) => "打开订阅",
         (_, false) => "打开",
         _ => continue_label(page),
     };
-    label(ui, text + vec2(0., h - 22.), avail - 18., 14., tint, cta);
-    chevron(ui, pos2(r.right() - 22. + t * 3., r.bottom() - 22.), tint);
+    let y = if summary.is_some() { h - 22. } else { h * 0.68 };
+    let badge = summary.is_none() && avail >= 110.;
+    let cta_w = if badge { 110. } else { avail };
+    if badge {
+        let pill = Rect::from_min_size(text + vec2(0., y - 17.), vec2(cta_w, 34.));
+        p.rect_filled(pill, 10, bg.lerp_to_gamma(tint, 0.12 + 0.07 * t));
+    }
+    let inset = if badge { 12. } else { 0. };
+    label(
+        ui,
+        text + vec2(inset, y),
+        cta_w - inset - 20.,
+        14.,
+        tint,
+        cta,
+    );
+    chevron(ui, text + vec2(cta_w - 14. + t * 3., y), tint);
     if let Some((a, b)) = summary {
         hit.on_hover_text(format!("{a}  {b}")).clicked()
     } else {
@@ -677,18 +701,21 @@ fn module_row(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, home:
     let tint = tone(page, ui.visuals().dark_mode);
     let fill = ui.visuals().window_fill;
     let p = ui.painter();
-    p.rect_filled(r, 12, fill.lerp_to_gamma(tint, 0.055 * t));
+    p.rect_filled(r, 12, fill.lerp_to_gamma(tint, 0.025 + 0.065 * t));
     p.rect_stroke(
         r,
         12,
-        egui::Stroke::new(1., ui.visuals().window_stroke.color.lerp_to_gamma(tint, t)),
+        egui::Stroke::new(
+            1_f32,
+            ui.visuals().window_stroke.color.lerp_to_gamma(tint, t),
+        ),
         egui::StrokeKind::Inside,
     );
     let mid = r.left_center() + vec2(33., 0.);
     p.rect_filled(
         Rect::from_center_size(mid, vec2(40., 40.)),
         12,
-        fill.lerp_to_gamma(tint, 0.13 + 0.04 * t),
+        fill.lerp_to_gamma(tint, 0.16 + 0.06 * t),
     );
     glyph(ui, page, mid, tint);
     let origin = r.left_center() + vec2(65., 0.);
@@ -703,13 +730,15 @@ fn module_row(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, home:
         .unwrap_or_else(|| page.hint().to_owned());
     label(
         ui,
-        origin - vec2(0., 11.),
+        origin - vec2(0., if summary.is_some() { 11. } else { 0. }),
         w - 95.,
-        16.,
+        17.,
         ui.visuals().text_color(),
         page.title(),
     );
-    label(ui, origin + vec2(0., 12.), w - 95., 13., quiet(ui), &short);
+    if summary.is_some() {
+        label(ui, origin + vec2(0., 12.), w - 95., 13., quiet(ui), &short);
+    }
     chevron(
         ui,
         r.right_center() - vec2(21. - 3. * t, 0.),
@@ -887,4 +916,15 @@ fn tile(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, height: f32
         );
     }
     resp.on_hover_text(format!("{a}\n{b}").trim()).clicked()
+}
+
+#[test]
+fn desk_rows_balance_short_final_groups_on_laptop_widths() {
+    assert_eq!(grid_columns(1032., 4), 2);
+    assert_eq!(grid_columns(1032., 3), 3);
+    assert_eq!(grid_columns(1032., 5), 3);
+    assert_eq!(grid_columns(680., 3), 2);
+    assert_eq!(grid_columns(365., 4), 1);
+    assert_eq!(grid_columns(1340., 4), 4);
+    assert_eq!(grid_columns(1340., 0), 1);
 }

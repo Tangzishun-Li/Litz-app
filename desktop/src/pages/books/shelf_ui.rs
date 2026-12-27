@@ -2,7 +2,7 @@
 //! shared metadata/position payloads remain independent from shelf choices.
 use super::*;
 use crate::desktop_ui::{art, Scene};
-use egui::{pos2, vec2, FontId, Rect, Sense, Stroke, StrokeKind};
+use egui::{vec2, FontId, Rect, Sense, Stroke, StrokeKind};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -999,18 +999,27 @@ impl Books {
             .fill(paper)
             .inner_margin(14)
             .corner_radius(12)
-            .stroke(Stroke::new(1., line))
+            .stroke(Stroke::new(1_f32, line))
             .show(ui, |ui| {
                 let width = ui.available_width();
-                let side_by_side = width >= 720.;
+                let side_by_side = width >= 620.;
                 let window = if side_by_side {
-                    (width * 0.56).min(840.)
+                    (width * 0.56).min(width - 332.).min(840.)
                 } else {
                     width
                 };
                 let scene = |ui: &mut Ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(window, window / 2.25), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(
+                        vec2(
+                            window,
+                            if side_by_side {
+                                window / 2.25
+                            } else {
+                                (window / 2.25).min(176.)
+                            },
+                        ),
+                        Sense::hover(),
+                    );
                     art(ui, rect, Scene::Books, 10);
                 };
                 let mut intro = |ui: &mut Ui| {
@@ -2020,7 +2029,7 @@ mod tests {
                 app.rack.managing = mode == 3;
                 let id = app.shelf.last.clone();
                 let raw = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(w, 890.))),
+                    screen_rect: Some(Rect::from_min_size(egui::pos2(0., 0.), vec2(w, 890.))),
                     ..Default::default()
                 };
                 let _ = ctx.run(raw, |ctx| {
