@@ -736,6 +736,59 @@ mod tests {
     }
 
     #[test]
+    fn short_bound_playlist_keeps_tools_and_last_song_reachable() {
+        use egui::{pos2, vec2, Event, RawInput, Rect, UiBuilder};
+
+        let ctx = egui::Context::default();
+        crate::shell::configure(&ctx);
+        let store = Store::memory();
+        let mut app = Music::default();
+        assert!(app.seed_playlist_preview(&store, true));
+        app.cloud.identity = Some("fixture".into());
+        app.cloud.streams = vec!["c".repeat(24); 8];
+        // Space left between the two navigation rows and the mini player.
+        let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(680., 490.));
+        let body = Rect::from_min_size(pos2(90., 196.), vec2(558., 194.));
+        let mut frame = |wheel: f32| {
+            let input = RawInput {
+                screen_rect: Some(window),
+                events: vec![Event::PointerMoved(body.center())],
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                ctx.input_mut(|input| input.smooth_scroll_delta.y = wheel);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut pane = ui.new_child(UiBuilder::new().max_rect(body));
+                    pane.shrink_clip_rect(body);
+                    app.cloud_open_ui(&mut pane, &store);
+                });
+            })
+        };
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().any(|shape| {
+                matches!(&shape.shape,
+                    egui::Shape::Text(t) if t.galley.text().contains(label)
+                        && shape.clip_rect.contains(t.visual_bounding_rect().center())
+                        && body.contains(t.visual_bounding_rect().center())
+                )
+            })
+        };
+        let top = frame(0.);
+        for label in [
+            "飞牛备份",
+            "优先在线",
+            "歌曲、歌手、专辑",
+            "播放 8 首",
+            "出发前的蓝色",
+        ] {
+            assert!(visible(&top, label), "missing {label} at the top");
+        }
+        let _ = frame(-1200.);
+        assert!(visible(&frame(0.), "漫游终点"));
+        assert!(!app.art.busy() && !app.cloud.busy() && app.player.is_none());
+    }
+
+    #[test]
     fn streams_are_optional_but_must_match_exactly() {
         let scope = "a".repeat(32);
         let key = "b".repeat(24);

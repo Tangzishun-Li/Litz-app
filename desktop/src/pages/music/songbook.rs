@@ -419,6 +419,17 @@ impl Recordings<'_> {
         songs: &[Song],
         rows: &[usize],
     ) -> Option<usize> {
+        self.draw_table(ui, salt, songs, rows, false)
+    }
+
+    fn draw_table(
+        &mut self,
+        ui: &mut Ui,
+        salt: impl std::hash::Hash,
+        songs: &[Song],
+        rows: &[usize],
+        page_scroll: bool,
+    ) -> Option<usize> {
         // A playlist may contain the same recording more than once. Highlight
         // only the active occurrence, even if preceding rows were unmatched.
         let selected = self.db.current().and_then(|track| {
@@ -442,49 +453,62 @@ impl Recordings<'_> {
         let mut clicked = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.;
-            if ui.available_width() >= 425. {
+            if !page_scroll && ui.available_width() >= 425. {
                 heading(ui);
             }
-            crate::scroll::vertical()
-                .id_salt(salt)
-                .auto_shrink([false, false])
-                .show_rows(ui, HEIGHT, rows.len(), |ui, visible| {
-                    for &i in &rows[visible] {
-                        let track = self.matched.slots[i]
-                            .and_then(|slot| self.db.tracks.get(&self.matched.playable[slot]));
-                        let texture = track.and_then(|t| {
-                            self.art
-                                .track(t, self.db.stats.get(&t.id), self.profile, false)
-                        });
-                        let current = if self.online {
-                            self.active_row == Some(i)
-                        } else {
-                            selected == Some(i)
-                        };
-                        ui.push_id(i, |ui| {
-                            match song_row(
-                                ui,
-                                i,
-                                &songs[i],
-                                texture,
-                                self.online || track.is_some(),
-                                current,
-                            ) {
-                                Some(SongAction::Play) => clicked = Some(i),
-                                Some(SongAction::Details) => {
-                                    *self.panel = Some(match track {
-                                        Some(t) => details::Panel::Song(t.id.clone()),
-                                        None if self.online => {
-                                            details::Panel::Stream(songs[i].clone())
-                                        }
-                                        None => details::Panel::Missing(songs[i].clone()),
-                                    });
-                                }
-                                None => {}
+            let mut draw = |ui: &mut Ui, visible: std::ops::Range<usize>| {
+                for &i in &rows[visible] {
+                    let track = self.matched.slots[i]
+                        .and_then(|slot| self.db.tracks.get(&self.matched.playable[slot]));
+                    let texture = track.and_then(|t| {
+                        self.art
+                            .track(t, self.db.stats.get(&t.id), self.profile, false)
+                    });
+                    let current = if self.online {
+                        self.active_row == Some(i)
+                    } else {
+                        selected == Some(i)
+                    };
+                    ui.push_id(i, |ui| {
+                        match song_row(
+                            ui,
+                            i,
+                            &songs[i],
+                            texture,
+                            self.online || track.is_some(),
+                            current,
+                        ) {
+                            Some(SongAction::Play) => clicked = Some(i),
+                            Some(SongAction::Details) => {
+                                *self.panel = Some(match track {
+                                    Some(t) => details::Panel::Song(t.id.clone()),
+                                    None if self.online => details::Panel::Stream(songs[i].clone()),
+                                    None => details::Panel::Missing(songs[i].clone()),
+                                });
                             }
-                        });
-                    }
-                });
+                            None => {}
+                        }
+                    });
+                }
+            };
+            if page_scroll {
+                // The surrounding viewport owns the wheel and the scrollbar.
+                // Skip both unseen stretches without fetching their artwork.
+                let top = ui.next_widget_position().y;
+                let clip = ui.clip_rect();
+                let start = (((clip.top() - top) / HEIGHT).floor() as usize).min(rows.len());
+                let end =
+                    (((clip.bottom() - top) / HEIGHT).ceil() as usize).clamp(start, rows.len());
+                ui.set_min_height(HEIGHT * rows.len() as f32);
+                ui.add_space(start as f32 * HEIGHT);
+                ui.skip_ahead_auto_ids(start);
+                draw(ui, start..end);
+            } else {
+                crate::scroll::vertical()
+                    .id_salt(salt)
+                    .auto_shrink([false, false])
+                    .show_rows(ui, HEIGHT, rows.len(), draw);
+            }
             if self.art.busy() {
                 ui.ctx().request_repaint_after(Duration::from_millis(80));
             }
@@ -495,6 +519,25 @@ impl Recordings<'_> {
 
 impl Music {
     pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui, store: &Store) {
+        // Reserve room for the first track even with the mini player open.
+        // Short windows scroll the entire detail page, never two nested lists.
+        if ui.available_height() < 400. {
+            let Some(open) = self.cloud.open.as_ref() else {
+                return;
+            };
+            let id =
+                ui.make_persistent_id(("music.cloud.flow", self.cloud.view.value(), &open.key));
+            crate::scroll::vertical()
+                .id_salt(id)
+                .min_scrolled_height(0.)
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.cloud_detail(ui, store, true));
+        } else {
+            self.cloud_detail(ui, store, false);
+        }
+    }
+
+    fn cloud_detail(&mut self, ui: &mut Ui, store: &Store, compact: bool) {
         let view = self.cloud.view.value();
         let available = !self.cloud.streams.is_empty();
         let paired = self.cloud.has_identity();
@@ -508,34 +551,67 @@ impl Music {
             .get_or_insert_with(|| snapshot.mapping(&self.db));
         let heart = netease::is_heart_name(&snapshot.title)
             || self.db.heart_entry.as_ref() == Some(&open.key);
-        let texture = matched.playable.first().and_then(|id| {
-            self.art.track(
-                self.db.tracks.get(id)?,
-                self.db.stats.get(id),
-                self.remote.profile.as_ref().filter(|_| self.db.nas_art),
-                false,
-            )
-        });
         let state = &mut open.songs;
         let seconds = *state
             .seconds
             .get_or_insert_with(|| playlist_ui::total_seconds(songs.iter().map(|s| s.seconds)));
-        playlist_ui::banner(
-            ui,
-            &open.key,
-            &snapshot.title,
-            if heart {
-                ArtKind::Heart
-            } else {
-                ArtKind::Bound
-            },
-            texture,
-            &playlist_ui::metadata("网易云歌单", songs.len(), seconds),
-        );
+        let metadata = playlist_ui::metadata("网易云歌单", songs.len(), seconds);
+        if compact {
+            ui.spacing_mut().item_spacing.y = 4.;
+        } else {
+            let texture = matched.playable.first().and_then(|id| {
+                self.art.track(
+                    self.db.tracks.get(id)?,
+                    self.db.stats.get(id),
+                    self.remote.profile.as_ref().filter(|_| self.db.nas_art),
+                    false,
+                )
+            });
+            playlist_ui::banner(
+                ui,
+                &open.key,
+                &snapshot.title,
+                if heart {
+                    ArtKind::Heart
+                } else {
+                    ArtKind::Bound
+                },
+                texture,
+                &metadata,
+            );
+        }
         let mut batch = false;
         let mut backup = false;
-        if available || paired {
+        if compact || available || paired {
             ui.horizontal_wrapped(|ui| {
+                if compact {
+                    ui.spacing_mut().button_padding.x = 7.;
+                    let routes = if available { 248. } else { 0. };
+                    let actions = routes + if paired { 96. } else { 0. };
+                    let stacked = actions > 0. && ui.available_width() < actions + 132.;
+                    let width = ui.available_width() - if stacked { 0. } else { actions };
+                    let (r, hit) = ui.allocate_exact_size(vec2(width, 35.), Sense::hover());
+                    line(
+                        ui.painter(),
+                        r.left_center() - vec2(0., 8.),
+                        width,
+                        17.,
+                        ui.visuals().strong_text_color(),
+                        &snapshot.title,
+                    );
+                    line(
+                        ui.painter(),
+                        r.left_center() + vec2(0., 10.),
+                        width,
+                        12.,
+                        secondary(ui),
+                        &metadata,
+                    );
+                    hit.on_hover_text(format!("{}\n{metadata}", snapshot.title));
+                    if stacked {
+                        ui.end_row();
+                    }
+                }
                 if available {
                     if online::route_picker(ui, &mut self.db.music_route) {
                         self.dirty = true;
@@ -559,10 +635,13 @@ impl Music {
         let mut play = None;
         let mut save = false;
         let mut rows = Vec::new();
-        card(ui).inner_margin(12).show(ui, |ui| {
+        let margin = if compact { 6 } else { 12 };
+        card(ui).inner_margin(margin).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let width = ui.available_width();
-            let search_width = if width < 562. {
+            let search_width = if compact && width >= 418. {
+                (width - 196.).min(360.)
+            } else if width < 562. {
                 width
             } else if width < 946. {
                 (width - 345.).min(430.)
@@ -572,7 +651,7 @@ impl Music {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 ui.spacing_mut().button_padding.x = 8.;
-                search_box(
+                let search = search_box(
                     ui,
                     ("music.cloud.find", view, &open.key),
                     &mut state.query,
@@ -580,6 +659,9 @@ impl Music {
                     search_width,
                     100,
                 );
+                if compact && search.field.gained_focus() {
+                    search.field.scroll_to_me(Some(egui::Align::Center));
+                }
                 for (mode, label, n) in [
                     (Filter::All, "全部", songs.len()),
                     (
@@ -593,13 +675,14 @@ impl Music {
                         matched.missing(),
                     ),
                 ] {
-                    let text = if width < 355. {
+                    let text = if compact || width < 355. {
                         label.to_string()
                     } else {
                         format!("{label} {n}")
                     };
                     if ui
                         .add(filter_button(ui, &text, state.filter == mode))
+                        .on_hover_text(format!("{label} {n} 首"))
                         .clicked()
                     {
                         state.filter = mode;
@@ -691,7 +774,7 @@ impl Music {
                 state.filter,
                 &state.query,
             );
-            if let Some(i) = recordings.table(ui, salt, songs, &rows) {
+            if let Some(i) = recordings.draw_table(ui, salt, songs, &rows, compact) {
                 play = Some(i);
             }
         });
