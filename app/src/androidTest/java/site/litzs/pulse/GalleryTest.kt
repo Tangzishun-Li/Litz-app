@@ -611,11 +611,11 @@ class GalleryTest {
             ))
         }
         ui.onNodeWithText("找其他版本").performClick()
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("续播").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("可选版本  2").assertIsDisplayed()
         ui.onNodeWithText("核对版本").assertIsDisplayed()
         capture("music-candidates")
-        ui.onNodeWithText("资料匹配").performClick()
+        ui.onNodeWithContentDescription("比较版本").performClick()
         ui.onNodeWithText("接续位置  1:31").assertIsDisplayed()
         ui.onNodeWithText("保留位置").assertIsEnabled()
         capture("music-confirm")
