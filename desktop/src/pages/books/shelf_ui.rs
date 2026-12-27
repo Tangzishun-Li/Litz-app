@@ -285,7 +285,7 @@ fn choose(ui: &mut Ui, id: &str, selected: &mut String, all: &str, values: BTree
     if ui.available_size_before_wrap().x < 126. {
         ui.end_row();
     }
-    egui::ComboBox::from_id_salt(id)
+    crate::desktop_ui::select(id)
         .width(122.)
         .truncate()
         .selected_text(if selected.is_empty() {
@@ -402,7 +402,7 @@ impl Books {
                     ui.end_row();
                 }
                 let labels = list_of(all.iter().flat_map(groups));
-                egui::ComboBox::from_id_salt("book_groups")
+                crate::desktop_ui::select("book_groups")
                     .width(126.)
                     .truncate()
                     .selected_text(if f.group.is_empty() {
@@ -527,7 +527,7 @@ impl Books {
             if ui.available_size_before_wrap().x < 136. {
                 ui.end_row();
             }
-            egui::ComboBox::from_id_salt("book_order")
+            crate::desktop_ui::select("book_order")
                 .width(126.)
                 .truncate()
                 .selected_text(*ORDERS.get(view.order as usize).unwrap_or(&ORDERS[0]))
@@ -621,7 +621,7 @@ impl Books {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut r.batch_groups)
+                    crate::desktop_ui::field(&mut r.batch_groups)
                         .hint_text("分组，多个用逗号分隔")
                         .desired_width(188.)
                         .char_limit(480),
@@ -655,7 +655,7 @@ impl Books {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut r.batch_series)
+                    crate::desktop_ui::field(&mut r.batch_series)
                         .hint_text("系列名")
                         .desired_width(128.)
                         .char_limit(120),
@@ -825,7 +825,7 @@ impl Books {
                                 ""
                             };
                             ui.add(
-                                egui::TextEdit::singleline(value)
+                                crate::desktop_ui::field(value)
                                     .hint_text(hint)
                                     .desired_width(ui.available_width().min(650.))
                                     .char_limit(if hint.is_empty() { 220 } else { 1024 }),
@@ -838,7 +838,7 @@ impl Books {
                     });
                     ui.label("读书札记");
                     ui.add(
-                        egui::TextEdit::multiline(&mut d.extra.note)
+                        crate::desktop_ui::editor(&mut d.extra.note)
                             .desired_width(ui.available_width().min(730.))
                             .desired_rows(4)
                             .char_limit(12000),

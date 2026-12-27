@@ -8,7 +8,7 @@ use super::{
     views::*,
     *,
 };
-use egui::{Button, Label, RichText, TextEdit, Ui};
+use egui::{Button, Label, RichText, Ui};
 use reqwest::{
     header::{ACCEPT, CONTENT_TYPE},
     redirect::Policy,
@@ -622,7 +622,7 @@ impl Music {
                         ui.horizontal_wrapped(|ui| {
                             ui.add_enabled_ui(!self.share.busy(), |ui| {
                                 let field_width = (ui.available_width() - 110.).clamp(120., 460.);
-                                let mut out = TextEdit::singleline(&mut self.share.paste)
+                                let mut out = crate::desktop_ui::field(&mut self.share.paste)
                                     .char_limit(4096)
                                     .hint_text("粘贴完整歌单链接或数字编号")
                                     .desired_width(field_width)

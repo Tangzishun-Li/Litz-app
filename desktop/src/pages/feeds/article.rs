@@ -735,7 +735,7 @@ impl Feeds {
                 if ui.available_size_before_wrap().x < 152. {
                     ui.end_row();
                 }
-                egui::ComboBox::from_id_salt("feed-view")
+                crate::desktop_ui::select("feed-view")
                     .width(138.)
                     .truncate()
                     .selected_text(if self.group.is_empty() {

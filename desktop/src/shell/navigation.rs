@@ -4,15 +4,21 @@ use super::{
     prefs::live,
     Shell,
 };
+use crate::desktop_ui;
 use egui::{vec2, Align, Context, Key, Modifiers, Rect, RichText, Ui};
+use egui::{Color32 as C, Stroke, StrokeKind};
 use Page::*;
 
 #[derive(Default)]
 pub(super) struct Search {
     pub draft: String,
     cursor: usize,
-    focused: bool,
+    input_id: Option<egui::Id>,
+    composing: bool,
 }
+
+pub(super) const RAIL: C = C::from_rgb(19, 49, 60);
+const RAIL_HINT: C = C::from_rgb(165, 197, 201);
 
 pub(super) const MOD: &str = if cfg!(target_os = "macos") {
     "⌘"
@@ -29,7 +35,7 @@ impl Shell {
     }
     pub(super) fn shortcuts(&mut self, ctx: &Context) {
         let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
-        if key(Modifiers::COMMAND, Key::K) {
+        if key(Modifiers::COMMAND, Key::K) && self.search.is_none() {
             self.start_search();
         }
         if self.search.is_some() {
@@ -73,7 +79,7 @@ impl Shell {
         }
         let compact = self.prefs.compact || ctx.screen_rect().width() < 980.;
         let width = if compact { 72. } else { 204. };
-        let bg = ctx.style().visuals.window_fill;
+        let bg = RAIL;
         egui::SidePanel::left("nav")
             .resizable(false)
             .exact_width(width)
@@ -84,7 +90,19 @@ impl Shell {
                     .inner_margin(egui::Margin::symmetric(10, 12)),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.;
+                let rail = ui.max_rect().expand2(vec2(10., 12.));
+                let mut ocean = egui::Mesh::default();
+                let deep = C::from_rgb(13, 38, 53);
+                ocean.colored_vertex(rail.left_top(), RAIL);
+                ocean.colored_vertex(rail.right_top(), RAIL);
+                ocean.colored_vertex(rail.left_bottom(), deep);
+                ocean.colored_vertex(rail.right_bottom(), C::from_rgb(17, 52, 63));
+                ocean.add_triangle(0, 1, 2);
+                ocean.add_triangle(1, 2, 3);
+                ui.painter().add(ocean);
+                ui.visuals_mut().widgets.noninteractive.bg_stroke =
+                    Stroke::new(1., C::from_white_alpha(27));
+                ui.spacing_mut().item_spacing.y = 3.;
                 if !self.integrated_title() {
                     let (brand, response) = button(ui, ui.available_width(), 52., "Litz · 工作台");
                     let logo =
@@ -98,7 +116,7 @@ impl Shell {
                             brand.left_center() + vec2(56., -5.),
                             72.,
                             25.,
-                            ui.visuals().strong_text_color(),
+                            C::WHITE,
                             "Litz",
                         );
                         label(
@@ -106,8 +124,8 @@ impl Shell {
                             brand.left_center() + vec2(57., 15.),
                             116.,
                             12.,
-                            quiet(ui),
-                            "桌面预览版",
+                            RAIL_HINT,
+                            "桌面版",
                         );
                     }
                     if response.clicked() {
@@ -145,7 +163,7 @@ impl Shell {
                                 ui.horizontal(|ui| {
                                     ui.add_space(12.);
                                     ui.label(
-                                        RichText::new(page.section()).size(12.5).color(quiet(ui)),
+                                        RichText::new(page.section()).size(12.).color(RAIL_HINT),
                                     );
                                 });
                             }
@@ -162,7 +180,7 @@ impl Shell {
         let (r, response) = button(
             ui,
             ui.available_width(),
-            if compact { 40. } else { 37. },
+            if compact { 42. } else { 39. },
             page.title(),
         );
         let chosen = self.current == page;
@@ -178,51 +196,76 @@ impl Shell {
                 response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
             }
         }
-        let color = if chosen {
-            accent(ui)
-        } else {
-            ui.visuals().text_color()
-        };
         let focus = response.has_focus() || response.hovered();
-        if chosen || focus {
-            ui.painter().rect_filled(
-                r,
-                12,
-                if chosen {
-                    ui.visuals().selection.bg_fill
-                } else {
-                    ui.visuals().faint_bg_color
-                },
+        let color = if chosen {
+            C::from_rgb(15, 59, 60)
+        } else {
+            C::from_rgb(229, 240, 241)
+        };
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("nav-light"), focus, 0.12);
+        let fill = if chosen {
+            C::from_rgb(164, 231, 208)
+        } else {
+            C::from_white_alpha((hover * 22.) as u8)
+        };
+        if chosen || hover > 0. {
+            ui.painter().rect_filled(r, 11, fill);
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                r.shrink(1.),
+                10,
+                Stroke::new(1.5, C::WHITE),
+                StrokeKind::Inside,
             );
         }
+        let icon = if compact {
+            r.center()
+        } else {
+            r.left_center() + vec2(23., 0.)
+        };
         glyph(
             ui,
             page,
-            if compact {
-                r.center()
+            icon,
+            if chosen {
+                color
+            } else if focus {
+                C::WHITE
             } else {
-                r.left_center() + vec2(24., 0.)
+                RAIL_HINT
             },
-            if chosen { color } else { quiet(ui) },
         );
         let key = shortcut.map(|n| format!("{MOD}{n}")).unwrap_or_default();
         if !compact {
             label(
                 ui,
-                r.left_center() + vec2(46., 0.),
-                r.width() - 50. - if shortcut.is_some() { 52. } else { 0. },
-                16.,
+                r.left_center() + vec2(45. + hover * 2., 0.),
+                r.width() - 52. - if shortcut.is_some() { 45. } else { 0. },
+                15.5,
                 color,
                 page.title(),
             );
             if shortcut.is_some() {
-                label(
-                    ui,
-                    r.right_center() - vec2(47., 0.),
-                    45.,
-                    12.,
-                    quiet(ui),
+                let mid = r.right_center() - vec2(29., 0.);
+                let cap = Rect::from_center_size(mid, vec2(43., 21.));
+                ui.painter().rect_filled(
+                    cap,
+                    6,
+                    if chosen {
+                        C::from_black_alpha(10)
+                    } else {
+                        C::from_white_alpha(12)
+                    },
+                );
+                ui.painter().text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
                     &key,
+                    egui::FontId::proportional(11.5),
+                    if chosen { color } else { RAIL_HINT },
                 );
             }
         }
@@ -281,19 +324,23 @@ impl Shell {
                         }
                         let (r, search) =
                             button(ui, ui.available_width().min(340.), 36., "全局搜索");
-                        ui.painter().rect_filled(r, 14, ui.visuals().window_fill);
+                        ui.painter().rect_filled(r, 10, ui.visuals().window_fill);
+                        ui.painter().rect_stroke(
+                            r,
+                            10,
+                            if search.hovered() {
+                                ui.visuals().selection.stroke
+                            } else {
+                                ui.visuals().window_stroke
+                            },
+                            StrokeKind::Inside,
+                        );
                         let c = if search.hovered() {
                             accent(ui)
                         } else {
                             quiet(ui)
                         };
-                        let center = r.left_center() + vec2(19., -1.);
-                        ui.painter()
-                            .circle_stroke(center, 6., egui::Stroke::new(1.6f32, c));
-                        ui.painter().line_segment(
-                            [center + vec2(4., 4.), center + vec2(9., 9.)],
-                            egui::Stroke::new(1.6f32, c),
-                        );
+                        desktop_ui::lens(ui, r.left_center() + vec2(19., 0.), 18., c);
                         label(
                             ui,
                             r.left_center() + vec2(37., 0.),
@@ -306,14 +353,17 @@ impl Shell {
                                 &self.query
                             },
                         );
-                        label(
-                            ui,
-                            r.right_center() - vec2(56., 0.),
-                            52.,
-                            12.5,
-                            c,
-                            &format!("{MOD}K"),
-                        );
+                        if r.width() >= 130. {
+                            keycap(
+                                ui,
+                                Rect::from_center_size(
+                                    r.right_center() - vec2(34., 0.),
+                                    vec2(51., 22.),
+                                ),
+                                &format!("{MOD}K"),
+                                search.hovered(),
+                            );
+                        }
                         if search.clicked() {
                             self.start_search();
                         }
@@ -392,81 +442,262 @@ impl Shell {
             return;
         };
         let mut chosen = None;
-        let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        let popup = egui::Modal::new("jump".into()).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 80.).clamp(180., 540.));
-            let mut output = egui::TextEdit::singleline(&mut panel.draft)
-                .char_limit(160)
-                .hint_text("搜索名称、摘要，或在模块中查找")
-                .desired_width(ui.available_width())
-                .show(ui);
-            output.state.clear_undoer();
-            output.state.store(ui.ctx(), output.response.id);
-            let input = output.response;
-            if !panel.focused {
-                input.request_focus();
-                panel.focused = true;
+        // Let the IME consume candidate navigation and commit keys before the command list.
+        let mut ime = panel.composing;
+        ctx.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Ime(event) = event {
+                    match event {
+                        egui::ImeEvent::Preedit(text) => {
+                            panel.composing = !text.is_empty();
+                            ime |= panel.composing;
+                        }
+                        egui::ImeEvent::Commit(_) => {
+                            panel.composing = false;
+                            ime = true;
+                        }
+                        egui::ImeEvent::Disabled => panel.composing = false,
+                        egui::ImeEvent::Enabled => {}
+                    }
+                }
             }
-            if input.changed() {
-                panel.cursor = 0;
-            }
-            let rows = self.results(&panel.draft);
-            if rows.is_empty() {
-                ui.label("没有匹配的入口");
-                return;
-            }
-            let (down, up) =
-                ctx.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp)));
-            panel.cursor = if up {
-                (panel.cursor + rows.len() - 1) % rows.len()
-            } else {
-                (panel.cursor + down as usize) % rows.len()
-            };
-            if enter {
-                chosen = Some(rows[panel.cursor]);
-            }
-            crate::scroll::vertical()
-                .max_height((ctx.screen_rect().height() * 0.58).min(420.))
-                .show(ui, |ui| {
-                    for (index, (p, filter)) in rows.into_iter().enumerate() {
-                        let (r, response) = button(ui, ui.available_width(), 38., p.title());
-                        if panel.cursor == index || response.hovered() {
-                            ui.painter()
-                                .rect_filled(r, 10, ui.visuals().selection.bg_fill);
-                            if panel.cursor == index && (up || down || input.changed()) {
+        });
+        let opening = panel.input_id.is_none();
+        let typing = panel
+            .input_id
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let press = |key| typing && !ime && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        let (enter, down, up) = (
+            press(Key::Enter),
+            press(Key::ArrowDown),
+            press(Key::ArrowUp),
+        );
+        let screen = ctx.screen_rect();
+        let dark = ctx.style().visuals.dark_mode;
+        let popup_id = egui::Id::new("jump");
+        let area = egui::Modal::default_area(popup_id).anchor(
+            egui::Align2::CENTER_TOP,
+            vec2(0., (screen.height() * 0.12).clamp(12., 125.)),
+        );
+        let mut close = false;
+        let popup = egui::Modal::new(popup_id)
+            .area(area)
+            .backdrop_color(C::from_rgba_unmultiplied(
+                7,
+                26,
+                39,
+                if dark { 155 } else { 105 },
+            ))
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style().visuals.window_fill)
+                    .corner_radius(20)
+                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .shadow(desktop_ui::shadow(dark))
+                    .stroke(ctx.style().visuals.window_stroke),
+            )
+            .show(ctx, |ui| {
+                desktop_ui::theme(ui);
+                let width = (screen.width() - 68.).clamp(170., 622.);
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 5.;
+                let compact = width < 430.;
+                let input = ui
+                    .horizontal(|ui| {
+                        let reserve = if compact { 0. } else { 52. };
+                        let input = desktop_ui::search_box(
+                            ui,
+                            &mut panel.draft,
+                            if compact {
+                                "搜索…"
+                            } else {
+                                "搜索模块、书名、歌曲或文章"
+                            },
+                            width - reserve,
+                            160,
+                            true,
+                        );
+                        if !compact {
+                            let (r, hit) = button(ui, 42., 32., "关闭搜索");
+                            keycap(ui, r.shrink2(vec2(2., 4.)), "Esc", hit.hovered());
+                            close = hit.on_hover_text("关闭搜索").clicked();
+                        }
+                        input
+                    })
+                    .inner;
+                panel.input_id = Some(input.id);
+                if opening || up || down {
+                    input.request_focus();
+                }
+                if input.changed() {
+                    panel.cursor = 0;
+                }
+                let rows = self.results(&panel.draft);
+                let (bar, _) = ui.allocate_exact_size(vec2(width, 26.), egui::Sense::hover());
+                let heading = if panel.draft.trim().is_empty() {
+                    "快速打开"
+                } else {
+                    "匹配与查找"
+                };
+                label(
+                    ui,
+                    bar.left_center() + vec2(8., 0.),
+                    95.,
+                    13.,
+                    quiet(ui),
+                    heading,
+                );
+                if rows.is_empty() {
+                    ui.add_space(8.);
+                    ui.vertical_centered(|ui| {
+                        ui.label("没有匹配的入口");
+                    });
+                    ui.add_space(18.);
+                    return;
+                }
+                panel.cursor %= rows.len();
+                if up {
+                    panel.cursor = (panel.cursor + rows.len() - 1) % rows.len();
+                }
+                if down {
+                    panel.cursor = (panel.cursor + 1) % rows.len();
+                }
+                if enter {
+                    chosen = Some(rows[panel.cursor]);
+                }
+                let height = (screen.height() * 0.84 - 169.).clamp(62., 372.);
+                crate::scroll::vertical()
+                    .id_salt("jump-results")
+                    .auto_shrink([false, true])
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.;
+                        for (index, (page, filter)) in rows.into_iter().enumerate() {
+                            let title = if filter {
+                                format!("在{}中查找", page.title())
+                            } else {
+                                page.title().to_owned()
+                            };
+                            let (r, response) =
+                                button(ui, (ui.available_width() - 7.).max(1.), 46., &title);
+                            let selected = index == panel.cursor;
+                            if opening && index == 0 {
+                                response.scroll_to_me_animation(
+                                    Some(Align::Min),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            } else if selected && (up || down || input.changed()) {
                                 response.scroll_to_me(None);
                             }
+                            if ui.is_rect_visible(r) {
+                                let p = ui.painter();
+                                if selected || response.hovered() || response.has_focus() {
+                                    p.rect_filled(
+                                        r,
+                                        11,
+                                        if selected {
+                                            ui.visuals().selection.bg_fill
+                                        } else {
+                                            ui.visuals().faint_bg_color
+                                        },
+                                    );
+                                }
+                                let ink = tone(page, dark);
+                                let icon = r.left_center() + vec2(24., 0.);
+                                p.rect_filled(
+                                    Rect::from_center_size(icon, vec2(32., 32.)),
+                                    9,
+                                    if selected {
+                                        ui.visuals().window_fill
+                                    } else {
+                                        ui.visuals().window_fill.lerp_to_gamma(ink, 0.11)
+                                    },
+                                );
+                                glyph(ui, page, icon, ink);
+                                let title_w = if compact { r.width() - 100. } else { 144. };
+                                label(
+                                    ui,
+                                    r.left_center() + vec2(52., 0.),
+                                    title_w,
+                                    16.,
+                                    if selected {
+                                        accent(ui)
+                                    } else {
+                                        ui.visuals().text_color()
+                                    },
+                                    &title,
+                                );
+                                if !compact {
+                                    let kind = if filter {
+                                        "按关键词筛选"
+                                    } else {
+                                        match page {
+                                            Home => "最近使用",
+                                            Library => "全部模块",
+                                            Settings => "应用偏好",
+                                            _ => page.section(),
+                                        }
+                                    };
+                                    label(
+                                        ui,
+                                        r.left_center() + vec2(207., 0.),
+                                        r.width() - 269.,
+                                        13.5,
+                                        quiet(ui),
+                                        kind,
+                                    );
+                                }
+                                if selected {
+                                    let center = r.right_center() - vec2(23., 0.);
+                                    let pen = Stroke::new(1.6, accent(ui));
+                                    p.add(egui::Shape::line(
+                                        vec![
+                                            center + vec2(6., -5.),
+                                            center + vec2(6., 2.),
+                                            center + vec2(-6., 2.),
+                                        ],
+                                        pen,
+                                    ));
+                                    p.add(egui::Shape::line(
+                                        vec![
+                                            center + vec2(-2., -2.),
+                                            center + vec2(-6., 2.),
+                                            center + vec2(-2., 6.),
+                                        ],
+                                        pen,
+                                    ));
+                                }
+                            }
+                            if response.clicked() {
+                                chosen = Some((page, filter));
+                            }
                         }
-                        glyph(ui, p, r.left_center() + vec2(22., 0.), accent(ui));
-                        let title = if filter {
-                            format!("在{}中查找", p.title())
-                        } else {
-                            p.title().to_owned()
-                        };
-                        label(
+                    });
+                if !compact && screen.height() >= 370. {
+                    ui.separator();
+                    let (r, _) = ui.allocate_exact_size(vec2(width, 26.), egui::Sense::hover());
+                    let l = r.left_center();
+                    for (x, w, text) in [(19., 24., "↑"), (47., 24., "↓"), (148., 50., "Enter")]
+                    {
+                        keycap(
                             ui,
-                            r.left_center() + vec2(46., 0.),
-                            r.width() - 55.,
-                            15.,
-                            ui.visuals().text_color(),
-                            &title,
+                            Rect::from_center_size(l + vec2(x, 0.), vec2(w, 22.)),
+                            text,
+                            false,
                         );
-                        if !filter && r.width() > 360. {
-                            label(
-                                ui,
-                                r.left_center() + vec2(180., 0.),
-                                r.width() - 190.,
-                                13.,
-                                quiet(ui),
-                                p.hint(),
-                            );
-                        }
-                        if response.clicked() {
-                            chosen = Some((p, filter));
-                        }
                     }
-                });
-        });
+                    label(ui, l + vec2(67., 0.), 50., 12.5, quiet(ui), "选择");
+                    label(ui, l + vec2(182., 0.), 100., 12.5, quiet(ui), "打开");
+                    label(
+                        ui,
+                        r.right_center() - vec2(62., 0.),
+                        57.,
+                        12.5,
+                        quiet(ui),
+                        &format!("{MOD}K"),
+                    );
+                }
+            });
         if let Some((p, filter)) = chosen {
             self.open(
                 p,
@@ -478,8 +709,29 @@ impl Shell {
                 true,
             );
             ctx.request_repaint();
-        } else if !popup.should_close() {
+        } else if !close && !popup.should_close() {
             self.search = Some(panel);
         }
     }
+}
+
+pub(super) fn keycap(ui: &Ui, r: Rect, title: &str, hover: bool) {
+    ui.painter().rect_filled(
+        r,
+        6,
+        if hover {
+            ui.visuals().selection.bg_fill
+        } else {
+            ui.visuals().window_fill
+        },
+    );
+    ui.painter()
+        .rect_stroke(r, 6, ui.visuals().window_stroke, StrokeKind::Inside);
+    ui.painter().text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        title,
+        egui::FontId::proportional(12.),
+        if hover { accent(ui) } else { quiet(ui) },
+    );
 }

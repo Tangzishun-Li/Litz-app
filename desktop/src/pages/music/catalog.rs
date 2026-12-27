@@ -380,7 +380,7 @@ impl Panel {
                 let old_provider = self.provider;
                 let narrow = ui.available_width() < 490.;
                 let select = |ui: &mut Ui, choice: &mut usize| {
-                    egui::ComboBox::from_id_salt("desktop.music.provider")
+                    crate::desktop_ui::select("desktop.music.provider")
                         .width(136.)
                         .selected_text(PROVIDERS[*choice].1)
                         .show_ui(ui, |ui| {

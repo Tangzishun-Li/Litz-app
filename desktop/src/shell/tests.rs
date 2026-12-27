@@ -503,3 +503,44 @@ fn ledger_lock_clears_private_query_and_draft_without_disabling_navigation() {
     assert!(!app.scrub_ledger_search(false, true));
     assert_eq!(app.query, "其他页面");
 }
+
+#[test]
+fn palette_ime_commit_and_button_enter_keep_the_input_and_result_separate() {
+    let (ctx, mut app) = fixture();
+    let size = [760., 570.];
+    let render = |app: &mut Shell, events| frame(&ctx, app, size, events);
+    render(&mut app, vec![]);
+    render(&mut app, vec![key(Key::K, Modifiers::COMMAND)]);
+    render(&mut app, vec![]);
+    let previous = app.current;
+    render(
+        &mut app,
+        vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("yin".into())),
+        ],
+    );
+    render(
+        &mut app,
+        vec![
+            Event::Ime(egui::ImeEvent::Commit("音乐".into())),
+            key(Key::Enter, Modifiers::NONE),
+        ],
+    );
+    assert_eq!(app.current, previous, "candidate commit cannot open a page");
+    assert!(app.search.is_some());
+    render(&mut app, vec![Event::Ime(egui::ImeEvent::Disabled)]);
+    let q = app.search.as_mut().unwrap();
+    q.draft = "音乐".to_owned();
+    let input = q.input_id.unwrap();
+    render(&mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(input.with("clear")));
+    render(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.current, previous);
+    assert!(app.search.as_ref().is_some_and(|s| s.draft.is_empty()));
+    assert!(ctx.memory(|m| m.has_focus(input)));
+    render(&mut app, vec![Event::Text("音乐".to_owned())]);
+    render(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.current, Music);
+    assert!(app.search.is_none());
+}

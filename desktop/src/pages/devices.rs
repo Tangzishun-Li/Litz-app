@@ -464,7 +464,7 @@ fn gauge(ui: &mut Ui, name: &str, percent: Option<f64>) {
 }
 
 fn field(ui: &mut Ui, value: &mut String, hint: &str, max: usize, password: bool) {
-    let widget = egui::TextEdit::singleline(value)
+    let widget = crate::desktop_ui::field(value)
         .hint_text(hint)
         .char_limit(max + usize::from(password))
         .desired_width(f32::INFINITY);
@@ -482,7 +482,7 @@ fn private_field(ui: &mut Ui, widget: egui::TextEdit<'_>) {
 }
 
 fn json_box(ui: &mut Ui, value: &mut String, hint: &str) {
-    let mut out = egui::TextEdit::multiline(value)
+    let mut out = crate::desktop_ui::editor(value)
         .hint_text(hint)
         .char_limit(262_145)
         .desired_rows(5)
@@ -739,7 +739,7 @@ impl Form {
                 ui.strong("配对码");
                 private_field(
                     ui,
-                    egui::TextEdit::multiline(&mut self.input)
+                    crate::desktop_ui::editor(&mut self.input)
                         .hint_text("20 位配对码，或地址与配对码两行")
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)

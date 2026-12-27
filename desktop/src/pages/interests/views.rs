@@ -1,6 +1,6 @@
 use super::*;
 use crate::desktop_ui::{art, Scene};
-use egui::{Button, Color32, ComboBox, Frame, TextEdit};
+use egui::{Button, Color32, Frame};
 
 fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -311,7 +311,7 @@ impl Interests {
             match self.source {
                 Source::Local => {
                     ui.add(
-                        TextEdit::multiline(&mut self.paste)
+                        crate::desktop_ui::editor(&mut self.paste)
                             .id_salt(("interest-import", &self.atlas.current))
                             .desired_rows(7)
                             .desired_width(f32::INFINITY)
@@ -347,7 +347,7 @@ impl Interests {
                 Source::Bili => {
                     title(ui, "公开收藏夹");
                     ui.add(
-                        TextEdit::singleline(&mut self.folder)
+                        crate::desktop_ui::field(&mut self.folder)
                             .id_salt(("interest-folder", &self.atlas.current))
                             .desired_width(f32::INFINITY)
                             .hint_text("编号或含 fid 的收藏夹地址"),
@@ -433,7 +433,7 @@ impl Interests {
             } else {
                 width
             };
-            let edit = TextEdit::singleline(&mut self.user)
+            let edit = crate::desktop_ui::field(&mut self.user)
                 // Keep the same edit field and focus when the form changes columns.
                 .id(egui::Id::new(("interest-user", &self.atlas.current)))
                 .hint_text(RichText::new("输入公开用户名").color(muted))
@@ -892,7 +892,7 @@ impl Interests {
                 );
             } else {
                 ui.add(
-                    TextEdit::singleline(&mut row.custom)
+                    crate::desktop_ui::field(&mut row.custom)
                         .id_salt(("interest-custom", &self.atlas.current, &row.key))
                         .char_limit(180)
                         .hint_text("本机标题")
@@ -900,13 +900,13 @@ impl Interests {
                 );
             }
             ui.add(
-                TextEdit::singleline(&mut d.topics)
+                crate::desktop_ui::field(&mut d.topics)
                     .id_salt(("interest-topics", &self.atlas.current, &row.key))
                     .hint_text("专题，用逗号隔开")
                     .desired_width(f32::INFINITY),
             );
             ui.add(
-                TextEdit::multiline(&mut row.note)
+                crate::desktop_ui::editor(&mut row.note)
                     .id_salt(("interest-note", &self.atlas.current, &row.key))
                     .desired_rows(4)
                     .hint_text("本机备注")
@@ -1217,7 +1217,7 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
         egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
     };
     ui.with_layout(layout, |ui| {
-        ComboBox::from_id_salt("interest-year")
+        crate::desktop_ui::select("interest-year")
             .width(84.)
             .selected_text(match f.year {
                 None => "全部年份".into(),
@@ -1238,7 +1238,7 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
                     ui.selectable_value(&mut f.year, Some(y), format!("{y} 年"));
                 }
             });
-        ComboBox::from_id_salt("interest-month")
+        crate::desktop_ui::select("interest-month")
             .width(84.)
             .selected_text(
                 f.month
@@ -1256,7 +1256,7 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
                     }
                 }
             });
-        ComboBox::from_id_salt("interest-topic")
+        crate::desktop_ui::select("interest-topic")
             .width(148.)
             .truncate()
             .selected_text(if f.topic.is_empty() {

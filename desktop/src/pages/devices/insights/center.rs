@@ -809,7 +809,7 @@ impl Insights {
                             ui.label("至");
                         }
                         ui.add(
-                            egui::TextEdit::singleline(&mut p.windows[j])
+                            crate::desktop_ui::field(&mut p.windows[j])
                                 .char_limit(5)
                                 .hint_text("HH:mm")
                                 .desired_width(76.),

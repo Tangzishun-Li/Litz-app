@@ -2,7 +2,7 @@ use super::*;
 
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, len: usize, mask: bool) {
     ui.label(label);
-    let field = egui::TextEdit::singleline(value)
+    let field = crate::desktop_ui::field(value)
         .hint_text(hint)
         .password(mask)
         .char_limit(len)
@@ -155,7 +155,7 @@ impl Browser {
             return cmd;
         }
         ui.horizontal_wrapped(|ui| {
-            let f = egui::TextEdit::singleline(&mut self.filter)
+            let f = crate::desktop_ui::field(&mut self.filter)
                 .hint_text("筛选当前目录的书名、作者或格式")
                 .margin(egui::vec2(10., 9.))
                 .char_limit(100)

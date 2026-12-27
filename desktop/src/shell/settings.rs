@@ -338,7 +338,7 @@ impl Shell {
         start: bool,
     ) -> Option<Page> {
         let mut choice = None;
-        egui::ComboBox::from_id_salt(id)
+        crate::desktop_ui::select(id)
             .width(142.)
             .selected_text(current.title())
             .show_ui(ui, |ui| {

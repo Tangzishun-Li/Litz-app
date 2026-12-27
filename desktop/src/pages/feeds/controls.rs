@@ -48,7 +48,7 @@ impl Feeds {
             ui.weak("请核对站点。只向这个站点提交登录信息，授权保存在系统凭据保护的本机资料中。");
             confidential(
                 ui,
-                egui::TextEdit::singleline(&mut self.connect.url)
+                crate::desktop_ui::field(&mut self.connect.url)
                     .desired_width(width)
                     .hint_text("HTTPS 站点或 API 地址")
                     .char_limit(2048),
@@ -56,7 +56,7 @@ impl Feeds {
         }
         confidential(
             ui,
-            egui::TextEdit::singleline(&mut self.connect.name)
+            crate::desktop_ui::field(&mut self.connect.name)
                 .desired_width(width)
                 .hint_text(if local {
                     "本地账号名"
@@ -68,7 +68,7 @@ impl Feeds {
         if !local {
             confidential(
                 ui,
-                egui::TextEdit::singleline(&mut self.connect.password)
+                crate::desktop_ui::field(&mut self.connect.password)
                     .desired_width(width)
                     .hint_text("API 密码")
                     .password(true)
@@ -332,13 +332,13 @@ impl Feeds {
             ui.horizontal_wrapped(|ui| {
                 ui.label("名称");
                 ui.add(
-                    egui::TextEdit::singleline(&mut s.title)
+                    crate::desktop_ui::field(&mut s.title)
                         .char_limit(180)
                         .desired_width(150.),
                 );
                 ui.label("分组");
                 ui.add(
-                    egui::TextEdit::singleline(&mut s.group)
+                    crate::desktop_ui::field(&mut s.group)
                         .char_limit(80)
                         .desired_width(125.),
                 );
@@ -397,7 +397,7 @@ impl Feeds {
             ui.horizontal_wrapped(|ui| {
                 confidential(
                     ui,
-                    egui::TextEdit::singleline(&mut self.url)
+                    crate::desktop_ui::field(&mut self.url)
                         .char_limit(2048)
                         .desired_width(280.)
                         .hint_text("HTTPS 订阅地址"),
@@ -456,7 +456,7 @@ impl Feeds {
             if ui.available_size_before_wrap().x < 160. {
                 ui.end_row();
             }
-            egui::ComboBox::from_id_salt("feed-groups")
+            crate::desktop_ui::select("feed-groups")
                 .width(148.)
                 .truncate()
                 .selected_text(if self.source_group.is_empty() {

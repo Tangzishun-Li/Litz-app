@@ -6,7 +6,7 @@ use super::{
     views::*,
     *,
 };
-use egui::{Align, Button, Label, RichText, Sense, TextEdit, Ui};
+use egui::{Align, Button, Label, RichText, Sense, Ui};
 
 fn entry(ui: &mut Ui, title: &str, sub: &str) -> bool {
     ui.vertical(|ui| {
@@ -40,7 +40,7 @@ fn nas_group_info(ui: &mut Ui, group: &super::nas::Group, max_width: f32) {
 // history in Context. Do not let another account recover an old field.
 pub(super) fn private_field(ui: &mut Ui, name: &str, value: &mut String, masked: bool) -> egui::Id {
     ui.label(name);
-    let mut out = TextEdit::singleline(value)
+    let mut out = crate::desktop_ui::field(value)
         .id_salt(("music.nas", name))
         .password(masked)
         .char_limit(if masked { 4096 } else { 512 })
@@ -636,7 +636,7 @@ impl Music {
                 ui.spacing_mut().button_padding.x = 8.;
                 let field_width = (ui.available_width() - 124.).clamp(108., 284.);
                 let field = ui.add(
-                    TextEdit::singleline(&mut self.list_title)
+                    crate::desktop_ui::field(&mut self.list_title)
                         .id_salt(("music.playlists.create", self.view.value()))
                         .hint_text("给歌单起名")
                         .desired_width(field_width)

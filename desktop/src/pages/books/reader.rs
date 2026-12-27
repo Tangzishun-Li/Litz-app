@@ -631,7 +631,7 @@ impl Session {
                 if ui.available_size_before_wrap().x < 100. {
                     ui.end_row();
                 }
-                egui::ComboBox::from_id_salt("reading_mode")
+                crate::desktop_ui::select("reading_mode")
                     .width(86.)
                     .selected_text(
                         ["自动排版", "滚动", "单页", "双页"]

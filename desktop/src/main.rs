@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod desktop_ui;
 #[cfg(windows)]
 mod local_windows;
 mod pages;
@@ -263,6 +264,7 @@ const STEPS: &[&str] = &[
     "music-wall",
     "music-playlist",
     "home",
+    "search",
 ];
 struct Smoke {
     done: Arc<AtomicBool>,

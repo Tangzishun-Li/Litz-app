@@ -1,6 +1,6 @@
 use super::super::views::page_range;
 use super::*;
-use egui::{vec2, Button, Color32, FontId, Frame, Rect, Stroke, TextEdit};
+use egui::{vec2, Button, Color32, FontId, Frame, Rect, Stroke};
 
 const NAVY: Color32 = Color32::from_rgb(24, 40, 60);
 const MINT: Color32 = Color32::from_rgb(133, 222, 198);
@@ -416,7 +416,7 @@ impl Board {
                 }
                 ui.label("使用个人访问令牌（classic），仅勾选 notifications。");
             });
-            let mut field = TextEdit::singleline(&mut *self.draft.token)
+            let mut field = crate::desktop_ui::field(&mut *self.draft.token)
                 .password(true)
                 .id_salt("github-notification-credential")
                 .hint_text("在此粘贴令牌")
@@ -583,7 +583,7 @@ impl Board {
                 } else {
                     limit(&self.filter, 12)
                 };
-                egui::ComboBox::from_id_salt("subscriptions-topic")
+                crate::desktop_ui::select("subscriptions-topic")
                     .selected_text(name)
                     .show_ui(ui, |ui| {
                         if ui

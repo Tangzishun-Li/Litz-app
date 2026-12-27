@@ -172,6 +172,8 @@ impl Shell {
                 let slot = |x: f32, w: f32| {
                     Rect::from_center_size(pos2(bar.left() + x + w / 2., y), vec2(w, h))
                 };
+                let brand = slot(0., rail);
+                ui.painter().rect_filled(brand, 0, super::navigation::RAIL);
                 let mark = slot(10., if compact { 52. } else { 96. });
                 let logo = Rect::from_center_size(pos2(bar.left() + 36., y), vec2(27., 27.));
                 egui::Image::new((self.art.logo.id(), logo.size())).paint_at(ui, logo);
@@ -181,7 +183,7 @@ impl Shell {
                         pos2(bar.left() + 59., y),
                         47.,
                         18.,
-                        ui.visuals().strong_text_color(),
+                        Color32::WHITE,
                         "Litz",
                     );
                 }
@@ -200,8 +202,20 @@ impl Shell {
                             "收起侧栏"
                         },
                     );
-                    let pen =
-                        Stroke::new(1.4_f32, if hit.hovered() { accent(ui) } else { quiet(ui) });
+                    let pen = Stroke::new(
+                        1.4_f32,
+                        if !compact {
+                            if hit.hovered() {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(162, 208, 206)
+                            }
+                        } else if hit.hovered() {
+                            accent(ui)
+                        } else {
+                            quiet(ui)
+                        },
+                    );
                     let c = switch.center();
                     ui.painter().rect_stroke(
                         Rect::from_center_size(c, vec2(16., 13.)),
@@ -259,45 +273,49 @@ impl Shell {
                 let search_width = if icon {
                     32.
                 } else {
-                    (available * 0.42).clamp(172., 292.)
+                    (available * 0.47).clamp(180., 368.)
                 };
                 let search = Rect::from_center_size(
                     pos2(bar.left() + right - search_width / 2., y),
-                    vec2(search_width, h - 12.),
+                    vec2(search_width, (h - 8.).min(36.)),
                 );
                 let hit = target(ui, search, "全局搜索  Ctrl+K");
                 let ink = if hit.hovered() { accent(ui) } else { quiet(ui) };
-                ui.painter()
-                    .rect_filled(search, 10, ui.visuals().panel_fill);
-                let c = search.left_center() + vec2(15., -1.);
-                ui.painter()
-                    .circle_stroke(c, 5.2, Stroke::new(1.5_f32, ink));
-                ui.painter().line_segment(
-                    [c + vec2(4., 4.), c + vec2(8., 8.)],
-                    Stroke::new(1.5_f32, ink),
+                ui.painter().rect_filled(search, 9, ui.visuals().panel_fill);
+                ui.painter().rect_stroke(
+                    search,
+                    9,
+                    if hit.hovered() {
+                        ui.visuals().selection.stroke
+                    } else {
+                        ui.visuals().window_stroke
+                    },
+                    StrokeKind::Inside,
                 );
+                crate::desktop_ui::lens(ui, search.left_center() + vec2(16., 0.), 16., ink);
                 if !icon {
                     label(
                         ui,
-                        search.left_center() + vec2(31., 0.),
-                        search_width - 89.,
+                        search.left_center() + vec2(32., 0.),
+                        search_width - 101.,
                         13.,
                         ink,
                         if clear {
                             &self.query
-                        } else if search_width < 195. {
+                        } else if search_width < 206. {
                             "搜索"
                         } else {
                             "搜索模块与内容"
                         },
                     );
-                    label(
+                    super::navigation::keycap(
                         ui,
-                        search.right_center() - vec2(51., 0.),
-                        48.,
-                        12.,
-                        ink,
+                        Rect::from_center_size(
+                            search.right_center() - vec2(33., 0.),
+                            vec2(51., 22.),
+                        ),
                         "Ctrl+K",
+                        hit.hovered(),
                     );
                 }
                 if hit.clicked() {
@@ -336,7 +354,7 @@ impl Shell {
                 }
                 let border = ui.visuals().window_stroke;
                 ui.painter()
-                    .hline(bar.x_range(), bar.bottom() - 0.5, border);
+                    .hline(brand.right()..=bar.right(), bar.bottom() - 0.5, border);
             });
         if !maximized && !full {
             resize(ctx);

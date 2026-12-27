@@ -704,7 +704,7 @@ impl Books {
                         trial = Some(0);
                     }
                     ui.add(
-                        egui::TextEdit::singleline(&mut d.group)
+                        crate::desktop_ui::field(&mut d.group)
                             .desired_width(168.)
                             .hint_text("加入分组，可留空")
                             .char_limit(100),

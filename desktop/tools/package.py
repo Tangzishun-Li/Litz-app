@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT.parent
-PAGES = "home library settings books music feeds interests blog devices ai nodes tools ledger sync music-wall music-playlist home".split()
+PAGES = "home library settings books music feeds interests blog devices ai nodes tools ledger sync music-wall music-playlist home search".split()
 PLATFORMS = {
     "x86_64-pc-windows-msvc": "Windows-x64",
     "x86_64-pc-windows-gnu": "Windows-x64",

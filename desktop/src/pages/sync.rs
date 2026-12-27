@@ -608,7 +608,7 @@ impl SyncPage {
         // RequestPaste raises the same event as Ctrl/Cmd+V only after a user click.
         let field = private_edit(
             ui,
-            egui::TextEdit::singleline(&mut self.initial_input)
+            crate::desktop_ui::field(&mut self.initial_input)
                 .id(egui::Id::new("sync.initial.v1"))
                 .char_limit(1024)
                 .password(true)
@@ -705,7 +705,7 @@ impl SyncPage {
                 ui.strong("服务地址");
                 if private_edit(
                     ui,
-                    egui::TextEdit::singleline(&mut self.root)
+                    crate::desktop_ui::field(&mut self.root)
                         .char_limit(480)
                         .hint_text("https://你的域名/litz-sync/v1/")
                         .desired_width(420.0_f32.min(ui.available_width())),
@@ -717,7 +717,7 @@ impl SyncPage {
                 ui.strong("配对码或邀请");
                 if private_edit(
                     ui,
-                    egui::TextEdit::singleline(&mut self.code)
+                    crate::desktop_ui::field(&mut self.code)
                         .desired_width(420.0_f32.min(ui.available_width()))
                         .char_limit(64)
                         .hint_text("一次配对码")
@@ -753,7 +753,7 @@ impl SyncPage {
             controls(ui, interactive, |ui| -> Result<()> {
                 if private_edit(
                     ui,
-                    egui::TextEdit::singleline(&mut self.key)
+                    crate::desktop_ui::field(&mut self.key)
                         .char_limit(128)
                         .hint_text("86 位同步密钥")
                         .password(!self.reveal)
@@ -994,7 +994,7 @@ impl SyncPage {
             });
             ui.collapsing("服务恢复后重新配对",|ui|->Result<()>{
                 ui.label("只用于原服务恢复或原授权失效。保留本机数据与原密钥，重新核对版本。成功后请重新选择同步范围。");
-                private_edit(ui,egui::TextEdit::singleline(&mut self.code).char_limit(64).password(true).hint_text("R- 恢复码或 M- 新邀请"));
+                private_edit(ui,crate::desktop_ui::field(&mut self.code).char_limit(64).password(true).hint_text("R- 恢复码或 M- 新邀请"));
                 self.recovery_scope(ui);
                 let valid=wire::valid_code(self.code.trim()) && !self.code.trim().starts_with("O-");
                 if ui.add_enabled(valid,egui::Button::new("使用原密钥重新配对")).clicked(){

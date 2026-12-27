@@ -2,7 +2,7 @@ use super::super::views::{accent, card, heading, primary};
 use super::model::{Edit, Fields, Source, Stage, Topic};
 use super::{input, Action, Tab, Workbench};
 use chrono::Local;
-use egui::{Button, RichText, TextEdit, Ui};
+use egui::{Button, RichText, Ui};
 
 // egui keeps text undo history separately from the input strings. Remove it
 // when retiring an editor, including after a permission change.
@@ -155,7 +155,7 @@ impl Workbench {
                                 heading(ui, "添加一个 GitHub 仓库");
                                 let label = ui.label("仓库名或 HTTPS 地址");
                                 ui.add(
-                                    TextEdit::singleline(&mut self.manual)
+                                    crate::desktop_ui::field(&mut self.manual)
                                         .id_salt("manual")
                                         .hint_text("Owner/Repo")
                                         .desired_width(f32::INFINITY),
@@ -203,7 +203,7 @@ impl Workbench {
             let label = ui.label("粘贴含 GitHub 链接的雷达正文，或每行一个 owner/name。");
             if ui
                 .add(
-                    TextEdit::multiline(&mut self.radar)
+                    crate::desktop_ui::editor(&mut self.radar)
                         .id_salt("radar")
                         .desired_width(f32::INFINITY)
                         .desired_rows(5)
@@ -265,7 +265,7 @@ impl Workbench {
         };
         if ui
             .add(
-                TextEdit::singleline(&mut self.query)
+                crate::desktop_ui::field(&mut self.query)
                     .id_salt("filter")
                     .hint_text("搜索仓库、标签或推荐语")
                     .desired_width(f32::INFINITY),
@@ -395,9 +395,9 @@ fn field(
 ) {
     let label = ui.label(format!("{title}  ·  {} / {max}", value.chars().count()));
     let widget = if lines > 1 {
-        TextEdit::multiline(value).desired_rows(lines)
+        crate::desktop_ui::editor(value).desired_rows(lines)
     } else {
-        TextEdit::singleline(value)
+        crate::desktop_ui::field(value)
     };
     let id = ui
         .add(widget.id_salt(title).desired_width(f32::INFINITY))

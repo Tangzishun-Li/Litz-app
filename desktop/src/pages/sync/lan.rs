@@ -565,7 +565,7 @@ impl Panel {
         super::controls(ui, !preview, |ui| {
             super::private_edit(
                 ui,
-                egui::TextEdit::singleline(&mut self.ip)
+                crate::desktop_ui::field(&mut self.ip)
                     .char_limit(32)
                     .hint_text("本机局域网 IPv4")
                     .desired_width(ui.available_width().min(340.)),
@@ -595,7 +595,7 @@ impl Panel {
         super::controls(ui, !preview, |ui| {
             super::private_edit(
                 ui,
-                egui::TextEdit::singleline(&mut self.pasted)
+                crate::desktop_ui::field(&mut self.pasted)
                     .password(true)
                     .char_limit(2048)
                     .hint_text("粘贴临时配对串")

@@ -218,7 +218,7 @@ impl Selection {
             }
             if ui
                 .add(
-                    egui::TextEdit::singleline(&mut self.search)
+                    crate::desktop_ui::field(&mut self.search)
                         .hint_text("搜索歌名或歌手")
                         .char_limit(144)
                         .desired_width((ui.available_width() - 16.).max(1.)),

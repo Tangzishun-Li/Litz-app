@@ -5,6 +5,7 @@ use super::{
     settings::Section,
     Shell,
 };
+use crate::desktop_ui::{self, Scene};
 use chrono::{Datelike, Local};
 use egui::{pos2, vec2, Color32 as C, Rect, RichText, Ui};
 use Page::*;
@@ -52,63 +53,8 @@ impl Shell {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let narrow = ui.available_width() < 480.;
-                ui.horizontal_wrapped(|ui| {
-                    ui.heading(self.current.title());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(if home {
-                                if narrow {
-                                    "编辑"
-                                } else {
-                                    "编辑工作台"
-                                }
-                            } else {
-                                "管理模块"
-                            })
-                            .clicked()
-                        {
-                            self.settings.section = if home {
-                                Section::Cards
-                            } else {
-                                Section::Modules
-                            };
-                            self.go(Settings);
-                        }
-                        if home
-                            && live(&self.store, Sync)
-                            && ui
-                                .button(if narrow { "同步" } else { "同步与互传" })
-                                .clicked()
-                        {
-                            self.go(Sync);
-                        }
-                        #[cfg(windows)]
-                        if home
-                            && live(&self.store, Tools)
-                            && ui
-                                .button(if narrow { "本机" } else { "本机管理" })
-                                .clicked()
-                        {
-                            if let Some(tools) = self.sessions.tools.as_mut() {
-                                tools.open_host();
-                            }
-                            self.go(Tools);
-                        }
-                        if home
-                            && ui
-                                .button("开机自启")
-                                .on_hover_text("查看登录启动设置")
-                                .clicked()
-                        {
-                            self.settings.show_startup();
-                            self.go(Settings);
-                        }
-                    });
-                });
-                ui.add_space(6.);
                 if home {
-                    self.hero(ui);
+                    self.welcome(ui);
                     if live(&self.store, Devices)
                         && self
                             .sessions
@@ -127,7 +73,6 @@ impl Shell {
                                 self.settings.section = Section::General;
                                 self.go(Settings);
                             }
-                            ui.weak("已有加密连接文件？一次接入监控、订阅、飞牛和同步。");
                         });
                     }
                     if self.prefs.focus_time {
@@ -208,16 +153,52 @@ impl Shell {
                         });
                     }
                 } else {
+                    let width = ui.available_width();
+                    let mut enter = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.heading("工具组");
+                        let field = desktop_ui::search(
+                            ui,
+                            &mut self.library_filter,
+                            "查找模块",
+                            (width - 230.).clamp(110., 410.),
+                        );
+                        if !ui.memory(|m| m.any_popup_open() || m.top_modal_layer().is_some())
+                            && ui.input_mut(|i| {
+                                i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                            })
+                        {
+                            field.request_focus();
+                        }
+                        enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("管理模块").clicked() {
+                            self.settings.section = Section::Modules;
+                            self.go(Settings);
+                        }
+                    });
+                    let filter = self.library_filter.trim().to_lowercase();
+                    let mut first = None;
                     for group in [Books.section(), Blog.section(), Devices.section()] {
                         let rows: Vec<_> = MODULES
                             .into_iter()
-                            .filter(|p| p.section() == group && live(&self.store, *p))
+                            .filter(|p| {
+                                p.section() == group && live(&self.store, *p) && p.matches(&filter)
+                            })
                             .collect();
                         if !rows.is_empty() {
+                            first.get_or_insert(rows[0]);
+                            ui.add_space(5.);
                             section(ui, group);
                             self.grid(ui, &rows);
                             ui.add_space(10.);
                         }
+                    }
+                    if let Some(page) = first {
+                        if enter {
+                            self.go(page);
+                        }
+                    } else if !filter.is_empty() {
+                        ui.weak("没有匹配的模块");
                     }
                     let off = MODULES.iter().filter(|&&p| !live(&self.store, p)).count();
                     if off > 0 {
@@ -233,7 +214,125 @@ impl Shell {
             });
     }
 
-    fn hero(&mut self, ui: &mut Ui) {
+    fn welcome(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
+        let mut links = vec![(Library, "编辑工作台")];
+        if live(&self.store, Sync) {
+            links.push((Sync, "同步与互传"));
+        }
+        #[cfg(windows)]
+        if live(&self.store, Tools) {
+            links.push((Tools, "本机管理"));
+        }
+        links.push((Settings, "开机自启"));
+        let mut clicked = None;
+        if width >= 674. {
+            let rail = (width * 0.255).clamp(188., 268.);
+            let height = 198.;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.;
+                let main = width - rail - 14.;
+                ui.allocate_ui_with_layout(
+                    vec2(main, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(main);
+                        self.hero(ui, height);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    vec2(rail, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(rail);
+                        let bounds = Rect::from_min_size(ui.cursor().min, vec2(rail, height));
+                        ui.painter()
+                            .rect_filled(bounds, 16, ui.visuals().window_fill);
+                        ui.painter().rect_stroke(
+                            bounds,
+                            16,
+                            ui.visuals().window_stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        label(
+                            ui,
+                            bounds.left_top() + vec2(16., 21.),
+                            rail - 25.,
+                            14.,
+                            quiet(ui),
+                            "快捷操作",
+                        );
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        ui.add_space(39.);
+                        let h = (height - 48.) / links.len() as f32;
+                        for &(page, name) in &links {
+                            let (r, hit) = button(ui, rail, h, name);
+                            let over = hit.hovered() || hit.has_focus();
+                            if over {
+                                ui.painter().rect_filled(
+                                    r.shrink2(vec2(7., 1.)),
+                                    9,
+                                    ui.visuals().selection.bg_fill,
+                                );
+                            }
+                            glyph(
+                                ui,
+                                page,
+                                r.left_center() + vec2(26., 0.),
+                                tone(page, ui.visuals().dark_mode),
+                            );
+                            label(
+                                ui,
+                                r.left_center() + vec2(47., 0.),
+                                r.width() - 77.,
+                                15.,
+                                ui.visuals().text_color(),
+                                name,
+                            );
+                            chevron(
+                                ui,
+                                r.right_center() - vec2(21., 0.),
+                                if over { accent(ui) } else { quiet(ui) },
+                            );
+                            if hit.clicked() {
+                                clicked = Some(page);
+                            }
+                        }
+                    },
+                );
+            });
+        } else {
+            self.hero(ui, 172.);
+            ui.horizontal_wrapped(|ui| {
+                for (page, name) in links {
+                    if ui.button(name).clicked() {
+                        clicked = Some(page);
+                    }
+                }
+            });
+        }
+        match clicked {
+            Some(Library) => {
+                self.settings.section = Section::Cards;
+                self.go(Settings);
+            }
+            Some(Settings) => {
+                self.settings.show_startup();
+                self.go(Settings);
+            }
+            #[cfg(windows)]
+            Some(Tools) => {
+                if let Some(tools) = self.sessions.tools.as_mut() {
+                    tools.open_host();
+                }
+                self.go(Tools);
+            }
+            Some(page) => self.go(page),
+            None => {}
+        }
+    }
+
+    fn hero(&mut self, ui: &mut Ui, h: f32) {
         let date = Local::now();
         let weekday = ["一", "二", "三", "四", "五", "六", "日"]
             [date.weekday().num_days_from_monday() as usize];
@@ -283,13 +382,12 @@ impl Shell {
             })
             .unwrap_or_else(|| {
                 if recent.is_none() {
-                    "挑选一个模块，即可在本机使用".into()
+                    String::new()
                 } else {
                     target.hint().into()
                 }
             });
         let w = ui.available_width();
-        let h = (w * 0.225).clamp(178., 248.);
         let (r, link) = button(ui, w, h, &heading);
         let dim = self.art.coast.size_vec2();
         let ratio = (w / h) / (dim.x / dim.y);
@@ -309,15 +407,15 @@ impl Shell {
         }
         let inset = if w < 480. { 18. } else { 28. };
         let left = r.left_top() + vec2(inset, 0.);
-        let width = if w < 520. { w - 2. * inset } else { w * 0.55 };
-        let center = r.height() * 0.43;
-        let c = C::from_rgb(209, 241, 233);
+        let width = if w < 475. { w - 2. * inset } else { w * 0.61 };
+        let center = r.height() * 0.405;
+        let c = C::from_rgb(247, 230, 193);
         label(ui, left + vec2(0., center - 43.), width, 14., c, &date);
         label(
             ui,
-            left + vec2(0., center - 5.),
+            left + vec2(0., center + if secondary.is_empty() { 2. } else { -6. }),
             width,
-            if w < 450. { 23. } else { 29. },
+            if w < 450. { 23. } else { 27. },
             C::WHITE,
             &heading,
         );
@@ -329,10 +427,10 @@ impl Shell {
             C::WHITE,
             &secondary,
         );
-        let action = Rect::from_min_size(left + vec2(0., h - 53.), vec2(116., 34.));
+        let action = Rect::from_min_size(left + vec2(0., h - 51.), vec2(116., 34.));
         ui.painter().rect_filled(
             action,
-            17,
+            10,
             if link.hovered() || link.has_focus() {
                 C::WHITE
             } else {
@@ -358,39 +456,44 @@ impl Shell {
     }
 
     fn grid(&mut self, ui: &mut Ui, items: &[Page]) {
-        let columns = match ui.available_width() {
-            w if w >= 1380. => 4,
-            w if w >= 795. => 3,
-            w if w >= 510. => 2,
+        let mut remaining = items;
+        let home = self.current == Home;
+        let width = ui.available_width();
+        if home
+            && width >= 458.
+            && items.len() >= 2
+            && items[..2].iter().all(|p| scene_for(*p).is_some())
+        {
+            ui.columns(2, |cells| {
+                for (ui, page) in cells.iter_mut().zip(&items[..2]) {
+                    let data = page.card_summary(&self.store);
+                    if picture_link(ui, *page, data.as_ref()) {
+                        self.go(*page);
+                    }
+                }
+            });
+            remaining = &items[2..];
+        }
+        let columns = match width {
+            w if w >= 1250. => 4,
+            w if w >= 888. => 3,
+            w if w >= 470. => 2,
             _ => 1,
         };
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing = vec2(14., 14.);
-            for row in items.chunks(columns) {
-                ui.columns(columns, |cells| {
-                    let cards: Vec<_> = row
-                        .iter()
-                        .map(|p| {
-                            if *p == Ledger {
-                                self.ledger_preview.clone()
-                            } else {
-                                p.card_summary(&self.store)
-                            }
-                        })
-                        .collect();
-                    let height = if cards.iter().flatten().any(|(_, detail)| !detail.is_empty()) {
-                        128.
+        for row in remaining.chunks(columns) {
+            ui.columns(columns, |cells| {
+                for (ui, &page) in cells.iter_mut().zip(row) {
+                    let summary = if page == Ledger {
+                        self.ledger_preview.clone()
                     } else {
-                        106.
+                        page.card_summary(&self.store)
                     };
-                    for ((&page, data), ui) in row.iter().zip(&cards).zip(cells) {
-                        if tile(ui, page, data.as_ref(), height) {
-                            self.go(page);
-                        }
+                    if module_row(ui, page, summary.as_ref(), home) {
+                        self.go(page);
                     }
-                });
-            }
-        });
+                }
+            });
+        }
     }
 
     pub(super) fn widgets(&mut self, ctx: &egui::Context) {
@@ -464,6 +567,155 @@ impl Shell {
             }
         }
     }
+}
+
+fn scene_for(page: Page) -> Option<Scene> {
+    match page {
+        Books => Some(Scene::Books),
+        Music => Some(Scene::Sound),
+        Feeds => Some(Scene::News),
+        Blog | Interests => Some(Scene::Sketch),
+        Devices | Nodes => Some(Scene::Night),
+        Sync | Tools => Some(Scene::Rail),
+        _ => None,
+    }
+}
+
+fn chevron(ui: &Ui, at: egui::Pos2, ink: C) {
+    ui.painter().add(egui::Shape::line(
+        vec![at - vec2(2., 4.), at + vec2(2., 0.), at + vec2(-2., 4.)],
+        egui::Stroke::new(1.5, ink),
+    ));
+}
+
+fn picture_link(ui: &mut Ui, page: Page, summary: Option<&(String, String)>) -> bool {
+    let w = ui.available_width().max(1.);
+    let h = (w * 0.34).clamp(118., 166.);
+    let (r, hit) = button(ui, w, h, page.title());
+    let hover = hit.hovered() || hit.has_focus();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(hit.id.with("stir"), hover, 0.14);
+    let tint = tone(page, ui.visuals().dark_mode);
+    let p = ui.painter();
+    let bg = ui.visuals().window_fill;
+    p.rect_filled(r, 14, bg);
+    let poster_w = if w < 320. { w * 0.39 } else { w * 0.47 };
+    let poster = Rect::from_min_size(r.min + vec2(6., 6.), vec2(poster_w - 6., h - 12.));
+    if let Some(scene) = scene_for(page) {
+        desktop_ui::art(ui, poster, scene, 10);
+    }
+    p.rect_stroke(
+        r,
+        14,
+        egui::Stroke::new(
+            1. + 0.5 * t,
+            ui.visuals().window_stroke.color.lerp_to_gamma(tint, t),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let text = pos2(poster.right() + 14., r.top());
+    let avail = r.right() - text.x - 13.;
+    glyph(ui, page, text + vec2(11., 26.), tint);
+    label(
+        ui,
+        text + vec2(30., 26.),
+        avail - 30.,
+        17.,
+        ui.visuals().text_color(),
+        page.title(),
+    );
+    if let Some((main, sub)) = summary {
+        label(
+            ui,
+            text + vec2(0., h * 0.465),
+            avail,
+            15.,
+            ui.visuals().text_color(),
+            main,
+        );
+        label(
+            ui,
+            text + vec2(0., h * 0.465 + 21.),
+            avail,
+            12.,
+            quiet(ui),
+            sub,
+        );
+    } else {
+        label(
+            ui,
+            text + vec2(0., h * 0.50),
+            avail,
+            13.5,
+            quiet(ui),
+            page.hint(),
+        );
+    }
+    let cta = match (page, summary.is_some()) {
+        (Music, false) => "打开曲库",
+        (Books, false) => "打开书架",
+        (_, false) => "打开",
+        _ => continue_label(page),
+    };
+    label(ui, text + vec2(0., h - 22.), avail - 18., 14., tint, cta);
+    chevron(ui, pos2(r.right() - 22. + t * 3., r.bottom() - 22.), tint);
+    if let Some((a, b)) = summary {
+        hit.on_hover_text(format!("{a}  {b}")).clicked()
+    } else {
+        hit.on_hover_text(page.hint()).clicked()
+    }
+}
+
+fn module_row(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, home: bool) -> bool {
+    let w = ui.available_width().max(1.);
+    let (r, hit) = button(ui, w, if home { 77. } else { 69. }, page.title());
+    let active = hit.hovered() || hit.has_focus();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(hit.id.with("module"), active, 0.13);
+    let tint = tone(page, ui.visuals().dark_mode);
+    let fill = ui.visuals().window_fill;
+    let p = ui.painter();
+    p.rect_filled(r, 12, fill.lerp_to_gamma(tint, 0.055 * t));
+    p.rect_stroke(
+        r,
+        12,
+        egui::Stroke::new(1., ui.visuals().window_stroke.color.lerp_to_gamma(tint, t)),
+        egui::StrokeKind::Inside,
+    );
+    let mid = r.left_center() + vec2(33., 0.);
+    p.rect_filled(
+        Rect::from_center_size(mid, vec2(40., 40.)),
+        12,
+        fill.lerp_to_gamma(tint, 0.13 + 0.04 * t),
+    );
+    glyph(ui, page, mid, tint);
+    let origin = r.left_center() + vec2(65., 0.);
+    let short = summary
+        .map(|(a, b)| {
+            if b.is_empty() {
+                a.clone()
+            } else {
+                format!("{a}   ·   {b}")
+            }
+        })
+        .unwrap_or_else(|| page.hint().to_owned());
+    label(
+        ui,
+        origin - vec2(0., 11.),
+        w - 95.,
+        16.,
+        ui.visuals().text_color(),
+        page.title(),
+    );
+    label(ui, origin + vec2(0., 12.), w - 95., 13., quiet(ui), &short);
+    chevron(
+        ui,
+        r.right_center() - vec2(21. - 3. * t, 0.),
+        if active { tint } else { quiet(ui) },
+    );
+    hit.on_hover_text(short).clicked()
 }
 
 fn continue_tile(ui: &mut Ui, page: Page, main: &str, detail: &str, height: f32) -> bool {

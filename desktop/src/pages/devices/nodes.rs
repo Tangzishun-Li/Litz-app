@@ -291,7 +291,7 @@ impl Edit {
         ui.strong("到期提醒");
         ui.horizontal_wrapped(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut self.plan.until)
+                crate::desktop_ui::field(&mut self.plan.until)
                     .desired_width(215.)
                     .char_limit(10)
                     .hint_text("到期日 · YYYY-MM-DD"),

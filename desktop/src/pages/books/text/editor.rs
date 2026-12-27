@@ -4,7 +4,7 @@ use super::super::{
     runtime::{accent, action, surface, Job},
 };
 use super::*;
-use egui::{ComboBox, DragValue, RichText, ScrollArea, TextEdit, Ui};
+use egui::{DragValue, RichText, ScrollArea, Ui};
 
 pub(in crate::pages::books) enum Action {
     Stay,
@@ -53,7 +53,7 @@ impl Editor {
         ] {
             ui.horizontal_wrapped(|ui| {
                 ui.label(label);
-                ComboBox::from_id_salt(label)
+                crate::desktop_ui::select(label)
                     .width(width)
                     .selected_text(choices.get(*value).copied().unwrap_or("重新选择"))
                     .show_ui(ui, |ui| {
@@ -65,7 +65,7 @@ impl Editor {
         }
         if p.mode == 3 {
             ui.add(
-                TextEdit::singleline(&mut p.pattern)
+                crate::desktop_ui::field(&mut p.pattern)
                     .char_limit(256)
                     .margin(egui::Margin::symmetric(10, 8))
                     .hint_text("每行单独匹配")
@@ -98,14 +98,14 @@ impl Editor {
         ui.strong("正文替换");
         ui.add_space(4.);
         ui.add(
-            TextEdit::singleline(&mut p.find)
+            crate::desktop_ui::field(&mut p.find)
                 .margin(egui::Margin::symmetric(10, 8))
                 .hint_text("查找原文")
                 .char_limit(96)
                 .desired_width(f32::INFINITY),
         );
         ui.add(
-            TextEdit::singleline(&mut p.replace)
+            crate::desktop_ui::field(&mut p.replace)
                 .margin(egui::Margin::symmetric(10, 8))
                 .hint_text("替换成，留空即删除")
                 .char_limit(96)
@@ -209,7 +209,7 @@ impl Editor {
                 {
                     self.page += 1;
                 }
-                ComboBox::from_id_salt("text_toc")
+                crate::desktop_ui::select("text_toc")
                     .selected_text("查看目录")
                     .show_ui(ui, |ui| {
                         ScrollArea::vertical().max_height(220.).show_rows(

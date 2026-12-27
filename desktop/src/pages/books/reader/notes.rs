@@ -220,7 +220,7 @@ impl Session {
                         );
                     }
                     ui.add(
-                        egui::TextEdit::multiline(&mut m.note)
+                        crate::desktop_ui::editor(&mut m.note)
                             .hint_text("记下想法，也可只存书签")
                             .desired_width(f32::INFINITY)
                             .desired_rows(4)
@@ -268,7 +268,7 @@ impl Session {
                 }
                 ui.separator();
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.notes.query)
+                    crate::desktop_ui::field(&mut self.notes.query)
                         .hint_text("章节、摘录或笔记")
                         .desired_width(f32::INFINITY)
                         .char_limit(100),

@@ -178,7 +178,7 @@ impl Editor {
         egui::CollapsingHeader::new("我的排版方案").show(ui, |ui| {
             ui.weak("保存当前样式。选择已有方案先试调，确认后再应用。");
             ui.add(
-                egui::TextEdit::singleline(&mut self.name)
+                crate::desktop_ui::field(&mut self.name)
                     .desired_width(f32::INFINITY)
                     .hint_text("新方案名称")
                     .char_limit(24),

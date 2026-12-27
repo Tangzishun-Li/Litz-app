@@ -43,7 +43,7 @@ impl Rack {
         }
     }
     fn filter(&mut self, ui: &mut Ui, hint: &str) -> String {
-        let f = egui::TextEdit::singleline(&mut self.query)
+        let f = crate::desktop_ui::field(&mut self.query)
             .char_limit(100)
             .hint_text(hint)
             .desired_width((ui.available_width() - 22.).clamp(120., 480.))

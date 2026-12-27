@@ -80,7 +80,7 @@ pub(super) fn toolbar(ui: &mut Ui, book: &mut Book, changes: &mut Changes) {
     if ui.available_size_before_wrap().x < 128. {
         ui.end_row();
     }
-    egui::ComboBox::from_id_salt("illustrated-view")
+    crate::desktop_ui::select("illustrated-view")
         .width(116.)
         .selected_text(MODES.get(p.mode as usize).copied().unwrap_or(MODES[0]))
         .show_ui(ui, |ui| {

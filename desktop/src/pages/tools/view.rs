@@ -108,7 +108,7 @@ impl Tools {
                 ui.strong("配对自己的电脑");
                 ui.label("请在 Litz 电脑助手中为本机单独生成连接串。");
                 ui.add_enabled_ui(!busy, |ui| {
-                    let mut field = egui::TextEdit::singleline(&mut self.input)
+                    let mut field = crate::desktop_ui::field(&mut self.input)
                         .password(true)
                         .char_limit(193)
                         .id_salt("pc1-pair")

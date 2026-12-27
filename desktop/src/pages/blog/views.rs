@@ -178,7 +178,7 @@ fn document_rows(
 }
 
 fn password(ui: &mut Ui, input: &mut String, id: &'static str) -> egui::Id {
-    let mut field = TextEdit::singleline(input)
+    let mut field = crate::desktop_ui::field(input)
         .id_salt(id)
         .password(true)
         .desired_width(f32::INFINITY)
@@ -201,7 +201,7 @@ impl Blog {
                     heading(ui, "登录博客工作室");
                     ui.label("站点首页");
                     ui.add(
-                        TextEdit::singleline(&mut self.site)
+                        crate::desktop_ui::field(&mut self.site)
                             .hint_text("https://")
                             .desired_width(f32::INFINITY),
                     );
@@ -519,7 +519,7 @@ fn document_pane(ui: &mut Ui, row: &mut Article, mode: Mode) -> bool {
                 Mode::Write => {
                     changed |= ui
                         .add(
-                            TextEdit::singleline(&mut row.title)
+                            crate::desktop_ui::field(&mut row.title)
                                 .id_salt(("blog-title", &row.local))
                                 .hint_text("标题")
                                 .font(egui::TextStyle::Heading)
@@ -528,7 +528,7 @@ fn document_pane(ui: &mut Ui, row: &mut Article, mode: Mode) -> bool {
                         .changed();
                     changed |= ui
                         .add(
-                            TextEdit::multiline(&mut row.body)
+                            crate::desktop_ui::editor(&mut row.body)
                                 .id_salt(("blog-body", &row.local))
                                 .hint_text("正文 · Markdown")
                                 .desired_width(f32::INFINITY)
@@ -556,7 +556,7 @@ fn document_pane(ui: &mut Ui, row: &mut Article, mode: Mode) -> bool {
                     changed |= ui
                         .add_enabled(
                             !row.published,
-                            TextEdit::singleline(&mut row.slug)
+                            crate::desktop_ui::field(&mut row.slug)
                                 .id_salt(("blog-slug", &row.local))
                                 .desired_width(f32::INFINITY),
                         )
@@ -565,7 +565,7 @@ fn document_pane(ui: &mut Ui, row: &mut Article, mode: Mode) -> bool {
                     changed |= ui
                         .add_enabled(
                             !row.published,
-                            TextEdit::singleline(&mut row.folder)
+                            crate::desktop_ui::field(&mut row.folder)
                                 .id_salt(("blog-folder", &row.local))
                                 .desired_width(f32::INFINITY),
                         )
