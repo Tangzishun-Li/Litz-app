@@ -42,6 +42,7 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
     private var lead:ByteArray?=null
     private var used=0
     private var padding=0
+    private var combinedLength: Long? = null
 
     // Preserve media metadata for the decoder and matched-stream MIME check. The internal
     // validators and delivery headers are consumed below this boundary.
@@ -51,6 +52,12 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
             when (name.lowercase()) {
                 "content-type", "content-length", "content-range", "accept-ranges" -> headers[name] = values
             }
+        }
+        // After a successful probe the 206 describes only the tail. The caller reads a
+        // complete stream, even after it has consumed the buffered lead and padding.
+        combinedLength?.let { total ->
+            headers.remove("Content-Range")
+            headers["Content-Length"] = listOf(total.toString())
         }
         return headers
     }
@@ -66,6 +73,7 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
         return source.open(spec)
     }
     override fun open(dataSpec: DataSpec):Long {
+        combinedLength = null
         lead=null;used=0;padding=0
         val flac = dataSpec.customData === FlacLead || (dataSpec.customData as? DeliveryStream)?.flac == true
         if(!flac || dataSpec.position!=0L || dataSpec.length!=C.LENGTH_UNSET.toLong() ||
@@ -110,6 +118,7 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
             lead=bytes.copyOf(marker+4)
             padding=resume-marker-4
         } else lead=bytes
+        combinedLength = total
         return total
     }
 
@@ -132,6 +141,7 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
         return source.read(buffer,offset,length)
     }
     override fun close() {
+        combinedLength = null
         lead=null;used=0;padding=0
         source.close()
     }

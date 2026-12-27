@@ -904,8 +904,11 @@ class MusicFastStartTest {
         ranges.clear()
         try {
             assertEquals(audio.size.toLong(),ds.open(request().buildUpon().setCustomData(null).build()))
+            assertEquals(listOf(audio.size.toString()), ds.responseHeaders["Content-Length"])
+            assertNull(ds.responseHeaders["Content-Range"])
             assertEquals(listOf("full"),ranges)
         } finally {ds.close()}
+        assertTrue(ds.responseHeaders.isEmpty())
     }
 
     @Test fun paddingPreservesEveryAudioByteAndChangedVersionsFallBackToFullRequest() {
@@ -914,8 +917,15 @@ class MusicFastStartTest {
             val ds=RelayAudioSource(OkHttpDataSource.Factory(fixture(change)).createDataSource())
             val spec=request()
             val bytes=ByteArray(audio.size)
+            fun assertFullResponse() {
+                assertEquals(listOf("audio/flac"), ds.responseHeaders["Content-Type"])
+                assertEquals(listOf(audio.size.toString()), ds.responseHeaders["CONTENT-LENGTH"])
+                assertNull(ds.responseHeaders["content-range"])
+                assertNull(ds.responseHeaders["ETag"])
+            }
             try {
                 assertEquals(audio.size.toLong(),ds.open(spec))
+                assertFullResponse()
                 var i=0
                 while(i<bytes.size) {
                     val n=ds.read(bytes,i,minOf(4097,bytes.size-i))
@@ -923,7 +933,9 @@ class MusicFastStartTest {
                     i+=n
                 }
                 assertEquals(-1,ds.read(ByteArray(1),0,1))
+                assertFullResponse()
             } finally { ds.close() }
+            assertTrue(ds.responseHeaders.isEmpty())
             assertEquals("0-32767",ranges[0])
             assertEquals("$skip-",ranges[1])
             val expected=audio.copyOf()
@@ -933,6 +945,14 @@ class MusicFastStartTest {
                 expected.fill(0,46,skip)
             }
             assertArrayEquals(expected,bytes)
+            // A seek on the same source must expose its real partial response again.
+            try {
+                val remaining = audio.size - skip
+                assertEquals(remaining.toLong(), ds.open(spec.subrange(skip.toLong())))
+                assertEquals(listOf(remaining.toString()), ds.responseHeaders["Content-Length"])
+                assertEquals(listOf("bytes $skip-${audio.lastIndex}/${audio.size}"), ds.responseHeaders["Content-Range"])
+            } finally { ds.close() }
+            assertTrue(ds.responseHeaders.isEmpty())
         }
     }
 
