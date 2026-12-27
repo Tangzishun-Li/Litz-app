@@ -56,9 +56,10 @@ class GatewayImage(unittest.TestCase):
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
-import gateway, monitor_node, manage, desktop_books
+import gateway, monitor_node, manage, desktop_books, desktop_catalog
 from unittest.mock import patch
-assert Path(desktop_books.__file__).resolve().parent == Path.cwd().resolve()
+for module in (desktop_books, desktop_catalog):
+    assert Path(module.__file__).resolve().parent == Path.cwd().resolve()
 state = Path("synthetic")
 state.mkdir()
 with patch.object(gateway.ops.Ops, "start"):

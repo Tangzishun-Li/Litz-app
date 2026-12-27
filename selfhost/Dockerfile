@@ -9,6 +9,6 @@ RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt \
 COPY *.py ./
 USER 10001:10001
 # Validate the allowlisted runtime tree before a test mount can hide a missing module.
-RUN python -B -c "import gateway, monitor_node, manage"
+RUN python -B -c "import gateway, monitor_node, manage, desktop_catalog"
 EXPOSE 17841
 CMD ["gunicorn","--bind","0.0.0.0:17841","--workers","1","--threads","6","--worker-class","gthread","--timeout","120","--umask","63","gateway:create()"]

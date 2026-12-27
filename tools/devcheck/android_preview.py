@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from release_gallery import check_png
 
 SCENES = {
-    "workspace": ("gallery", "home devices settings feeds books"),
+    "workspace": ("gallery", "home home-following home-reminders devices settings feeds books"),
     "music": ("gallery", "music music-welcome music-manage b5-playback-bar music-narrow catalog music-search player"),
     "reader": ("reader-gallery", "back-controls-start page-settings page-preview"),
 }

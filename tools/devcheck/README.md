@@ -58,10 +58,10 @@ gh workflow run devcheck.yml --ref BRANCH -f suite=preview-music
 
 | 选择 | 预期画面 |
 | --- | --- |
-| `preview-workspace` | 首页、设备、设置、RSS、书架，共 5 张 |
+| `preview-workspace` | 首页首屏、关注动态、提醒与时光、设备、设置、RSS、书架，共 7 张 |
 | `preview-reader` | 阅读工具栏、页面设置、整页预览，共 3 张 |
 | `preview-music` | 音乐首页、首次使用、整理面板、播放条、窄屏、曲库、搜索、播放器，共 8 张 |
-| `preview-all` | 共用一次 Debug 构建和一台临时模拟器，返回以上 16 张 |
+| `preview-all` | 共用一次 Debug 构建和一台临时模拟器，返回以上 18 张 |
 
 在 Actions 的本次运行中核对提交，下载 `android-preview-场景-运行号-尝试次数` 附件。附件保留 3 天。解压后的 `manifest.json` 列出完整提交、运行号、尝试次数、画面名、大小和 SHA-256。比较前先确认 `sha` 与要看的提交一致。计时从任务首步到首张 PNG 传入构建机、全部图片校验完成，均不含排队和附件上传。
 

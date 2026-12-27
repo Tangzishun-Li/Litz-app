@@ -25,13 +25,15 @@ def plan(*args, ok=True):
 class PreviewTests(unittest.TestCase):
     def test_named_single_and_combined_sets(self):
         singles = set()
-        for suite, count in (("preview-workspace", 5), ("preview-reader", 3), ("preview-music", 8)):
+        for suite, count in (("preview-workspace", 7), ("preview-reader", 3), ("preview-music", 8)):
             names = preview.files(suite)
             self.assertEqual(len(names), count)
             self.assertFalse(singles.intersection(names))
             singles.update(names)
         self.assertEqual(set(preview.files("preview-all")), singles)
-        self.assertEqual(len(preview.files("preview-all", "gallery")), 13)
+        self.assertEqual(len(preview.files("preview-all", "gallery")), 15)
+        self.assertTrue({"home.png", "home-following.png", "home-reminders.png"} <=
+                        set(preview.files("preview-workspace")))
         with self.assertRaises(ValueError):
             preview.files("preview-music", "reader-gallery")
         with self.assertRaises(ValueError):
@@ -85,15 +87,18 @@ class PreviewTests(unittest.TestCase):
             root = Path(tmp)
             frames = root / "frames"
             frames.mkdir()
+            # This temporary fixture exercises PNG and digest checks only.
+            # A new gallery scene can precede its first published screenshot.
+            samples = {"home-following.png": "albums.png", "home-reminders.png": "catalog.png"}
             for name in preview.files(env["SUITE"]):
-                shutil.copyfile(ROOT / "docs/screens" / name, frames / name)
+                shutil.copyfile(ROOT / "docs/screens" / samples.get(name, name), frames / name)
             dest = root / "ready"
             preview.publish(frames, dest, env, 1035)
             manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["sha"], env["GITHUB_SHA"])
             self.assertEqual(manifest["first_transfer_seconds"], 35)
             self.assertEqual(manifest["run_attempt"], 2)
-            self.assertEqual(len(manifest["images"]), 5)
+            self.assertEqual(len(manifest["images"]), 7)
             for shot in manifest["images"]:
                 data = (dest / shot["file"]).read_bytes()
                 self.assertEqual(shot["sha256"], hashlib.sha256(data).hexdigest())
