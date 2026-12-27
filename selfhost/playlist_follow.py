@@ -10,6 +10,7 @@ import threading
 import time
 
 import music_shelf
+import nas_delivery
 import playlist_backup as backup
 from music_shelf import check, Problem
 
@@ -192,21 +193,27 @@ def _mirror(c, key, tracks, scope, status, now, op):
     # the current snapshot, retaining any explicit cancellation during the scan.
     c.execute("DELETE FROM playlist_known WHERE playlist=? AND disposition='awaiting'", (key,))
     delta = tracks.keys() - _known(c, key)
-    deferred = {r[0] for r in c.execute("SELECT track FROM playlist_repairs WHERE playlist=?", (key,))}
+    approved = dict(c.execute("SELECT track,mirror FROM playlist_repairs WHERE playlist=?", (key,)))
     # A removal during overflow withdraws the outstanding request immediately,
     # even when the current inventory cannot be used for new work.
     c.executemany("DELETE FROM playlist_repairs WHERE playlist=? AND track=?",
-                  ((key, uid) for uid in deferred - tracks.keys()))
-    deferred.intersection_update(tracks)
+                  ((key, uid) for uid in approved.keys() - tracks.keys()))
+    deferred = approved.keys() & tracks.keys()
     scan = status["catalog"]
+    usable = scan["usable"] and scan["capable"] and scan["online"]
+    ready = nas_delivery.mirror_audio(c, now)
     if not delta and not status["preparing"]:
-        # An unchanged playlist or a still-full queue needs no new NAS scan.
-        if not deferred or c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('waiting','working')"
-                                     ).fetchone()[0] >= QUEUE_LIMIT:
+        # Don't request another inventory just to wait for delivery. When we
+        # have one, still discard entries already queued by another playlist.
+        can_drain = ready or any(not approved[uid] for uid in deferred)
+        if deferred and not usable and can_drain:
+            active = c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
+            can_drain = active < QUEUE_LIMIT
+        if not deferred or (not usable and not can_drain):
             c.execute("UPDATE playlist_mirrors SET awaiting=0 WHERE playlist=?", (key,))
             _cancel_unused_scan(c)
             return 0, 0, len(deferred), now + (RETRY if deferred else PERIOD)
-    if not (scan["usable"] and scan["capable"] and scan["online"]):
+    if not usable:
         # Keep the watermark untouched. An authenticated receiver, not a phone
         # refresh, will wake us after the scan and fetch a fresh playlist.
         c.executemany("INSERT INTO playlist_known(playlist,track,disposition) VALUES(?,?,'awaiting')",
@@ -222,7 +229,8 @@ def _mirror(c, key, tracks, scope, status, now, op):
             else:
                 music_shelf.request_scan(c, now, mirror=True)
         return 0, 0, len(deferred), due
-    added, skipped, left, review = backup.mirror(c, key, tracks, scope, status, delta, now, QUEUE_LIMIT)
+    added, skipped, left, review = backup.mirror(c, key, tracks, scope, status, delta, now, QUEUE_LIMIT,
+                                                mirror_ready=ready)
     _record_seen(c, key, delta)
     c.execute("UPDATE playlist_mirrors SET preparing=0,awaiting=0,review=? WHERE playlist=?", (review, key))
     return added, skipped, left, now + (RETRY if left else PERIOD)
@@ -233,6 +241,7 @@ class Follows:
         self.owner = owner
         self.fetching = threading.Lock()
         self.next_wake = 0
+        self.audio_ready = False
 
     @contextmanager
     def _state(self, key, authorize=None):
@@ -428,6 +437,13 @@ class Follows:
     def wake(self, c, now):
         # Called only after NAS authentication. Use the existing receiver
         # heartbeat, no extra process, timer or phone-side background job.
+        ready = nas_delivery.mirror_audio(c, now)
+        if ready and not self.audio_ready:
+            # Wake all affected lists on recovery or restart. The regular
+            # poll still rechecks identity, inventory, membership and room.
+            c.execute("UPDATE playlist_follows SET due=0 WHERE paused=0 AND playlist IN "
+                      "(SELECT playlist FROM playlist_repairs WHERE mirror=1)")
+        self.audio_ready = ready
         if time.monotonic() < self.next_wake:
             return
         row = c.execute("SELECT playlist FROM playlist_follows WHERE paused=0 AND due<=? "

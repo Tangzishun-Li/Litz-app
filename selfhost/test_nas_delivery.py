@@ -42,6 +42,14 @@ FRAME320 = bytes.fromhex("ff fb e0 00") + bytes(1040)  # 320 kbps / 44.1 kHz, 0.
 FILE320 = TAG + FRAME320 * 460
 
 
+def synthetic_cover_tag(size):
+    image = b"\xff\xd8\xff" + bytes(size - 5) + b"\xff\xd9"
+    picture = b"\0image/jpeg\0\x03\0" + image
+    frame = b"APIC" + len(picture).to_bytes(4, "big") + b"\0\0" + picture
+    length = bytes((len(frame) >> shift) & 127 for shift in (21, 14, 7, 0))
+    return b"ID3\x03\0\0" + length + frame
+
+
 def synthetic_flac(seconds=12, rate=44100, channels=2, bits=16):
     total = rate * seconds
     stream = bytearray(34)
@@ -168,6 +176,75 @@ class AccountDelivery(unittest.TestCase):
     def expire(self):
         with self.lib.connect() as c:
             c.execute("UPDATE jobs SET changed=0")
+
+    def mark_mirror(self):
+        with self.lib.connect() as c:
+            c.execute("INSERT INTO playlist_auto_jobs(job) SELECT id FROM jobs")
+            c.execute("INSERT INTO playlist_mirror_jobs(job) SELECT id FROM jobs")
+
+    def test_mirror_rejects_an_ungranted_frame_before_sending_any_audio(self):
+        self.mark_mirror()
+        high = bytes.fromhex("ff fb e4 00") + bytes(956)  # 320 kbps / 48 kHz
+        for pos, chunked in ((1, False), (499, True)):
+            with self.subTest(pos=pos):
+                payload = TAG + FRAME * pos + high + FRAME * (499 - pos)
+                self.route_http(self.settings(["standard", "high"]), Reply(payload, chunked=chunked))
+                self.permissions(dl=128000)
+                self.claim(formats=["mp3"], max_bytes=audio.LIMIT)
+                code, _, body = self.send()
+                self.assertEqual(409, code)
+                self.assertEqual("quality_rights", json.loads(b"".join(body))["code"])
+                self.assertEqual("", self.job()["actual_quality"])
+                self.expire()
+
+    def test_mirror_accepts_permitted_frames_after_a_large_id3_and_checks_duration(self):
+        self.mark_mirror()
+        higher = bytes.fromhex("ff fb b4 00") + bytes(572)  # 192 kbps / 48 kHz
+        payload = synthetic_cover_tag(4 << 20) + FRAME * 250 + higher * 250 + b"TAG" + bytes(125)
+        route = self.route_http(self.settings(["standard", "higher"]), Reply(payload, chunked=True))
+        self.claim(formats=["mp3"], max_bytes=audio.LIMIT)
+        code, _, body = self.send()
+        self.assertEqual(200, code)
+        self.assertEqual(payload + hashlib.sha256(payload).digest(), b"".join(body))
+        self.assertEqual(["higher"], parse_qs(urlsplit(route["path"]).query)["quality"])
+        self.assertEqual("standard", self.job()["actual_quality"])
+        for invalid in (FILE[:-1], TAG + FRAME * 100, TAG + FRAME * 2 + b"x" + FRAME * 498):
+            self.assertEqual(("", "quality_format"), music_quality.mirror_quality(invalid, 12, ("standard",)))
+
+    def test_mirror_rechecks_the_bound_and_account_while_buffering(self):
+        self.mark_mirror()
+        payload = synthetic_cover_tag(1 << 20) + FRAME * 500
+        self.route_http(self.settings(["standard"]), Reply(payload, chunked=True))
+        self.claim(formats=["mp3"], max_bytes=(1 << 20) + len(FRAME) * 500)
+        self.denied(413)
+        self.expire()
+        self.permissions()
+        self.lib.personal.follow_epoch = "b" * 32
+        reply = Reply(payload)
+        read = reply.read
+
+        def rollback_after_block(size):
+            block = read(size)
+            if reply.tell() >= 1 << 20:
+                self.trial_then_rollback()
+            return block
+
+        self.route_http(self.settings(["standard"]), reply)
+        self.claim(formats=["mp3"], max_bytes=audio.LIMIT)
+        with patch.object(reply, "read", side_effect=rollback_after_block):
+            self.denied(409)
+        self.assertEqual("", self.job()["actual_quality"])
+
+    def test_legacy_large_cover_peek_is_bounded_without_changing_stream_delivery(self):
+        tag = synthetic_cover_tag(600 << 10)
+        payload = tag + FRAME * 500
+        self.assertGreater(music_quality.prefix_size(tag[:10]), len(tag))
+        self.assertEqual(0, music_quality.prefix_size(b"ID3\x03\0\0\x7f\x7f\x7f\x7f"))
+        self.local.return_value.getresponse.return_value = Reply(payload)
+        self.claim()
+        code, _, body = self.send()
+        self.assertEqual(200, code)
+        self.assertEqual(payload + hashlib.sha256(payload).digest(), b"".join(body))
 
     def test_legacy_off_other_sources_and_changing_account(self):
         with patch.dict(os.environ, {OPTION: "0"}):

@@ -64,6 +64,7 @@ class FollowTest(unittest.TestCase):
         return self.library.worker("/agent/claim", self.auth, b"{}")
 
     def link(self, scope):
+        self.enterContext(patch.dict("os.environ", {"LITZ_NAS_ACCOUNT_AUDIO": "1"}))
         self.scope = scope
         with self.library.connect() as c:
             c.execute("INSERT OR REPLACE INTO options VALUES('netease_scope',?)", (scope,))
@@ -73,8 +74,11 @@ class FollowTest(unittest.TestCase):
         data = dict(op="mirror", key=key or self.key, scope=self.scope, revision=self.ask(key=key)["revision"])
         return self.library.phone("/music/follow", json.dumps({**data, **changes}))
 
-    def catalog_claim(self):
-        return self.library.worker("/agent/claim", self.auth, b'{"catalog":true}')
+    def catalog_claim(self, *, audio=True):
+        caps = dict(catalog=True)
+        if audio:
+            caps.update(audio="v1", formats=["mp3"], max_bytes=24 << 20)
+        return self.library.worker("/agent/claim", self.auth, json.dumps(caps))
 
     def upload(self, rows, **fields):
         ticket = self.catalog_claim()["scan"]
@@ -442,11 +446,88 @@ class FollowTest(unittest.TestCase):
             self.assertEqual((0, 3), (result["added"], result["pending"]))
             self.source[27].remove(song(1))
             self.assertEqual(2, self.ask("check")["pending"])
-        self.assertEqual(2, self.ask("check")["added"])
+        self.catalog_claim(audio=False)
+        legacy = self.ask("check")
+        self.assertEqual((1, 1), (legacy["added"], legacy["pending"]))
+        self.assertEqual({song(2)["key"]: "waiting"}, self.jobs())
+        self.catalog_claim()
+        self.wait()
         self.assertEqual({song(2)["key"], song(3)["key"]}, set(self.jobs()))
         with self.library.connect() as c:
             mirrors = c.execute("SELECT track FROM jobs JOIN playlist_mirror_jobs ON id=job")
             self.assertEqual([song(3)["key"]], [r[0] for r in mirrors])
+
+    def test_unavailable_mirror_does_not_reserve_manual_slots_and_recovers_on_heartbeat(self):
+        self.link("1" * 32)
+        self.source[27] = [song(i) for i in range(1, 501)]
+        self.source[28] = [song(1), song(501)]
+        other = card(28)["key"]
+        with patch.dict("os.environ", {"LITZ_NAS_ACCOUNT_AUDIO": "0"}):
+            self.catalog_claim()
+            self.ask("scan")
+            self.upload([])
+            result = self.mirror()
+            self.assertFalse(result["mirrorAudio"])
+            self.assertFalse(result["preparing"])
+            self.assertEqual((0, 500), (result["added"], result["pending"]))
+            self.assertEqual({}, self.jobs())
+        # An inventory-only heartbeat still cannot accept protected tasks.
+        self.catalog_claim(audio=False)
+        self.assertEqual(500, self.ask("check")["pending"])
+        self.assertEqual(2, self.mirror(other)["pending"])
+        self.ask("pause", other)
+        self.assertFalse(self.jobs())
+        manual = song(600)
+        self.library.remember_tracks([manual])
+        self.assertEqual(1, self.library.control(dict(op="queue", keys=[manual["key"]]))["count"])
+        removed = self.source[27].pop()["key"]
+        self.assertEqual(manual["key"], self.catalog_claim()["track"]["key"])
+        self.wait()
+        result = self.ask()
+        self.assertTrue(result["mirrorAudio"])
+        self.assertEqual((499, 0), (result["added"], result["pending"]))
+        self.assertEqual(500, len(self.jobs()))
+        self.assertNotIn(removed, self.jobs())
+        self.assertEqual("paused", self.ask(key=other)["state"])
+        self.ask("resume", other)
+        # The overlapping song is already queued. Only the new one is pending.
+        self.assertEqual(1, self.ask("check", other)["pending"])
+        self.assertNotIn(song(501)["key"], self.jobs())
+
+    def test_waiting_for_delivery_never_rescans_or_carries_consent_to_another_account(self):
+        self.link("2" * 32)
+        self.catalog_claim()
+        self.ask("scan")
+        self.upload([])
+        self.catalog_claim(audio=False)
+        self.assertEqual(2, self.mirror()["pending"])
+        with self.library.connect() as c:
+            c.execute("UPDATE nas_progress SET updated=0")
+        self.assertEqual("idle", self.ask("check")["catalog"]["state"])
+        with self.library.personal.session_lock, self.library.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            playlist_follow.invalidate(c)
+        self.link("3" * 32)
+        self.assertNotIn("job", self.catalog_claim())
+        self.wait()
+        self.assertEqual("off", self.ask()["state"])
+        self.assertFalse(self.jobs())
+        with self.library.connect() as c:
+            self.assertFalse(c.execute("SELECT 1 FROM playlist_repairs").fetchone())
+
+    def test_cancel_after_scan_deadline_keeps_previous_inventory_unusable(self):
+        self.catalog_claim()
+        self.ask("scan")
+        self.upload([["Blue 1", "Trio", "Signal", "mp3", 1024]])
+        self.assertTrue(self.ask()["catalog"]["usable"])
+        self.ask("scan")
+        self.assertIn("scan", self.catalog_claim())
+        with self.library.connect() as c:
+            c.execute("UPDATE nas_progress SET deadline=1")
+        for _ in range(2):
+            result = self.library.phone("/music/catalog", b'{"op":"cancel"}')
+            self.assertEqual(("failed", "timeout", 1), (result["state"], result["detail"], result["count"]))
+            self.assertFalse(self.ask()["catalog"]["usable"])
 
     def test_receiver_heartbeat_is_nonblocking_and_serial_pause_wins(self):
         self.ask("start")

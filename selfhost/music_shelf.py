@@ -168,7 +168,10 @@ def inventory(c, data):
     if op == "scan":
         request_scan(c, now)
     elif op == "cancel":
-        abort(c)
+        # Expiry invalidates the previous proof of absence. A late cancel
+        # must leave the timeout visible instead of restoring an idle scan.
+        if progress(c, now)["ticket"]:
+            abort(c)
     elif op == "clear":
         forget_inventory(c)
     else:

@@ -239,7 +239,7 @@ def confirm(c, key, tracks, scope, status, proof):
                   ((key, uid, expected) for uid, expected in plan.items()))
 
 
-def mirror(c, key, tracks, scope, status, delta, now, limit):
+def mirror(c, key, tracks, scope, status, delta, now, limit, *, mirror_ready):
     """A new opt-in covers the initial gaps and unseen additions, never a recurring repair."""
     scan = status["catalog"]
     check(status["mirroring"] and scan["usable"] and scan["capable"] and scan["online"],
@@ -261,7 +261,7 @@ def mirror(c, key, tracks, scope, status, delta, now, limit):
     # job version alone cannot make a now-foreign task eligible for retry.
     eligible = {uid for uid, (group, _) in groups.items() if group == "deferred"}
     eligible.update(uid for _, uid, _ in plan)
-    added, left = _drain(c, key, tracks, now, limit, jobs, eligible)
+    added, left = _drain(c, key, tracks, now, limit, jobs, eligible, mirror_ready=mirror_ready)
     return added, len(delta - eligible), left, review
 
 
@@ -273,7 +273,7 @@ def drain(c, key, tracks, now, limit):
     return _drain(c, key, tracks, now, limit, _jobs(c, tracks), eligible)
 
 
-def _drain(c, key, tracks, now, limit, jobs, eligible):
+def _drain(c, key, tracks, now, limit, jobs, eligible, *, mirror_ready=False):
     """Continue only approved, unchanged entries within the shared active queue cap."""
     rows = c.execute("SELECT track,expected,mirror FROM playlist_repairs WHERE playlist=? "
                      "ORDER BY mirror,track", (key,)).fetchall()
@@ -284,7 +284,9 @@ def _drain(c, key, tracks, now, limit, jobs, eligible):
     for uid, expected, mirror_job in rows:
         job = jobs.get(uid)
         if uid in eligible and _version(job) == expected:
-            if added >= room:
+            # Only new mirror requests depend on controlled audio. Preserve
+            # their consent without reserving a shared slot until it is ready.
+            if added >= room or (mirror_job and not mirror_ready):
                 continue
             insert(c, tracks[uid], now, retry=job, mirror=mirror_job)
             added += 1
