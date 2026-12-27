@@ -21,7 +21,7 @@ fn jacket(
     for (offset, opacity) in [(3., 14), (1.5, 21)] {
         p.rect_filled(
             art.translate(vec2(offset, offset)).expand(offset * 0.45),
-            (side * 0.12) as u8,
+            (side * 0.12).min(12.) as u8,
             Color32::from_black_alpha(opacity),
         );
     }
@@ -31,7 +31,7 @@ fn jacket(
         let size = texture.size_vec2();
         let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(size.x.min(size.y)) / size);
         p.add(
-            egui::epaint::RectShape::filled(art, (side * 0.10) as u8, Color32::WHITE)
+            egui::epaint::RectShape::filled(art, (side * 0.10).min(11.) as u8, Color32::WHITE)
                 .with_texture(texture.id(), uv),
         );
     } else if kind == ArtKind::Heart || tone == 0 {
@@ -87,6 +87,9 @@ impl Tile<'_> {
         let p = ui.painter_at(r);
         let art = Rect::from_min_size(r.min + vec2(1., 2.), Vec2::splat(side));
         jacket(&p, art, self.key, self.kind, texture(), hot);
+        if hot {
+            p.rect_stroke(art, 10, (1.5, accent(ui)), egui::StrokeKind::Inside);
+        }
         if self.loading {
             let at = art.center();
             p.circle_filled(at, 22., Color32::from_black_alpha(160));
@@ -103,7 +106,7 @@ impl Tile<'_> {
                 art.left_bottom() + vec2(8., -29.),
                 vec2((text.size().x + 16.).min(side - 12.), 21.),
             );
-            p.rect_filled(badge, 11, Color32::from_black_alpha(153));
+            p.rect_filled(badge, 6, Color32::from_black_alpha(165));
             p.with_clip_rect(badge).galley(
                 badge.center() - text.size() * 0.5,
                 text,
@@ -163,7 +166,7 @@ pub(super) fn banner(
     metadata: &str,
 ) {
     let compact = ui.available_width() < 530. || ui.available_height() < 370.;
-    let height = if compact { 86. } else { 130. };
+    let height = if compact { 76. } else { 108. };
     let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     hit.on_hover_text(format!("{title}\n{metadata}"));
     let p = ui.painter_at(r);
@@ -179,10 +182,10 @@ pub(super) fn banner(
             _ => (rgb(33, 54, 52), rgb(80, 108, 77)),
         }
     };
-    landing::gradient(&p, r, 17., start, end);
+    landing::gradient(&p, r, 11., start, end);
     if !compact {
         let centre = r.right_center() + vec2(16., height * 0.16);
-        for i in 0..18 {
+        for i in 0..13 {
             p.circle_stroke(
                 centre,
                 40. + 6. * i as f32,
@@ -193,7 +196,7 @@ pub(super) fn banner(
             );
         }
     }
-    let inset = if compact { 13. } else { 17. };
+    let inset = if compact { 10. } else { 13. };
     let side = height - inset * 2.;
     let art = Rect::from_min_size(r.min + Vec2::splat(inset), Vec2::splat(side));
     jacket(&p, art, key, kind, texture, false);

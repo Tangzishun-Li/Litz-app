@@ -406,7 +406,7 @@ impl Music {
                     .strong(),
             )
             .fill(soft(ui))
-            .corner_radius(16),
+            .corner_radius(8),
         )
         .clicked()
     }

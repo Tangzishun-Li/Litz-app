@@ -88,7 +88,7 @@ pub(super) fn line(p: &Painter, at: Pos2, width: f32, size: f32, ink: Color32, t
     p.galley(at - vec2(0., galley.size().y * 0.5), galley, ink);
 }
 
-fn triangle(p: &Painter, center: Pos2, ink: Color32) {
+pub(super) fn triangle(p: &Painter, center: Pos2, ink: Color32) {
     p.add(Shape::convex_polygon(
         vec![
             center + vec2(-3.5, -5.5),
@@ -121,10 +121,16 @@ impl Columns {
     }
 }
 
-fn heading(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+pub(super) fn table_header(ui: &mut Ui) -> Rect {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::hover());
+    ui.painter().rect_filled(r, 7, ui.visuals().faint_bg_color);
+    r
+}
+
+pub(super) fn heading(ui: &mut Ui) {
+    let r = table_header(ui);
     let col = Columns::new(r.width());
-    let ink = ui.visuals().weak_text_color();
+    let ink = secondary(ui);
     let label = |x: f32, align: Align2, s: &str| {
         ui.painter().text(
             pos2(r.left() + x, r.center().y),
@@ -169,7 +175,7 @@ pub(super) fn row_background(
     if current || active {
         p.rect_filled(
             r.shrink2(vec2(0., 1.)),
-            11,
+            8,
             if current {
                 soft(ui)
             } else {
@@ -183,6 +189,35 @@ pub(super) fn row_background(
                 pos2(r.right() - 12., r.top()),
             ],
             (1., ui.visuals().faint_bg_color),
+        );
+    }
+    if current {
+        p.rect_filled(
+            Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 30.)),
+            2,
+            accent(ui),
+        );
+    }
+}
+
+pub(super) fn number(ui: &Ui, p: &Painter, center: Pos2, i: usize, current: bool, preview: bool) {
+    if preview {
+        triangle(p, center, accent(ui));
+    } else if current {
+        for (k, h) in [8., 16., 11.].into_iter().enumerate() {
+            p.rect_filled(
+                Rect::from_center_size(center + vec2((k as f32 - 1.) * 5., 0.), vec2(2.5, h)),
+                1,
+                accent(ui),
+            );
+        }
+    } else {
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            format!("{:02}", i + 1),
+            FontId::proportional(13.),
+            secondary(ui),
         );
     }
 }
@@ -237,31 +272,8 @@ pub(super) fn song_row(
     let subtle = secondary(ui);
     let active = hit.hovered() || hit.has_focus() || info.hovered() || info.has_focus();
     row_background(ui, &p, r, i, active, current, col.title);
-    if current {
-        p.rect_filled(
-            Rect::from_center_size(pos2(x + 2., y), vec2(3., 30.)),
-            2,
-            accent(ui),
-        );
-    }
     if col.numbered {
-        if current {
-            for (k, h) in [8., 16., 11.].into_iter().enumerate() {
-                p.rect_filled(
-                    Rect::from_center_size(pos2(x + 18. + k as f32 * 5., y), vec2(2.5, h)),
-                    1,
-                    accent(ui),
-                );
-            }
-        } else {
-            p.text(
-                pos2(x + 23., y),
-                Align2::CENTER_CENTER,
-                format!("{:02}", i + 1),
-                FontId::proportional(13.),
-                subtle,
-            );
-        }
+        number(ui, &p, pos2(x + 23., y), i, current, false);
     }
     cover(
         &p,
@@ -550,15 +562,16 @@ impl Music {
         card(ui).inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let width = ui.available_width();
-            let search_width = if width < 610. {
+            let search_width = if width < 562. {
                 width
-            } else if width < 830. {
-                (width - 335.).min(340.)
+            } else if width < 946. {
+                (width - 345.).min(430.)
             } else {
-                width - 626.
+                (width - 704.).min(440.)
             };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().button_padding.x = 8.;
                 search_box(
                     ui,
                     ("music.cloud.find", view, &open.key),
@@ -617,7 +630,8 @@ impl Music {
                                 )
                                 .fill(soft(ui))
                                 .stroke(Stroke::NONE)
-                                .corner_radius(16),
+                                .corner_radius(8)
+                                .min_size(vec2(64., 32.)),
                             )
                             .on_hover_text(format!(
                                 "将当前结果中的 {local} 首已匹配歌曲存为本机歌单"
@@ -637,7 +651,7 @@ impl Music {
                             .clicked();
                     }
                 };
-                if width >= 830. && ready > 0 {
+                if width >= 946. && ready > 0 {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         buttons(ui)
                     });

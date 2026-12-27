@@ -132,7 +132,7 @@ impl Music {
             ui.horizontal_wrapped(|ui| {
                 search_box(
                     ui,
-                    ("related", group, name),
+                    ("related", self.view.value(), group, name),
                     &mut self.related_search,
                     if group == Group::Version {
                         "搜索其他歌名或版本"

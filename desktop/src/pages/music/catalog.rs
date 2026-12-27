@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::pages::devices::DesktopRead;
-use egui::{vec2, Label, RichText, TextEdit, Ui};
+use egui::{vec2, RichText, Ui};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -71,6 +71,95 @@ impl Row {
             .iter()
             .find(|p| p.0 == self.source)
             .map_or("", |p| p.1)
+    }
+
+    fn summary(&self, ui: &mut Ui, current: bool, playable: bool) -> bool {
+        let width = ui.available_width();
+        let (r, hit) = ui.allocate_exact_size(
+            vec2(width, 54.),
+            if playable {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        if playable {
+            hit.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("试听 {}，{}", self.name, self.artist),
+                )
+            });
+        }
+        let p = ui.painter_at(r);
+        let hot = playable && (hit.hovered() || hit.has_focus());
+        songbook::row_background(ui, &p, r, 0, hot, current, 60.);
+        songbook::cover(
+            &p,
+            r.left_center() + vec2(27., 0.),
+            None,
+            if self.album.is_empty() {
+                &self.name
+            } else {
+                &self.album
+            },
+        );
+        let length = library::clock(self.duration * 1000);
+        let ink = songbook::secondary(ui);
+        let wide = width >= 476.;
+        let text_width = width - if wide { 232. } else { 66. };
+        let mut details = [&self.artist, &self.album]
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if wide {
+            songbook::line(
+                &p,
+                r.right_center() - vec2(156., 0.),
+                88.,
+                13.,
+                ink,
+                self.platform(),
+            );
+            songbook::line(&p, r.right_center() - vec2(64., 0.), 62., 13., ink, &length);
+        } else {
+            details = format!("{} · {length}  {details}", self.platform());
+        }
+        songbook::line(
+            &p,
+            r.left_center() + vec2(60., -10.),
+            text_width,
+            16.,
+            if current || hot {
+                accent(ui)
+            } else {
+                ui.visuals().text_color()
+            },
+            &self.name,
+        );
+        songbook::line(
+            &p,
+            r.left_center() + vec2(60., 11.),
+            text_width,
+            13.,
+            ink,
+            &details,
+        );
+        let hit = hit.on_hover_text(format!(
+            "{}\n{} · {}\n{} · {}",
+            self.name,
+            self.artist,
+            self.album,
+            self.platform(),
+            length
+        ));
+        playable
+            && hit
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
     }
 }
 impl Results {
@@ -179,6 +268,7 @@ enum Action {
 
 pub(super) struct Panel {
     pub(super) from_home: bool,
+    view: ViewSalt,
     query: Zeroizing<String>,
     provider: usize,
     pending: bool,
@@ -193,6 +283,7 @@ impl Panel {
     pub(super) fn new(from_home: bool) -> Self {
         Self {
             from_home,
+            view: Default::default(),
             query: Default::default(),
             provider: 0,
             pending: false,
@@ -287,7 +378,7 @@ impl Panel {
             ui.set_width(ui.available_width());
             ui.add_enabled_ui(!busy, |ui| {
                 let old_provider = self.provider;
-                let narrow = ui.available_width() < 420.;
+                let narrow = ui.available_width() < 490.;
                 let select = |ui: &mut Ui, choice: &mut usize| {
                     egui::ComboBox::from_id_salt("desktop.music.provider")
                         .width(136.)
@@ -305,29 +396,29 @@ impl Panel {
                     if !narrow {
                         select(ui, &mut self.provider);
                     }
-                    let edit = ui.add(
-                        TextEdit::singleline(&mut *self.query)
-                            .hint_text("歌名、歌手或专辑")
-                            .char_limit(72)
-                            .desired_width((ui.available_width() - 110.).clamp(50., 860.))
-                            .margin(vec2(10., 8.)),
+                    let width = (ui.available_width() - 88.).clamp(96., 860.);
+                    let edit = search_box(
+                        ui,
+                        ("music.lookup", self.view.value()),
+                        &mut self.query,
+                        "歌名、歌手或专辑",
+                        width,
+                        72,
                     );
                     if self.focus {
-                        edit.request_focus();
+                        edit.field.request_focus();
                         self.focus = false;
                     }
-                    if old_provider != self.provider || edit.changed() {
+                    if old_provider != self.provider || edit.field.changed() {
                         self.selected = None;
                         self.results = None;
                         self.issue = None;
                         self.pending = false;
                     }
-                    let enter =
-                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let submitted = ui
                         .add_enabled_ui(ready, |ui| primary(ui, "搜索").clicked())
                         .inner;
-                    if ready && (submitted || enter || self.pending) {
+                    if ready && (submitted || edit.submitted || self.pending) {
                         action = Some(Action::Search);
                     }
                 });
@@ -404,28 +495,7 @@ impl Panel {
             for (i, row) in data.items.iter().enumerate() {
                 ui.push_id(i, |ui| {
                     let narrow = ui.available_width() < 468.;
-                    let info = |ui: &mut Ui| {
-                        let mut name = RichText::new(&row.name).strong().size(16.);
-                        if active == Some(i) {
-                            name = name.color(accent(ui));
-                        }
-                        ui.add(Label::new(name).truncate()).on_hover_text(&row.name);
-                        let detail = [&row.artist, &row.album]
-                            .into_iter()
-                            .filter(|x| !x.is_empty())
-                            .map(String::as_str)
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                        let mut sub = format!(
-                            "{}   {}",
-                            row.platform(),
-                            library::clock(row.duration * 1000)
-                        );
-                        if !detail.is_empty() {
-                            sub.push_str(&format!("   {detail}"));
-                        }
-                        muted(ui, &sub).on_hover_text(sub);
-                    };
+                    let mut selected = false;
                     let mut controls = |ui: &mut Ui| {
                         if ui
                             .add_enabled(
@@ -444,21 +514,25 @@ impl Panel {
                         }
                     };
                     if narrow {
-                        info(ui);
+                        selected = row.summary(ui, active == Some(i), playable && !busy);
                         ui.horizontal(controls);
                     } else {
                         ui.horizontal(|ui| {
                             let w = ui.available_width() - 172.;
                             ui.allocate_ui_with_layout(
-                                vec2(w, 44.),
+                                vec2(w, 54.),
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
                                     ui.set_width(w);
-                                    info(ui);
+                                    selected =
+                                        row.summary(ui, active == Some(i), playable && !busy);
                                 },
                             );
                             controls(ui);
                         });
+                    }
+                    if selected {
+                        action = Some(Action::Play(i));
                     }
                 });
                 if i + 1 < data.items.len() {
@@ -473,15 +547,20 @@ impl Panel {
 impl Music {
     pub(super) fn catalog_shortcut(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            let edit = ui.add(
-                TextEdit::singleline(&mut *self.home_lookup)
-                    .char_limit(72)
-                    .hint_text("搜索各平台的歌曲、歌手或专辑")
-                    .desired_width((ui.available_width() - 140.).clamp(114., 550.))
-                    .margin(vec2(12., 9.)),
+            let width = (ui.available_width() - 116.).clamp(114., 760.);
+            let edit = search_box(
+                ui,
+                ("music.home.lookup", self.view.value()),
+                &mut self.home_lookup,
+                if width >= 288. {
+                    "搜索各平台的歌曲、歌手或专辑"
+                } else {
+                    "歌名、歌手或专辑"
+                },
+                width,
+                72,
             );
-            let enter = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if primary(ui, "找歌下载").clicked() || enter {
+            if primary(ui, "找歌下载").clicked() || edit.submitted {
                 let mut panel = Panel::new(true);
                 panel.query = std::mem::take(&mut self.home_lookup);
                 panel.pending = !panel.query.trim().is_empty();

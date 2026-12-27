@@ -1,6 +1,5 @@
-//! Desktop music landing page. The two featured sources keep the same order,
-//! colors and meaning as the phone. Generated illustrations are used only
-//! when a real cover is unavailable.
+//! Desktop music landing page. Keep a compact browse shelf above the fold
+//! and use local illustrations only when a real cover is unavailable.
 use super::{netease::CloudItem, tasks::Pick, views::*, *};
 use egui::{
     pos2, vec2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
@@ -128,7 +127,7 @@ pub(super) fn feature_background(p: &Painter, r: Rect, left: bool, dark: bool) -
             Color::from_white_alpha(28),
         ),
     };
-    gradient(p, r, 19., a, b);
+    gradient(p, r, 12., a, b);
     let center = r.right_top() + vec2(-9., 9.);
     for i in 0..=5 {
         let radius = h * (0.17 + 0.081 * i as f32);
@@ -209,8 +208,9 @@ fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureH
             (1.8, sub),
         ));
     }
-    keyline(&p, r, 19, fg, hit.hovered() || hit.has_focus());
-    hit.clicked()
+    keyline(&p, r, 12, fg, hit.hovered() || hit.has_focus());
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 #[derive(Clone, Copy)]
@@ -248,14 +248,11 @@ fn shortcut(ui: &mut Ui, kind: Quick, sub: &str) -> bool {
             },
         ),
     };
-    let (r, hit) = tap(ui, 71., title);
+    let (r, hit) = tap(ui, 62., title);
     let p = ui.painter_at(r);
-    let bg = if ui.visuals().dark_mode {
-        rgb(39, 47, 57)
-    } else {
-        Color::WHITE
-    };
-    p.rect_filled(r, 15, bg);
+    let bg = ui.visuals().window_fill;
+    p.rect_filled(r, 10, bg);
+    p.rect_stroke(r, 10, ui.visuals().window_stroke, StrokeKind::Inside);
     let tight = r.width() < 180.;
     let c = pos2(r.left() + if tight { 21. } else { 31. }, r.center().y);
     if !tight {
@@ -335,8 +332,9 @@ fn shortcut(ui: &mut Ui, kind: Quick, sub: &str) -> bool {
         color,
         sub,
     );
-    keyline(&p, r, 15, color, hit.hovered() || hit.has_focus());
-    hit.clicked()
+    keyline(&p, r, 10, color, hit.hovered() || hit.has_focus());
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 pub(super) fn disc(p: &Painter, c: Pos2, edge: f32) {
@@ -587,12 +585,8 @@ impl Music {
         let draw = width > 395.;
         let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let p = ui.painter_at(r);
-        let bg = if ui.visuals().dark_mode {
-            rgb(39, 47, 57)
-        } else {
-            Color::WHITE
-        };
-        p.rect_filled(r, 18, bg);
+        p.rect_filled(r, 11, ui.visuals().window_fill);
+        p.rect_stroke(r, 11, ui.visuals().window_stroke, StrokeKind::Inside);
         let edge = (height * 0.65).min(width * 0.195);
         let center = r.center();
         let x = if draw {
@@ -645,7 +639,7 @@ impl Music {
             },
         );
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
-            keyline(&p, r, 18, accent(ui), true);
+            keyline(&p, r, 11, accent(ui), true);
         }
     }
 
@@ -660,15 +654,15 @@ impl Music {
         self.tasks.dropped(dropped);
     }
 
-    pub(super) fn home(&mut self, ui: &mut Ui) {
+    pub(super) fn home(&mut self, ui: &mut Ui, split: bool) {
         self.dropped_files(ui);
-        let h = (ui.available_width() * 0.207).clamp(127., 178.);
+        self.catalog_shortcut(ui);
+        let h = (ui.available_width() * 0.155).clamp(112., 150.);
         crate::scroll::vertical()
             .id_salt(("music.home", self.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(13., 14.);
-                self.catalog_shortcut(ui);
+                ui.spacing_mut().item_spacing = vec2(13., 12.);
                 let items = self.cloud_items();
                 let entry = self.heart(&items);
                 let status = entry
@@ -709,69 +703,66 @@ impl Music {
                         }
                     });
                 }
-                let list = if items.is_empty() {
-                    "链接或编号".to_string()
-                } else {
-                    format!("{} 张歌单", items.len())
-                };
-                let waiting = self.incoming.pending.len();
-                let sync = if waiting == 0 {
-                    "队列与进度".to_string()
-                } else {
-                    format!("{waiting} 条待确认")
-                };
-                let shortcuts = [
-                    (Quick::Library, list, Tab::Cloud),
-                    (
-                        Quick::Bookmark,
-                        format!("{} 张歌单", self.db.playlists.len()),
-                        Tab::Lists,
-                    ),
-                    (Quick::Downloads, "本机离线副本".into(), Tab::Offline),
-                    (Quick::Handoff, sync, Tab::Handoff),
-                ];
-                let cols: usize = if available_width >= 760. {
-                    4
-                } else if available_width >= 304. {
-                    2
-                } else {
-                    1
-                };
-                let gap = 12.;
-                let cell = ((available_width - gap * (cols.saturating_sub(1)) as f32)
-                    / cols as f32)
-                    .max(1.);
-                let mut click = None;
-                for (row, chunk) in shortcuts.chunks(cols).enumerate() {
-                    ui.push_id(("music.shortcuts", row), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for (kind, sub, dest) in chunk {
-                                ui.allocate_ui_with_layout(
-                                    vec2(cell, 71.),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.set_width(cell);
-                                        if shortcut(ui, *kind, sub) {
-                                            click = Some(dest.clone());
-                                        }
-                                    },
-                                );
-                            }
+                if !split {
+                    let list = if items.is_empty() {
+                        "链接或编号".to_string()
+                    } else {
+                        format!("{} 张歌单", items.len())
+                    };
+                    let waiting = self.incoming.pending.len();
+                    let sync = if waiting == 0 {
+                        "队列与进度".to_string()
+                    } else {
+                        format!("{waiting} 条待确认")
+                    };
+                    let shortcuts = [
+                        (Quick::Library, list, Tab::Cloud),
+                        (
+                            Quick::Bookmark,
+                            format!("{} 张歌单", self.db.playlists.len()),
+                            Tab::Lists,
+                        ),
+                        (Quick::Downloads, "本机离线副本".into(), Tab::Offline),
+                        (Quick::Handoff, sync, Tab::Handoff),
+                    ];
+                    let cols: usize = if available_width >= 760. {
+                        4
+                    } else if available_width >= 304. {
+                        2
+                    } else {
+                        1
+                    };
+                    let gap = 12.;
+                    let cell = ((available_width - gap * (cols.saturating_sub(1)) as f32)
+                        / cols as f32)
+                        .max(1.);
+                    let mut click = None;
+                    for (row, chunk) in shortcuts.chunks(cols).enumerate() {
+                        ui.push_id(("music.shortcuts", row), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for (kind, sub, dest) in chunk {
+                                    ui.allocate_ui_with_layout(
+                                        vec2(cell, 62.),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_width(cell);
+                                            if shortcut(ui, *kind, sub) {
+                                                click = Some(dest.clone());
+                                            }
+                                        },
+                                    );
+                                }
+                            });
                         });
-                    });
-                }
-                if let Some(dest) = click {
-                    self.go(dest);
+                    }
+                    if let Some(dest) = click {
+                        self.go(dest);
+                    }
                 }
                 ui.spacing_mut().item_spacing = vec2(9., 7.);
                 if self.db.tracks.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        muted(ui, "可在「本机」添加音乐文件，或直接拖到这里。");
-                        if link(ui, "本地音乐").clicked() {
-                            self.go(Tab::Local);
-                        }
-                    });
+                    self.local_card(ui, if split { 186. } else { 146. });
                     return;
                 }
                 let recent = self.db.recent(false);

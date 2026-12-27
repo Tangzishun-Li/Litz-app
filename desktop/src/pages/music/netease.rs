@@ -500,95 +500,107 @@ impl Music {
             ui.add_enabled_ui(!checking, |ui| self.cloud_open_ui(ui, cx.store));
             return;
         }
+        let busy = self.cloud.busy();
+        let width = ui.available_width();
+        let mut refresh = false;
+        let mut pending_open: Option<String> = None;
+        let mut go: Option<Tab> = None;
+        let mut set_heart: Option<String> = None;
+        let mut navigate_devices = false;
+
+        let items = self.cloud_items();
+        let heart = self.heart_target(&items);
+        let heart_local_id = match &heart {
+            Some(HeartTarget::Local(item)) => Some(item.id.as_str()),
+            _ => None,
+        };
+        let loading_lists = self.cloud.loading_lists();
+        let bound = self.cloud.has_identity();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.x = 9.;
+            ui.label(RichText::new("网易云歌单").size(22.).strong());
+            if width >= 720. {
+                muted(ui, format!("{} 张", items.len() + self.cloud.entries.len()));
+            }
+            if let Some(target) = &heart {
+                if ui
+                    .add_enabled(
+                        !busy || matches!(target, HeartTarget::Local(_)),
+                        filter_button(ui, "我喜欢的音乐", true),
+                    )
+                    .clicked()
+                {
+                    match target {
+                        HeartTarget::Local(item) => go = Some(item.destination.clone()),
+                        HeartTarget::Bound(entry) => pending_open = Some(entry.key.clone()),
+                    }
+                }
+            }
+            if ui
+                .add_enabled(!busy, filter_button(ui, "找歌下载", false))
+                .clicked()
+            {
+                self.cloud.catalog = Some(catalog::Panel::new(false));
+            }
+            if bound {
+                refresh = ui
+                    .add_enabled(!busy, filter_button(ui, "刷新", false))
+                    .on_hover_text("重新读取已绑定歌单")
+                    .clicked();
+            } else {
+                navigate_devices = ui
+                    .add(filter_button(ui, "连接设备", false))
+                    .on_hover_text(netease_cloud::NO_AUTH)
+                    .clicked();
+            }
+            if loading_lists {
+                ui.spinner().on_hover_text("正在读取已绑定歌单");
+            }
+        });
+        if let Some(message) = self.cloud.message.filter(|&m| m != netease_cloud::NO_AUTH) {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.spacing_mut().button_padding.x = 9.;
+            search_box(
+                ui,
+                ("music.cloud.query", self.cloud.view.value()),
+                &mut self.cloud.query,
+                "搜索歌单名称",
+                if width < 550. {
+                    width
+                } else {
+                    (width - 256.).min(456.)
+                },
+                80,
+            );
+            for filter in [CloudFilter::All, CloudFilter::Bound, CloudFilter::Local] {
+                if ui
+                    .add(filter_button(
+                        ui,
+                        filter.label(),
+                        self.cloud.filter == filter,
+                    ))
+                    .clicked()
+                {
+                    self.cloud.filter = filter;
+                }
+            }
+        });
+
+        // Keep search and filters accessible while scrolling a large wall.
+        // The expandable import tools can be taller than a compact window.
         crate::scroll::vertical()
-            .id_salt(("music.cloud", self.cloud.view.value()))
+            .id_salt((
+                "music.cloud",
+                self.cloud.view.value(),
+                self.cloud.filter.label(),
+                &self.cloud.query,
+            ))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let busy = self.cloud.busy();
-                let width = ui.available_width();
-                let mut refresh = false;
-                let mut pending_open: Option<String> = None;
-                let mut go: Option<Tab> = None;
-                let mut set_heart: Option<String> = None;
-                let mut navigate_devices = false;
-
-                let items = self.cloud_items();
-                let heart = self.heart_target(&items);
-                let heart_local_id = match &heart {
-                    Some(HeartTarget::Local(item)) => Some(item.id.as_str()),
-                    _ => None,
-                };
-                let loading_lists = self.cloud.loading_lists();
-                let bound = self.cloud.has_identity();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("网易云歌单").size(22.).strong());
-                    if let Some(target) = &heart {
-                        if ui
-                            .add_enabled(
-                                !busy || matches!(target, HeartTarget::Local(_)),
-                                filter_button(ui, "我喜欢的音乐", true),
-                            )
-                            .clicked()
-                        {
-                            match target {
-                                HeartTarget::Local(item) => go = Some(item.destination.clone()),
-                                HeartTarget::Bound(entry) => pending_open = Some(entry.key.clone()),
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(!busy, filter_button(ui, "找歌下载", false))
-                        .clicked()
-                    {
-                        self.cloud.catalog = Some(catalog::Panel::new(false));
-                    }
-                    if bound {
-                        refresh = ui
-                            .add_enabled(!busy, filter_button(ui, "刷新", false))
-                            .on_hover_text("重新读取已绑定歌单")
-                            .clicked();
-                    } else {
-                        navigate_devices = ui
-                            .add(filter_button(ui, "连接设备", false))
-                            .on_hover_text(netease_cloud::NO_AUTH)
-                            .clicked();
-                    }
-                    if loading_lists {
-                        ui.spinner().on_hover_text("正在读取已绑定歌单");
-                    }
-                });
-                if let Some(message) = self.cloud.message.filter(|&m| m != netease_cloud::NO_AUTH) {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
-                }
-
-                ui.add_space(4.);
-                ui.horizontal_wrapped(|ui| {
-                    search_box(
-                        ui,
-                        ("music.cloud.query", self.cloud.view.value()),
-                        &mut self.cloud.query,
-                        "搜索歌单名称",
-                        if width < 550. {
-                            width
-                        } else {
-                            (width - 256.).min(380.)
-                        },
-                        80,
-                    );
-                    for filter in [CloudFilter::All, CloudFilter::Bound, CloudFilter::Local] {
-                        if ui
-                            .add(filter_button(
-                                ui,
-                                filter.label(),
-                                self.cloud.filter == filter,
-                            ))
-                            .clicked()
-                        {
-                            self.cloud.filter = filter;
-                        }
-                    }
-                });
-
                 let tools_title = if self.share.busy() {
                     "导入与工具 · 正在读取公开歌单…"
                 } else {
@@ -704,7 +716,7 @@ impl Music {
                         });
                     }
                 }
-                let (cols, cell) = cloud_wall_grid(width, cards.len());
+                let (cols, cell) = cloud_wall_grid(ui.available_width(), cards.len());
                 if cards.is_empty() && loading_lists && filter != CloudFilter::Local {
                     muted(ui, "正在读取已绑定歌单…");
                 } else if cards.is_empty() {
