@@ -23,5 +23,6 @@
 !monitor_node.py
 !manage.py
 !feeds.py
+!radar_feedback.py
 !library_store.py
 !ops.py
