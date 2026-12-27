@@ -393,6 +393,10 @@ class GalleryTest {
                 ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("添加收藏").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithTag("interests-desk").assertIsDisplayed()
                 ui.onNodeWithText("收藏夹").assertDoesNotExist()
+                ui.onNodeWithText("GitHub Stars").assertHasClickAction()
+                ui.onNodeWithText("按加星时间同步公开项目").assertDoesNotExist()
+                ui.onNodeWithText("从 GitHub 星标", substring = true).assertDoesNotExist()
+                ui.onNodeWithText("把项目、视频和笔记", substring = true).assertDoesNotExist()
             }
             if (screen == Destination.BOOKS) {
                 ui.onNodeWithTag("shelf-header").assertIsDisplayed()

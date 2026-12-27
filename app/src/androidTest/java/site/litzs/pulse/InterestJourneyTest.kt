@@ -140,7 +140,7 @@ class InterestJourneyTest {
         tap("发现")
         waitFor(hasText("搜索 GitHub"))
         tap("动态")
-        waitFor(hasText("把发版留在这里"))
+        waitFor(hasText("暂无版本动态"))
         val inFlight = kotlinx.coroutines.Job()
         InterestSessions.register(inFlight)
         runBlocking { Part.INTERESTS.change(c, false) }

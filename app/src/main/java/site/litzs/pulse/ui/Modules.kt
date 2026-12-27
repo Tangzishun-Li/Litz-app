@@ -1,6 +1,7 @@
 package site.litzs.pulse.ui
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -103,9 +104,10 @@ internal object ModuleLayout {
     }
     fun restore(c: Context, value: String, record: String? = null) {
         val names = slots(value) ?: defaults.map { it.name }
-        val edit = c.getSharedPreferences("sections_v3", 0).edit().putString("dock", names.joinToString(","))
-        if (decodeRing(value, record) != null) edit.putString(RING, record) else edit.remove(RING)
-        edit.apply()
+        c.getSharedPreferences("sections_v3", 0).edit {
+            putString("dock", names.joinToString(","))
+            if (decodeRing(value, record) != null) putString(RING, record) else remove(RING)
+        }
         Part.revision.update { it + 1 }
     }
     fun saved(c:Context) = parse(c.getSharedPreferences("sections_v3",0).getString("dock",null))
