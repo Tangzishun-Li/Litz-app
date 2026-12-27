@@ -25,13 +25,13 @@ internal fun DiscoverShelf(state: InterestDeskState, index: EntryIndex, openRss:
     val results = state.found
     LazyColumn(Modifier.fillMaxSize(), contentPadding = bottom, verticalArrangement = pageSpacing) {
         item {
-            Shortcut(Mark.NOTE, "GitHub 项目雷达", "读取本机 RSS 已缓存的每日简报图文推荐；未缓存或账号不匹配时打开 RSS") {
+            Shortcut(Mark.NOTE, "GitHub 项目雷达") {
                 state.openBrief(openRss)
             }
         }
         item {
             Section("探索开源项目")
-            Small("仅在点搜索时将关键词发给 GitHub。不会附带你的收藏、备注或兴趣分析。", lines = 3)
+            Small("仅向 GitHub 发送搜索词，不修改 Star。", lines = 3)
         }
         item {
             OutlinedTextField(state.search, { state.search = it.take(100) },
@@ -58,11 +58,9 @@ internal fun DiscoverShelf(state: InterestDeskState, index: EntryIndex, openRss:
             Button(onClick = state::discover, modifier = Modifier.fillMaxWidth(),
                 enabled = state.search.isNotBlank() && state.busy.isEmpty()) { Text("搜索 GitHub") }
         }
-        if (results == null) {
-            item { Notice("选择一个关键词，找到喜欢的仓库后可以收藏到本机、追踪正式版本。不会修改 GitHub 上的 Star。") }
-        } else {
+        if (results != null) {
             item { Section(state.foundLabel) }
-            if (results.isEmpty()) item { Small("没有匹配项目，换个关键词试试。") }
+            if (results.isEmpty()) item { Small("没有匹配的项目") }
             items(results.distinctBy { it.key }, key = { it.key }) { item ->
                 val previous = index.find(item)
                 KeepsakeTile(item, listOfNotNull(item.language.takeIf(String::isNotEmpty), "${item.stars} Stars",
@@ -82,12 +80,12 @@ internal fun NewsShelf(state: InterestDeskState, cabinet: Cabinet) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = bottom, verticalArrangement = pageSpacing) {
         if (watched.isEmpty()) {
             item {
-                AtlasCover("把发版留在这里", "打开一个 GitHub 项目，开启“跟踪正式版本”。", "去发现") {
+                AtlasCover("暂无版本动态", "去发现") {
                     state.shelf = Shelf.EXPLORE
                 }
             }
             if (cabinet.entries.any { it.origin == Origin.GITHUB })
-                item { Shortcut(Mark.BOOKMARK, "从收藏中挑选", "查看已保存的仓库") {
+                item { Shortcut(Mark.BOOKMARK, "从收藏中挑选") {
                     state.browse(Browse(origin = Origin.GITHUB))
                 } }
         } else {
@@ -153,7 +151,7 @@ internal fun YearsShelf(state: InterestDeskState, gallery: Gallery) {
                         }
                     }
                 }
-                Small("按收藏日期  ·  点柱形查看月份", Cloud, lines = 2)
+                Small("按收藏日期", Cloud, lines = 2)
                 MonthChart(values, year) { month ->
                     state.browse(Browse(year = month.year, month = month.monthValue, excludedThemes = cabinet.hidden))
                 }

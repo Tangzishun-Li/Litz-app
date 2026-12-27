@@ -93,7 +93,8 @@ internal fun InterestDesk(
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val cabinet = gallery.atlas.active
-            Strong("${cabinet.name}  ·  ${cabinet.entries.size} 条收藏", 15, modifier = Modifier.weight(1f))
+            val space = if (cabinet.entries.isEmpty()) cabinet.name else "${cabinet.name}  ·  ${cabinet.entries.size} 条收藏"
+            Strong(space, 15, modifier = Modifier.weight(1f))
             Tool(Mark.CLOCK, "来源与空间", Plum, SoftPlum) {
                 model.hint("")
                 model.overlay = Overlay.REPORT
@@ -176,17 +177,16 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery, plan: (() -> 
     LazyColumn(Modifier.fillMaxSize().testTag("interest-list"), state = list,
         contentPadding = PaddingValues(bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (plan != null && filter == Browse()) item {
-            Shortcut(Mark.EDIT, "选题工作台", "从 GitHub 星标和项目雷达挑选下期内容", Tide, SoftSea, click = plan)
+            Shortcut(Mark.EDIT, "选题工作台", tint = Tide, fill = SoftSea, click = plan)
         }
         if (cabinet.entries.isEmpty()) {
             item {
-                AtlasCover("从一条收藏开始", "把项目、视频和笔记放进同一段记忆", "开始导入") { model.openAdd() }
+                AtlasCover("从一条收藏开始", "开始导入") { model.openAdd() }
             }
             item { Section("选择来源") }
-            item { Shortcut(Mark.GRID, "GitHub Stars", "按加星时间同步公开项目", Lime, SoftBlue) { model.openAdd(1) } }
-            item { Shortcut(Mark.PLAY, "B 站收藏", "读取公开收藏夹，或导入自己的文件", Tide, SoftSea) { model.openAdd(2) } }
-            item { Shortcut(Mark.NOTE, "小红书与分享", "粘贴笔记、视频或仓库链接", Copper, SoftOrange) { model.openAdd() } }
-            item { Small("只有点选公开查询才会联网。分享和清单先在本机预览，确认后保存。", lines = 3) }
+            item { Shortcut(Mark.GRID, "GitHub Stars", tint = Lime, fill = SoftBlue) { model.openAdd(1) } }
+            item { Shortcut(Mark.PLAY, "B 站收藏", tint = Tide, fill = SoftSea) { model.openAdd(2) } }
+            item { Shortcut(Mark.NOTE, "小红书与分享", tint = Copper, fill = SoftOrange) { model.openAdd() } }
             return@LazyColumn
         }
         item {
@@ -229,7 +229,7 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery, plan: (() -> 
             }
         }
         item { Section("${rows.size} 条收藏", "管理来源") { model.overlay = Overlay.REPORT } }
-        if (rows.isEmpty()) item { Notice("没有匹配的收藏。可以清除筛选，或试试作者、仓库名和收藏夹名称。") }
+        if (rows.isEmpty()) item { Notice("没有匹配的收藏") }
         items(rows, key = { it.key }) { item ->
             KeepsakeTile(item) {
                 focus.clearFocus()
@@ -265,13 +265,12 @@ internal fun KeepsakeTile(item: Keepsake, caption: String? = null, click: () -> 
 
 /** A hand-drawn stack of index cards for the collection, discovery and history headers. */
 @Composable
-internal fun AtlasCover(title: String, subtitle: String, action: String, click: () -> Unit) {
+internal fun AtlasCover(title: String, action: String, click: () -> Unit) {
     PanelBox(color = Navy, pad = 18, click = click) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Strong(title, 21, Panel, lines = 2)
-                Small(subtitle, Cloud, lines = 4)
                 Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Strong(action, 14, Foam)
                     Glyph(Mark.NEXT, Foam, 15.dp)
