@@ -16,12 +16,14 @@ import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.matchesReaderTitle
+import site.litzs.pulse.rss.readerTitle
 import site.litzs.pulse.widget.RefreshPlan
 import site.litzs.pulse.widget.SourceSchedule
 import site.litzs.pulse.widget.PlanEditor
 
 internal fun feedMatches(f: Feed, category: String, query: String, filter: String): Boolean =
-    (category.contains(query.trim(), true) || f.title.contains(query.trim(), true)) &&
+    (category.contains(query.trim(), true) || f.matchesReaderTitle(query.trim())) &&
         when (filter) {
             "有未读" -> (f.unread ?: 0) > 0
             "异常" -> f.errors > 0 && !f.disabled
@@ -608,7 +610,7 @@ private fun FeedDesk(
                         }
                     }
                     items(failed, key = { "failure-" + it.id }) { f ->
-                        Shortcut(Mark.ALERT, f.title, sourceProblem(f.failureCode), Copper, SoftOrange) {
+                        Shortcut(Mark.ALERT, f.readerTitle, sourceProblem(f.failureCode), Copper, SoftOrange) {
                             chosen = f.id
                         }
                     }
@@ -699,7 +701,7 @@ private fun FeedDesk(
                 }
                 if (!folded) items(entries, key = { it.id }) { feed ->
                     val warning = feed.errors > 0 && !feed.disabled
-                    Shortcut(if (feed.kind == "rss") Mark.RSS else Mark.PLAY, feed.title,
+                    Shortcut(if (feed.kind == "rss") Mark.RSS else Mark.PLAY, feed.readerTitle,
                         feed.status(scheduled[feed.id]), if (warning) Copper else if (feed.disabled) Quiet else Lime,
                         if (warning) SoftOrange else if (feed.disabled) Paper else SoftBlue,
                         feed.unread?.toString() ?: "—") { chosen = feed.id }

@@ -358,8 +358,8 @@ internal object ReaderCards {
                 val row = detailed.optJSONObject(i)
                 if (row == null) ReaderCardLine(detailed.optString(i))
                 else ReaderCardLine(
-                    row.optString("title"),
-                    row.optString("source"),
+                    BriefSource.articleLabel(row.optString("source"), row.optString("title")),
+                    BriefSource.displayTitle(row.optString("source")),
                     if (row.has("unread")) row.optBoolean("unread") else null,
                     row.optLong("published", 0L),
                     row.optString("token"),
@@ -390,7 +390,8 @@ internal object ReaderCards {
         val title = p.getString("title", null) ?: (when (choice.mode) {
             ViewMode.Unread -> "未读"; ViewMode.All -> "全部"; ViewMode.Stars -> "星标"; ViewMode.Marked -> "标记"
         } + " " + count)
-        val scope = p.getString("scope", "").orEmpty()
+        val rawScope = p.getString("scope", "").orEmpty()
+        val scope = if (choice.source == null) rawScope else BriefSource.displayTitle(rawScope)
         val syncedAt = p.getLong("syncedAt", 0L)
         val plan = ReaderSchedule.plan(c, who)
         val syncMode = when {

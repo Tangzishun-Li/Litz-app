@@ -232,9 +232,9 @@ internal fun ReaderInbox(
         (filter.source != null || filter.mode == ViewMode.Unread)
     val hint = when {
         !allowEnd -> null
-        markAtEnd && nextFeed != null -> "确认已读并前往「" + nextFeed.title + "」"
+        markAtEnd && nextFeed != null -> "确认已读并前往「" + nextFeed.readerTitle + "」"
         markAtEnd -> "确认已读"
-        nextFeed != null -> "切换到「" + nextFeed.title + "」"
+        nextFeed != null -> "切换到「" + nextFeed.readerTitle + "」"
         else -> null
     }
     fun advance() {
@@ -250,7 +250,7 @@ internal fun ReaderInbox(
         3 -> "阅读设置"
         else -> if (brief) "本机简报" else "最新文章"
     }
-    val filterTitle = shelf.directory.feeds.find { it.id == filter.source }?.title
+    val filterTitle = shelf.directory.feeds.find { it.id == filter.source }?.readerTitle
         ?: shelf.directory.categories.find { it.id == filter.folder }?.title
         ?: if (filter.source != null || filter.folder != null) "原订阅" else "所有订阅"
     fun reset() {

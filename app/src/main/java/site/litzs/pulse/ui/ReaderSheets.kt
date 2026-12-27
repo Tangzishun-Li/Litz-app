@@ -58,7 +58,7 @@ internal fun ReaderSources(
             }
             for (category in shelf.directory.categories) {
                 val feeds = folders[category.id].orEmpty().filter {
-                    it.title.contains(term.trim(), true) || category.title.contains(term.trim(), true)
+                    it.matchesReaderTitle(term.trim()) || category.title.contains(term.trim(), true)
                 }
                 if (feeds.isEmpty()) continue
                 item(key = "folder-" + category.id) {
@@ -73,7 +73,7 @@ internal fun ReaderSources(
                     Row(Modifier.fillMaxWidth().clickable {
                         choose(filter.copy(source = source.id, folder = null, kind = null))
                     }.padding(horizontal = 18.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Strong(source.title, 15, if (source.id == filter.source) Tide else Print, Modifier.weight(1f))
+                        Strong(source.readerTitle, 15, if (source.id == filter.source) Tide else Print, Modifier.weight(1f))
                         Small((counts[source.id] ?: 0).toString() + " 篇")
                         Glyph(Mark.NEXT, Quiet, 16.dp)
                     }
@@ -90,10 +90,10 @@ internal fun StoryMenu(
     val entry = row.entry
     var feedback by remember { mutableStateOf<Boolean?>(null) }
     val vote = shelf.votes.find { it.articleId == entry.id }
-    LibrarySheet("文章操作", close, row.source) {
+    LibrarySheet("文章操作", close, row.sourceLabel) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Strong(entry.title, 19, lines = 3)
+            Strong(row.articleLabel, 19, lines = 3)
             if (actions.session.writable) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton({ actions.toggle(row, SwipeAction.Read); close() }, Modifier.weight(1f)) {
@@ -135,7 +135,7 @@ internal fun StoryMenu(
             }
             HorizontalDivider(color = Line)
             Section("来源分区", "查看此源") { source() }
-            Small(row.source + " · 单篇选择优先，来源设置只影响本机。", lines = 3)
+            Small(row.sourceLabel + " · 单篇选择优先，来源设置只影响本机。", lines = 3)
             Options(listOf("自动") + Kind.entries.map { it.label }, (shelf.assigned[entry.feed]?.ordinal ?: -1) + 1) { i ->
                 actions.work { assign(entry.feed, Kind.entries.getOrNull(i - 1)) }
             }
@@ -221,8 +221,8 @@ internal fun ReaderOutbox(rows: List<Story>, actions: ReaderActions, close: () -
                         verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(entry.id in chosen, { toggle() }, Modifier.semantics { contentDescription = "选择文章" })
                         Column(Modifier.weight(1f)) {
-                            Strong(entry.title, lines = 2)
-                            Small(row.source + (if (entry.unread) " · 未读" else " · 已读") +
+                            Strong(row.articleLabel, lines = 2)
+                            Small(row.sourceLabel + (if (entry.unread) " · 未读" else " · 已读") +
                                 if (entry.starred) " · 星标" else " · 无星标")
                         }
                         TextButton({ discard = row }, enabled = actions.updating == null) { Text("放弃") }

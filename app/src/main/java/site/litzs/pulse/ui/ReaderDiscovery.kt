@@ -317,8 +317,8 @@ private fun RemoteBrief(shelf: ReaderShelf, session: ReaderSession) {
             if (result.items.isEmpty()) Notice("助手暂时没有可展示的内容。")
             for (story in result.items) {
                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
-                Small((if (story.outside) "订阅之外 · " else "") + story.source, Tide)
-                Strong(story.title, 17, lines = 3)
+                Small((if (story.outside) "订阅之外 · " else "") + BriefSource.displayTitle(story.source), Tide)
+                Strong(BriefSource.articleLabel(story.source, story.title), 17, lines = 3)
                 Small(story.summary, Print, lines = 8)
                 TextButton({
                     try { c.startActivity(Intent(Intent.ACTION_VIEW, story.link.toUri())) }

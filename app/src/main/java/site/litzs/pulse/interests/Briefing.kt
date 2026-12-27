@@ -503,7 +503,7 @@ private fun plainHeading(line: String): Pair<String, BriefSectionKind>? {
     if (kind == BriefSectionKind.OTHER && !markdown) return null
     if (!markdown && !bracketed && !symbolStart) {
         val canonical = value.length <= 36 &&
-            listOf("最近在升温", "值得早发现", "中国大陆实用项目").any { it in value } &&
+            listOf("最近在升温", "仓库正在升温", "值得早发现", "中国大陆实用项目").any { it in value } &&
             value.none { it in "。！？.?!" }
         if (!canonical) return null
     }

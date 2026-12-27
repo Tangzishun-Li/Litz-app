@@ -3608,7 +3608,7 @@ class RssWorkflowTest {
             awaitText("合成 GitHub 日报")
             ui.onNodeWithText("合成 GitHub 日报").performClick()
             awaitTag("brief-page")
-            awaitText("本期图文推荐")
+            awaitTag("brief-all-head")
             ui.waitUntil(8_000) {
                 val db = android.database.sqlite.SQLiteDatabase.openDatabase(
                     readerDatabase(c, source.account).path, null,
@@ -3620,7 +3620,7 @@ class RssWorkflowTest {
                     db.close()
                 }
             }
-            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            ui.onNodeWithTag("brief-name").assertTextEquals("GitHub 仓库发现").assertIsDisplayed()
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithText("🔥 最近在升温").fetchSemanticsNodes().isNotEmpty() &&
@@ -3716,16 +3716,16 @@ class RssWorkflowTest {
             ui.onNodeWithTag("interests-desk").assertIsDisplayed()
             awaitText("发现")
             ui.onNodeWithText("发现").performClick()
-            awaitText("GitHub 项目雷达")
+            awaitText("GitHub 仓库发现")
             ui.waitUntil(5_000) { ui.onAllNodesWithText("整理本机收藏").fetchSemanticsNodes().isEmpty() }
-            ui.onNodeWithText("GitHub 项目雷达").performClick()
+            ui.onNodeWithText("GitHub 仓库发现").performClick()
             awaitTag("brief-page")
-            awaitText("本期图文推荐")
-            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            awaitTag("brief-all-head")
+            ui.onNodeWithTag("brief-name").assertTextEquals("GitHub 仓库发现").assertIsDisplayed()
             ui.onNodeWithContentDescription("返回").performClick()
             awaitTag("brief-page", false)
             ReaderSchedule.changed(c, "d".repeat(64))
-            ui.onNodeWithText("GitHub 项目雷达").performClick()
+            ui.onNodeWithText("GitHub 仓库发现").performClick()
             ui.waitUntil(10_000) { fallback.get() == 1 }
             assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
         } finally {
@@ -3894,7 +3894,7 @@ class RssWorkflowTest {
         assertTrue(runCatching { local.rate(repo, 0) }.isFailure)
     }
 
-    @Test fun briefDeskUsesPicksOrderRefillUndoOriginalAndCachedMediaOnNarrowLargeText() {
+    @Test fun briefDeskKeepsEveryOriginalRowAcrossIgnoreUndoAndCachedMediaOnNarrowLargeText() {
         val account = "e".repeat(64)
         libraries.add(account)
         val vault = VaultSnapshot(c)
@@ -3926,18 +3926,7 @@ class RssWorkflowTest {
         val digest = BriefParser.parse(html, day, "narrow-brief")
         assertEquals(13, digest.items.size)
         val document = BriefDocument(account, 91L, "GitHub 项目雷达", "narrow-brief", "合成窄屏日报", day, digest)
-        val initial = planBrief(digest.items)
-        assertEquals(10, initial.picks.size)
-        assertEquals("example/hot-1", initial.picks[0].item.repo)
-        assertEquals("example/hot-2", initial.picks[1].item.repo)
-        val ignored = initial.picks[0]
-        val afterIgnore = planBrief(
-            digest.items,
-            state = BriefState().ignore(ignored.item, ignored.bucket, 1L),
-        )
-        assertEquals(10, afterIgnore.picks.size)
-        assertTrue(afterIgnore.picks.none { it.item.key == ignored.item.key })
-        assertTrue(afterIgnore.picks.any { it.item.repo == "example/china-3" })
+        val ignored = digest.items.first()
         cacheBriefImage(account, "https://images.invalid/q.png?w=640")
         cacheBriefImage(account, secondUrl)
         fun display(item: BriefItem) = if (item.kind == BriefItemKind.REPOSITORY) item.repo else item.title
@@ -3960,26 +3949,28 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(
                 ui.onAllNodesWithText("配额", substring = true).fetchSemanticsNodes().isEmpty() &&
                     ui.onAllNodesWithText("冷启动", substring = true).fetchSemanticsNodes().isEmpty() &&
                     ui.onAllNodesWithText("补齐", substring = true).fetchSemanticsNodes().isEmpty(),
             )
-            assertTrue("first screen keeps explanatory copy behind on-demand help",
-                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithText("本机精选", substring = true).assertDoesNotExist()
+            ui.onNodeWithTag("brief-all-back").assertDoesNotExist()
+            ui.onNodeWithTag("brief-quota").assertDoesNotExist()
             ui.onNodeWithTag("brief-all-head").assertExists()
-            ui.onNodeWithText("全部原刊 12 项", substring = true).assertExists()
-            ui.onNodeWithTag("brief-list").performScrollToIndex(12)
-            awaitTitle(11, "example/china-4")
-            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
-            ui.onNodeWithTag("brief-all-back").performScrollTo().performClick()
-            ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-quota").fetchSemanticsNodes().isNotEmpty() }
-            initial.picks.forEachIndexed { index, pick ->
+            ui.onNodeWithText("全部原刊 13 项", substring = true).assertExists()
+            digest.items.forEachIndexed { index, item ->
                 ui.onNodeWithTag("brief-list").performScrollToIndex(1 + index)
-                awaitTitle(index, display(pick.item))
+                awaitTitle(index, display(item))
             }
+            ui.onNodeWithTag("brief-directory").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-index").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("brief-index").performScrollToIndex(2)
+            ui.onNodeWithTag("brief-index-2").performScrollTo().performClick()
+            awaitTitle(2, "example/hot-1")
+            ui.onNodeWithTag("brief-summary-2").assertTextEquals("重复说明。")
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
             ui.waitUntil(8_000) {
@@ -3994,19 +3985,21 @@ class RssWorkflowTest {
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
-            ui.onNodeWithTag("brief-reason-0").assertExists()
+            ui.onNodeWithTag("brief-reason-0").assertDoesNotExist()
             ui.onNodeWithTag("brief-ignore-0").performScrollTo().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             assertEquals(
-                setOf(ignored.item.key),
+                setOf(ignored.key),
                 runBlocking { InterestVault(c).load().active.brief.ignored },
             )
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
-            awaitTitle(0, display(afterIgnore.picks[0].item))
+            awaitTitle(0, "example/hot-1")
             ui.onNodeWithTag("brief-title-0", useUnmergedTree = true).assertIsDisplayed()
-            ui.onNodeWithTag("brief-list").performScrollToIndex(10)
-            awaitTitle(9, display(afterIgnore.picks[9].item))
-            assertEquals("example/china-3", display(afterIgnore.picks[9].item))
+            ui.onNodeWithTag("brief-list").performScrollToIndex(3)
+            awaitTitle(2, "example/hot-1")
+            ui.onNodeWithTag("brief-summary-2").assertTextEquals("重复说明。")
+            ui.onNodeWithTag("brief-list").performScrollToIndex(13)
+            awaitTitle(12, "example/china-4")
             ui.onNodeWithTag("brief-undo").assertIsDisplayed().assertIsEnabled().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("已撤销刚才的收藏或忽略").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
@@ -4014,20 +4007,12 @@ class RssWorkflowTest {
             assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.isEmpty())
 
             ui.onNodeWithTag("brief-list").performScrollToIndex(0)
-            ui.onNodeWithTag("brief-all-open").performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
-            }
-            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
-            awaitTitle(0, "example/hot-1")
+            ui.onNodeWithText("全部原刊 13 项", substring = true).assertIsDisplayed()
+            ui.onNodeWithTag("brief-all-open").assertDoesNotExist()
             ui.onNodeWithTag("brief-list").performScrollToIndex(2)
             awaitTitle(1, "example/hot-2")
-            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
-            ui.onNodeWithTag("brief-all-back").performScrollTo().performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
-            }
-            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            ui.onNodeWithTag("brief-list").performScrollToIndex(13)
+            awaitTitle(12, "example/china-4")
         } finally {
             vault.restore()
             runBlocking { runCatching { InterestVault(c).load() } }
@@ -4059,18 +4044,10 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
-            ui.onNodeWithTag("brief-help").performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("插图沿用 RSS 阅读的图片开关", substring = true)
-                        .fetchSemanticsNodes().isNotEmpty()
-            }
-            ui.onNodeWithText("知道了").performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isEmpty()
-            }
+            ui.onNodeWithTag("brief-help").assertDoesNotExist()
+            ui.onNodeWithText("只在设备上计算", substring = true).assertDoesNotExist()
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
@@ -4141,7 +4118,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4207,7 +4184,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4279,7 +4256,7 @@ class RssWorkflowTest {
             ui.onNodeWithText("合成 GitHub 日报").performClick()
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitUntil(8_000) { lastOpened() == "brief-daily" }
             ui.onNodeWithContentDescription("返回").performClick()
@@ -4287,7 +4264,7 @@ class RssWorkflowTest {
             ui.runOnIdle { start.value = ReaderStart.Resume }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             assertEquals("brief-daily", lastOpened())
         } finally {
@@ -4365,7 +4342,7 @@ class RssWorkflowTest {
                 }
                 ui.waitUntil(8_000) {
                     ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                        ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                        ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
                 }
                 ui.onNodeWithTag("brief-list").performScrollToIndex(1)
                 ui.waitUntil(8_000) {
@@ -4436,7 +4413,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4490,7 +4467,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4545,7 +4522,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitUntil(12_000) {
                 runCatching { storedArticle(source.account, "brief-daily") }.getOrNull()
@@ -4598,7 +4575,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitForIdle()
             SystemClock.sleep(300)
@@ -4881,7 +4858,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty() &&
                     opened.get() == 1
             }
             ui.waitUntil(8_000) {
