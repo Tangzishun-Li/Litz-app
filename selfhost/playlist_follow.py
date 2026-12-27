@@ -16,6 +16,7 @@ from music_shelf import check, Problem
 PERIOD = 30 * 60
 RETRY = 5 * 60
 KEY = re.compile(r"[0-9a-f]{24}")
+STAMP = re.compile(r"[0-9a-f]{32}")
 NUMBER = re.compile(r"[1-9][0-9]{0,19}")
 QUEUE_LIMIT = 500
 FOLLOW_LIMIT = 50
@@ -94,7 +95,8 @@ def _view(key, scope, receiver, row, paused, epoch):
         return {"state": "authorize"}
     if not receiver:
         return {"state": "pair"}
-    result = dict(state="off", revision=_revision(key, scope, receiver, row, epoch), queuePaused=paused)
+    result = dict(state="off", revision=_revision(key, scope, receiver, row, epoch),
+                  queuePaused=paused, selective=bool(STAMP.fullmatch(scope)))
     if row and row["scope"] == scope and row["receiver"] == receiver:
         result.update(state="paused" if row["paused"] else "active")
         for field in ("checked", "success", "baseline", "added", "skipped", "pending", "issue"):
@@ -175,18 +177,34 @@ class Follows:
     def phone(self, data, *, authorize=None):
         key, op = data.get("key"), data.get("op")
         check(isinstance(key, str) and KEY.fullmatch(key))
-        check(op in ("state", "start", "check", "pause", "resume", "stop", "scan", "inspect", "repair"))
+        check(op in ("state", "start", "check", "pause", "resume", "stop", "scan",
+                     "inspect", "repair", "repair_selected"))
         fields = {"key", "op"}
         if op != "state":
             fields.add("revision")
-        if op == "repair":
+        # The large response is opt-in. Old phones cap ordinary follow
+        # responses at 512 KiB and must never receive the complete item list.
+        selective = op == "repair_selected" or (op == "inspect" and data.get("selective") is True)
+        if selective:
+            fields.add("scope")
+            check(isinstance(data.get("scope"), str) and STAMP.fullmatch(data["scope"]))
+            if op == "inspect":
+                fields.add("selective")
+        if op in ("repair", "repair_selected"):
             fields.add("proof")
-            check(isinstance(data.get("proof"), str) and re.fullmatch("[a-f0-9]{32}", data["proof"]))
+            check(isinstance(data.get("proof"), str) and STAMP.fullmatch(data["proof"]))
+        if op == "repair_selected":
+            fields.add("keys")
+            keys = data.get("keys")
+            check(isinstance(keys, list) and 1 <= len(keys) <= 100
+                  and all(isinstance(uid, str) and KEY.fullmatch(uid) for uid in keys)
+                  and len(set(keys)) == len(keys))
         check(set(data) == fields)
-        with self._state(key, authorize) as (c, _, _, view):
+        with self._state(key, authorize) as (c, scope, _, view):
             status = view()
             if op == "state":
                 return status
+            check(not selective or data["scope"] == scope, 409, "follow_changed")
             check(status.get("revision") and data["revision"] == status["revision"], 409, "follow_changed")
             state = status["state"]
             if op == "scan":
@@ -201,18 +219,19 @@ class Follows:
                 c.execute("UPDATE playlist_follows SET revision=?,paused=?,due=0 WHERE playlist=?",
                           (secrets.token_hex(16), op == "pause", key))
                 return view()
-            if op == "repair":
+            if op in ("repair", "repair_selected"):
                 check(state in ("off", "active") and status["catalog"]["usable"], 409, "backup_changed")
             elif op != "inspect":
                 check(state == ("off" if op == "start" else "active"), 409, "follow_changed")
             check(op == "inspect" or not status["queuePaused"], 409, "follow_paused")
         check(self.fetching.acquire(False), 409, "follow_busy")
         try:
-            return self._read(key, data["revision"], op, data.get("proof"), authorize=authorize)
+            return self._read(key, data["revision"], op, data.get("proof"), authorize=authorize,
+                              selective=selective, keys=data.get("keys"))
         finally:
             self.fetching.release()
 
-    def _read(self, key, revision, op="poll", proof=None, *, authorize=None):
+    def _read(self, key, revision, op="poll", proof=None, *, authorize=None, selective=False, keys=None):
         # Provider I/O must not block the NAS claim transaction, a pause, or
         # account revocation. Re-read both identities before committing anything.
         issue = ""
@@ -229,9 +248,15 @@ class Follows:
             if op == "inspect":
                 if issue:
                     return dict(status, issue=issue)
-                audit, _ = backup.inspect(c, key, tracks, scope, status)
+                audit, _ = backup.inspect(c, key, tracks, scope, status, selective=selective)
                 return dict(status, issue="", audit=audit)
             check(not status["queuePaused"], 409, "follow_paused")
+            if op == "repair_selected":
+                if issue:
+                    return dict(status, issue=issue, added=0)
+                backup.repair_selected(c, key, tracks, scope, status, proof, keys, now, QUEUE_LIMIT)
+                audit, _ = backup.inspect(c, key, tracks, scope, status, selective=True)
+                return dict(status, issue="", added=len(keys), audit=audit)
             if op == "start" or (op == "repair" and status["state"] == "off"):
                 if issue:
                     return dict(status, issue=issue)

@@ -306,7 +306,7 @@ class Gateway:
             check(method == "POST", 405)
             check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"))
             length = env.get("CONTENT_LENGTH", "")
-            check(re.fullmatch("[1-9][0-9]{0,2}", length) and int(length) <= desktop_music.LIMIT)
+            check(re.fullmatch("[1-9][0-9]{0,3}", length) and int(length) <= desktop_music.SELECTION_LIMIT)
             body = env["wsgi.input"].read(int(length))
             check(isinstance(body, bytes) and len(body) == int(length))
             status, data = desktop_music.handle(
