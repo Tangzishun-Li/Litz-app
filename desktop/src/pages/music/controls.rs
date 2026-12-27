@@ -45,11 +45,21 @@ fn icon(ui: &mut Ui, kind: Glyph, edge: f32) -> bool {
     hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
     let paint = ui.painter();
     let color = if matches!(kind, Glyph::Play | Glyph::Pause) {
+        if edge > 40. {
+            paint.circle_filled(rect.center(), edge * 0.56, accent(ui).gamma_multiply(0.10));
+        }
+        if hit.has_focus() {
+            paint.circle_stroke(rect.center(), edge * 0.54, (1.5, accent(ui)));
+        }
         paint.circle_filled(
             rect.center(),
             edge * 0.49,
             if hit.hovered() || hit.has_focus() {
-                Color32::from_rgb(22, 150, 130)
+                if ui.visuals().dark_mode {
+                    Color32::from_rgb(175, 240, 218)
+                } else {
+                    Color32::from_rgb(9, 101, 91)
+                }
             } else {
                 accent(ui)
             },

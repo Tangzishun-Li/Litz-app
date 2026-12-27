@@ -63,6 +63,38 @@ pub(super) fn primary(ui: &mut Ui, title: &str) -> Response {
     }
     hit
 }
+
+pub(super) fn play_button(ui: &mut Ui, title: &str) -> Response {
+    let label = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(15.),
+        Color32::WHITE,
+    );
+    let (r, hit) = ui.allocate_exact_size(vec2(label.size().x + 45., 35.), Sense::click());
+    hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title));
+    let p = ui.painter_at(r.expand(3.));
+    let fill = if hit.hovered() || hit.is_pointer_button_down_on() {
+        Color32::from_rgb(5, 93, 85)
+    } else {
+        Color32::from_rgb(9, 113, 99)
+    };
+    p.rect_filled(r, 9, fill);
+    if hit.has_focus() {
+        p.rect_stroke(
+            r.expand(2.),
+            11,
+            (1.5, accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    songbook::triangle(&p, r.left_center() + vec2(17., 0.), Color32::WHITE);
+    p.galley(
+        r.left_center() + vec2(29., -label.size().y * 0.5),
+        label,
+        Color32::WHITE,
+    );
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
 pub(super) fn link(ui: &mut Ui, title: &str) -> Response {
     ui.add(
         Button::new(RichText::new(title).color(accent(ui)).strong())
@@ -182,18 +214,22 @@ pub(super) fn search_box(
     let bg = p.add(egui::Shape::Noop);
     let center = rect.center();
     let cue = width >= 330. && value.is_empty() && !ui.memory(|m| m.has_focus(id));
+    let edit_rect = egui::Rect::from_min_max(
+        rect.min + vec2(34., 0.),
+        rect.max - vec2(if cue { 61. } else { 33. }, 0.),
+    );
     let mut inner = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_max(
-                rect.min + vec2(34., 0.),
-                rect.max - vec2(if cue { 61. } else { 33. }, 0.),
-            ))
+            .max_rect(edit_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    inner.shrink_clip_rect(edit_rect);
     let mut field = inner.add(
         egui::TextEdit::singleline(value)
             .id(id)
             .frame(false)
+            .margin(egui::Margin::ZERO)
+            .font(egui::FontId::proportional(14.5))
             .char_limit(limit)
             .hint_text(
                 RichText::new(hint)
@@ -209,19 +245,25 @@ pub(super) fn search_box(
     if surface.clicked() {
         field.request_focus();
     }
-    let ink = if field.has_focus() {
+    let hover = field.hovered() || surface.hovered();
+    let ink = if field.has_focus() || hover {
         accent(ui)
     } else {
-        ui.visuals().weak_text_color()
+        songbook::secondary(ui)
     };
     let stroke = if field.has_focus() {
         egui::Stroke::new(1.5_f32, ink)
+    } else if hover {
+        egui::Stroke::new(
+            1.,
+            ink.lerp_to_gamma(ui.visuals().window_stroke.color, 0.45),
+        )
     } else {
         ui.visuals().window_stroke
     };
     p.set(
         bg,
-        egui::Shape::rect_filled(rect, 9, ui.visuals().window_fill),
+        egui::Shape::rect_filled(rect, 9, ui.visuals().extreme_bg_color),
     );
     p.rect_stroke(rect, 9, stroke, egui::StrokeKind::Inside);
     let lens = egui::pos2(rect.left() + 18., center.y - 1.);
@@ -238,7 +280,9 @@ pub(super) fn search_box(
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("清除搜索");
-        x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "清除搜索"));
+        x.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "清除搜索")
+        });
         p.circle_filled(
             c,
             10.,
@@ -291,8 +335,7 @@ pub(super) fn sleeve(ui: &mut Ui, id: &str, tex: Option<TextureHandle>, side: f3
         )
     } else {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-        let i = landing::art_palette(id);
-        super::landing::paper_sleeve(ui.painter(), rect, i);
+        landing::playlist_cover(ui, rect, id, landing::ArtKind::Playlist);
         response
     }
 }
@@ -874,7 +917,7 @@ impl Music {
         if !queue {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().button_padding.x = 9.;
-                if primary(ui, "播放全部").clicked() {
+                if play_button(ui, "播放全部").clicked() {
                     self.play_list(ids.clone(), 0);
                 }
                 if ui.add(filter_button(ui, "加入队尾", true)).clicked() {

@@ -60,9 +60,13 @@ impl Music {
             body.min.y = (info.bottom() + if dense { 5. } else { 12. }).min(body.bottom());
         } else if !focus {
             let left = (body.width() * 0.45).min(556.);
-            let side = (left * 0.87).min(body.height() - 94.).min(432.).floor();
+            let side = (left * 0.80).min(body.height() - 94.).min(432.).floor();
             let center = pos2(body.left() + left * 0.5, body.center().y);
-            let cover = Rect::from_center_size(center - vec2(0., 42.), Vec2::splat(side));
+            let cover = Rect::from_center_size(center - vec2(side * 0.10, 42.), Vec2::splat(side));
+            // A real jacket always occupies the full square. The record
+            // peeks out behind it, without covering the art or the lyrics.
+            let vinyl = cover.center() + vec2(side * 0.22, 0.);
+            landing::disc(ui.painter(), vinyl, side * 0.96);
             let mut album = section_ui(ui, "now.album", cover, Layout::top_down(Align::Min));
             let shadow = egui::Shadow {
                 offset: [0, 10],
@@ -72,6 +76,29 @@ impl Music {
             };
             album.painter().add(shadow.as_shape(cover, 12));
             self.album_button(&mut album, &t, side);
+            let edge = Rect::from_min_max(
+                cover.right_top() + vec2(0., side * 0.10),
+                cover.right_bottom() + vec2(side * 0.20, -side * 0.10),
+            );
+            let disc = ui.interact(edge, ui.id().with("now.vinyl"), Sense::click());
+            disc.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "专注歌词")
+            });
+            if disc.hovered() || disc.has_focus() {
+                ui.painter().rect_stroke(
+                    cover.expand(2.),
+                    12,
+                    (1.7, accent(ui)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if disc
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("专注歌词")
+                .clicked()
+            {
+                self.pane = PlayerPane::Focus;
+            }
             let info = Rect::from_center_size(
                 pos2(center.x, cover.bottom() + 50.),
                 vec2(side.max(left.min(280.)), 66.),
@@ -202,6 +229,14 @@ impl Music {
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(hint);
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
+        if hit.hovered() || hit.has_focus() {
+            ui.painter().rect_stroke(
+                hit.rect.expand(2.),
+                12,
+                (1.7, accent(ui)),
+                egui::StrokeKind::Inside,
+            );
+        }
         if hit.clicked() {
             self.pane = PlayerPane::Focus;
         }

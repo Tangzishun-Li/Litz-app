@@ -611,7 +611,7 @@ impl Music {
                 let mut buttons = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing.x = 8.;
                     if ready > 0 {
-                        if primary(ui, &format!("播放 {ready} 首"))
+                        if play_button(ui, &format!("播放 {ready} 首"))
                             .on_hover_text("按歌单顺序播放筛选结果中的歌曲")
                             .clicked()
                         {

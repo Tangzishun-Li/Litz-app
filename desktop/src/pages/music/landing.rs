@@ -1,6 +1,7 @@
 //! Desktop music landing page. Keep a compact browse shelf above the fold
 //! and use local illustrations only when a real cover is unavailable.
 use super::{netease::CloudItem, tasks::Pick, views::*, *};
+use crate::desktop_ui::{art as scene_art, Scene};
 use egui::{
     pos2, vec2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, TextureHandle, Ui, Vec2,
@@ -102,114 +103,105 @@ fn keyline(p: &Painter, r: Rect, radius: u8, color: Color, hot: bool) {
     }
 }
 
-pub(super) fn feature_background(p: &Painter, r: Rect, left: bool, dark: bool) -> (Color, Color) {
-    let h = r.height();
-    let (a, b, fg, sub, ring) = match (left, dark) {
-        (true, false) => (
-            rgb(255, 232, 222),
-            rgb(255, 197, 194),
-            rgb(104, 34, 48),
-            rgb(138, 64, 66),
-            Color::from_white_alpha(90),
-        ),
-        (true, true) => (
-            rgb(86, 51, 66),
-            rgb(133, 57, 73),
-            rgb(255, 239, 231),
-            rgb(255, 206, 203),
-            Color::from_white_alpha(26),
-        ),
-        (false, _) => (
-            rgb(17, 68, 69),
-            rgb(42, 119, 105),
-            Color::WHITE,
-            rgb(196, 234, 224),
-            Color::from_white_alpha(28),
-        ),
-    };
-    gradient(p, r, 12., a, b);
-    let center = r.right_top() + vec2(-9., 9.);
-    for i in 0..=5 {
-        let radius = h * (0.17 + 0.081 * i as f32);
-        let arc = (0..=30)
-            .map(|j| center + Vec2::angled(FRAC_PI_2 + j as f32 * FRAC_PI_2 / 30.) * radius)
-            .collect();
-        p.add(Shape::line(arc, (1.4, ring)));
+// Keep captions on an opaque section, then blend the illustration into
+// that edge. Contrast is independent of the brightness of the cover.
+fn scenic_edge(ui: &Ui, p: &Painter, r: Rect, scene: Scene, base: Color, start: f32) {
+    let picture = Rect::from_min_max(pos2(start, r.top()), r.max);
+    scene_art(ui, picture, scene, 12);
+    let seam = start + 13.;
+    p.rect_filled(
+        Rect::from_min_max(picture.min, pos2(seam, r.bottom())),
+        0,
+        base,
+    );
+    let end = (seam + picture.width() * 0.28).min(r.right() - 12.);
+    let mut mesh = Mesh::default();
+    for (x, color) in [(seam, base), (end, Color::TRANSPARENT)] {
+        mesh.colored_vertex(pos2(x, r.top()), color);
+        mesh.colored_vertex(pos2(x, r.bottom()), color);
     }
-    (fg, sub)
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    p.add(Shape::mesh(mesh));
 }
 
 fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureHandle>) -> bool {
-    let title = if left {
-        "我喜欢的音乐"
+    let (title, source, scene, base, sub) = if left {
+        (
+            "我喜欢的音乐",
+            "网易云",
+            Scene::Sound,
+            rgb(84, 40, 48),
+            rgb(255, 213, 184),
+        )
     } else {
-        "飞牛音乐"
+        (
+            "飞牛音乐",
+            "音乐服务器",
+            Scene::Night,
+            rgb(12, 49, 66),
+            rgb(174, 234, 223),
+        )
     };
     let (r, hit) = tap(ui, h, title);
     let p = ui.painter_at(r);
-    let (fg, sub) = feature_background(&p, r, left, ui.visuals().dark_mode);
-    let tiny = r.width() < 257.;
-    let pad = if tiny { 16. } else { 22. };
+    p.rect_filled(r, 12, base);
+    let tight = r.width() < 375.;
+    let pad = if tight { 15. } else { 21. };
     let x = r.left() + pad;
-    let top = r.top() + h * 0.247;
-    let icon = if tiny { 24. } else { 30. };
-    let at = pos2(x + icon * 0.5, top);
-    if left {
-        heart(&p, at, icon)
-    } else {
-        nas_mark(&p, at, icon * 0.92)
+    let y = r.center().y;
+    let text_area = if tight { 158. } else { 182. };
+    let mut text_width = (r.width() - pad * 2.).min(text_area);
+    if let Some(tex) = cover {
+        let edge = (r.width() - 2. * pad - text_area).min(h * 0.76).max(44.);
+        let frame =
+            Rect::from_center_size(pos2(r.right() - edge * 0.72 - pad, y), Vec2::splat(edge));
+        text_width = text_width.min(frame.left() - x - 8.);
+        disc(&p, frame.center() + vec2(edge * 0.24, 0.), edge * 0.96);
+        let dim = tex.size_vec2();
+        let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(dim.x.min(dim.y)) / dim);
+        p.rect_filled(
+            frame.translate(vec2(2., 4.)).expand(2.),
+            10,
+            Color::from_black_alpha(44),
+        );
+        p.add(egui::epaint::RectShape::filled(frame, 9, Color::WHITE).with_texture(tex.id(), uv));
+        p.rect_stroke(
+            frame,
+            9,
+            (1., Color::from_white_alpha(65)),
+            StrokeKind::Inside,
+        );
+    } else if r.width() >= 244. {
+        scenic_edge(ui, &p, r, scene, base, x + text_area - 12.);
     }
-    text(
+    let at = pos2(x + 10., r.top() + h * 0.23);
+    if left {
+        p.circle_filled(at, 11., rgb(255, 221, 194));
+        heart(&p, at, 14.);
+    } else {
+        nas_mark(&p, at, 18.);
+    }
+    text(&p, pos2(x + 29., at.y), 14., sub, source);
+    super::songbook::line(
         &p,
-        pos2(x + icon + 10., top),
-        if tiny { 14. } else { 16. },
-        fg,
-        if left { "网易云" } else { "音乐服务器" },
-    );
-    text(
-        &p,
-        pos2(x, r.top() + h * 0.575),
-        if tiny { 21. } else { 25. },
-        fg,
+        pos2(x, y + 2.),
+        text_width,
+        if tight { 21. } else { 25. },
+        Color::WHITE,
         title,
     );
-    text(
+    super::songbook::line(
         &p,
-        pos2(x, r.top() + h * 0.805),
-        if tiny { 12.5 } else { 14. },
+        pos2(x, r.bottom() - h * 0.22),
+        text_width,
+        13.,
         sub,
         status,
     );
-    if let Some(tex) = cover.filter(|_| r.width() >= 317.) {
-        let edge = (r.width() - 226.).clamp(64., h * 0.65);
-        let frame = Rect::from_center_size(
-            pos2(r.right() - edge * 0.5 - pad, r.center().y + 5.),
-            Vec2::splat(edge),
-        );
-        let dim = tex.size_vec2();
-        let uv = Rect::from_center_size(
-            pos2(0.5, 0.5),
-            vec2(dim.x.min(dim.y) / dim.x, dim.x.min(dim.y) / dim.y),
-        );
-        p.rect_filled(
-            frame.translate(vec2(1., 4.)).expand(2.),
-            13,
-            Color::from_black_alpha(28),
-        );
-        p.add(egui::epaint::RectShape::filled(frame, 12, Color::WHITE).with_texture(tex.id(), uv));
-    } else {
-        let center = pos2(r.right() - pad - 5., r.top() + h * 0.6);
-        p.add(Shape::line(
-            vec![
-                center - vec2(3.5, 5.),
-                center + vec2(1.5, 0.),
-                center + vec2(-3.5, 5.),
-            ],
-            (1.8, sub),
-        ));
-    }
-    keyline(&p, r, 12, fg, hit.hovered() || hit.has_focus());
-    hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+    keyline(&p, r, 12, sub, hit.hovered() || hit.has_focus());
+    hit.on_hover_text(format!("{title} · {status}"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
@@ -337,108 +329,74 @@ fn shortcut(ui: &mut Ui, kind: Quick, sub: &str) -> bool {
         .clicked()
 }
 
+/// Dark vinyl, a pair of reflected bands and a paper centre label. Below
+/// thumbnail size the grooves collapse to a single printed ring.
 pub(super) fn disc(p: &Painter, c: Pos2, edge: f32) {
-    p.circle_filled(c, edge * 0.5, rgb(25, 45, 65));
-    for i in 0..9 {
-        p.circle_stroke(
-            c,
-            edge * (0.20 + i as f32 * 0.033),
-            (0.7, Color::from_white_alpha(45)),
-        );
+    let radius = edge * 0.5;
+    p.circle_filled(
+        c + vec2(0., edge * 0.018),
+        radius,
+        Color::from_black_alpha(54),
+    );
+    p.circle_filled(c, radius, rgb(12, 22, 35));
+    p.circle_stroke(c, radius * 0.986, (1., rgb(56, 72, 82)));
+    if edge >= 54. {
+        let mut surface = Mesh::default();
+        surface.colored_vertex(c, Color::TRANSPARENT);
+        for step in 0..64 {
+            let angle = step as f32 * TAU / 64.;
+            let shine = (angle + 0.46).cos().powi(16);
+            surface.colored_vertex(
+                c + Vec2::angled(angle) * radius * 0.95,
+                Color::from_white_alpha((shine * 69.) as u8),
+            );
+        }
+        for i in 1..=64 {
+            surface.add_triangle(0, i, if i == 64 { 1 } else { i + 1 });
+        }
+        p.add(Shape::mesh(surface));
+        let grooves = (edge / 12.).clamp(4., 13.) as usize;
+        for i in 0..grooves {
+            let scale = 0.42 + i as f32 / grooves as f32 * 0.52;
+            p.circle_stroke(c, radius * scale, (0.7, Color::from_white_alpha(32)));
+        }
+    } else {
+        p.circle_stroke(c, radius * 0.78, (0.7, Color::from_white_alpha(45)));
     }
-    p.circle_filled(c, edge * 0.16, rgb(125, 218, 188));
-    p.circle_filled(c, edge * 0.035, rgb(239, 245, 241));
+    p.circle_filled(c, radius * 0.35, rgb(247, 150, 85));
+    p.circle_filled(c, radius * 0.24, rgb(246, 184, 106));
+    p.circle_filled(c, radius * 0.077, rgb(21, 36, 49));
 }
 
-// A geometric sleeve for empty state and missing art. No placeholder titles,
-// no imitation of a real album or network lookup for an unrecognised song.
+// Small table cells need a simple silhouette instead of a miniature
+// landscape. Use the same deterministic sleeve colour for one album.
 pub(super) fn paper_sleeve(p: &Painter, r: Rect, tone: usize) {
-    let (a, b, ink) = match tone % 6 {
-        0 => (rgb(255, 237, 192), rgb(255, 222, 171), rgb(37, 120, 115)),
-        1 => (rgb(29, 82, 87), rgb(38, 135, 141), rgb(255, 214, 159)),
-        2 => (rgb(23, 51, 83), rgb(89, 124, 164), rgb(255, 212, 150)),
-        3 => (rgb(248, 218, 195), rgb(218, 139, 128), rgb(131, 61, 63)),
-        4 => (rgb(73, 66, 102), rgb(147, 113, 152), rgb(255, 208, 190)),
-        _ => (rgb(71, 92, 80), rgb(152, 169, 120), rgb(255, 226, 161)),
-    };
+    let paper = [
+        rgb(237, 185, 145),
+        rgb(139, 201, 193),
+        rgb(163, 194, 220),
+        rgb(229, 156, 138),
+        rgb(184, 169, 201),
+        rgb(178, 192, 161),
+    ][tone % 6];
     let edge = r.width();
-    gradient(p, r, edge * 0.14, a, b);
-    // Small unillustrated albums use the record, waves and arches from the phone shelves.
-    if tone % 3 == 0 {
-        disc(p, r.center(), edge * 0.76);
-        for n in 0..3 {
-            let pt = r.center() + vec2(0., (n as f32 - 1.) * edge * 0.12);
-            line(p, pt, pt + vec2(edge * 0.46, 0.), b, edge * 0.07);
-        }
-        return;
-    }
-    if tone % 3 == 1 {
-        p.circle_filled(
-            r.left_top() + vec2(edge * 0.31, edge * 0.30),
-            edge * 0.17,
-            ink,
-        );
-        for n in 0..4 {
-            let wave = (0..=24)
-                .map(|i| {
-                    let t = i as f32 / 24.;
-                    r.left_top()
-                        + edge * vec2(t, 0.60 + 0.068 * n as f32 + 0.083 * (t * TAU - 1.75).cos())
-                })
-                .collect();
-            p.add(Shape::line(wave, (edge * 0.029, ink)));
-        }
-        return;
-    }
-    let c = r.left_top() + vec2(edge * 0.72, edge * 0.30);
-    p.circle_filled(c, edge * 0.13, rgb(255, 246, 215));
-    let points = [
-        (0., 0.69),
-        (0.2, 0.5),
-        (0.48, 0.68),
-        (0.76, 0.54),
-        (1., 0.63),
-    ];
-    for (i, w) in points.windows(2).enumerate() {
-        let start = r.left_top() + vec2(w[0].0, w[0].1) * edge;
-        let stop = r.left_top() + vec2(w[1].0, w[1].1) * edge;
-        let color = if i < 2 {
-            ink.linear_multiply(0.70)
-        } else {
-            ink.linear_multiply(0.45)
-        };
-        p.add(Shape::convex_polygon(
-            vec![
-                start,
-                stop,
-                pos2(stop.x, r.bottom() - edge * 0.22),
-                pos2(start.x, r.bottom() - edge * 0.22),
-            ],
-            color,
-            Stroke::NONE,
-        ));
-    }
-    for row in 0..4 {
-        let y = r.top() + edge * (0.78 + row as f32 * 0.042);
-        let pad = if row < 3 { 0. } else { edge * 0.01 };
-        line(
-            p,
-            pos2(r.left() + pad, y),
-            pos2(r.right() - pad, y),
-            ink.linear_multiply(0.54),
-            edge * 0.022,
-        );
-    }
-    if edge > 70. {
-        for i in 0..3 {
-            let at = r.left_top() + vec2(edge * 0.25, edge * (0.23 + i as f32 * 0.039));
-            let dx = edge * 0.043;
-            p.add(Shape::line(
-                vec![at - vec2(dx, dx * 0.27), at, at + vec2(dx, -dx * 0.27)],
-                (1.25, ink),
-            ));
-        }
-    }
+    let radius = (edge * 0.14).clamp(3., 10.) as u8;
+    p.rect_filled(r, radius, paper);
+    let spine = r.left() + edge * 0.115;
+    line(
+        p,
+        pos2(spine, r.top() + 1.),
+        pos2(spine, r.bottom() - 1.),
+        Color::from_black_alpha(43),
+        (edge * 0.023).max(1.),
+    );
+    disc(p, r.center() + vec2(edge * 0.04, 0.), edge * 0.69);
+    p.rect_stroke(
+        r,
+        radius,
+        (1., Color::from_black_alpha(18)),
+        StrokeKind::Inside,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -457,64 +415,59 @@ pub(super) fn art_palette(seed: &str) -> usize {
     (hash as usize) % 6
 }
 
-pub(super) fn playlist_cover(p: &Painter, r: Rect, seed: &str, kind: ArtKind) {
-    let palettes = [
-        (rgb(39, 83, 85), rgb(131, 194, 164), rgb(237, 244, 224)),
-        (rgb(72, 63, 112), rgb(179, 150, 203), rgb(252, 231, 200)),
-        (rgb(118, 55, 53), rgb(222, 145, 111), rgb(255, 238, 200)),
-        (rgb(31, 73, 108), rgb(111, 173, 205), rgb(245, 236, 197)),
-        (rgb(77, 86, 52), rgb(174, 186, 112), rgb(251, 241, 208)),
-        (rgb(65, 50, 60), rgb(177, 127, 137), rgb(247, 220, 188)),
-    ];
-    let (a, b, ink) = palettes[art_palette(seed)];
-    gradient(p, r, r.width() * 0.11, a, b);
-    let edge = r.width();
-    let center = r.left_top() + vec2(edge * 0.72, edge * 0.29);
-    p.circle_filled(center, edge * 0.15, ink);
-    for i in 0..4 {
-        let y = r.top() + edge * (0.57 + i as f32 * 0.087);
-        let inset = edge * (0.04 + i as f32 * 0.012);
+/// A local, illustrated jacket is only painted when no image is available.
+/// It does not fetch remote media or turn a fallback into a cached cover.
+pub(super) fn playlist_cover(ui: &Ui, r: Rect, seed: &str, kind: ArtKind) {
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let p = ui.painter_at(r);
+    let tone = art_palette(seed);
+    if r.width() < 50. {
+        paper_sleeve(&p, r, tone);
+        return;
+    }
+    let scene = if kind == ArtKind::Heart {
+        Scene::Sound
+    } else {
+        [
+            Scene::Rail,
+            Scene::Night,
+            Scene::Sketch,
+            Scene::Sound,
+            Scene::News,
+            Scene::Books,
+        ][tone]
+    };
+    let radius = (r.width() * 0.095).clamp(6., 11.) as u8;
+    scene_art(ui, r, scene, radius);
+    // A narrow spine gives the illustrated jacket a physical edge, leaving
+    // the artwork and the number of tracks unobstructed.
+    let spine = r.left() + r.width() * 0.075;
+    let pad = 1.;
+    for (offset, tint) in [
+        (0., Color::from_black_alpha(55)),
+        (1.5, Color::from_white_alpha(68)),
+    ] {
         line(
-            p,
-            pos2(r.left() - inset, y + edge * 0.08),
-            pos2(r.right() + inset, y - edge * 0.11),
-            a.linear_multiply(0.55),
-            edge * 0.036,
+            &p,
+            pos2(spine + offset, r.top() + pad),
+            pos2(spine + offset, r.bottom() - pad),
+            tint,
+            1.1,
         );
     }
-    let origin = r.left_bottom() + vec2(edge * 0.10, -edge * 0.06);
-    for i in 0..4 {
-        let radius = edge * (0.16 + i as f32 * 0.105);
-        let arc = (0..=24)
-            .map(|j| origin + Vec2::angled(-FRAC_PI_2 + j as f32 * FRAC_PI_2 / 24.) * radius)
-            .collect();
-        p.add(Shape::line(arc, (edge * 0.019, ink.linear_multiply(0.75))));
-    }
-    match kind {
-        ArtKind::Heart => heart(p, r.center() + vec2(-edge * 0.06, 0.), edge * 0.27),
-        ArtKind::Bound => nas_mark(p, r.center() + vec2(-edge * 0.06, 0.), edge * 0.24),
-        ArtKind::Playlist => {
-            let center = r.center() + vec2(-edge * 0.06, 0.);
-            p.circle_stroke(center, edge * 0.135, Stroke::new(edge * 0.026, ink));
-            p.circle_filled(center, edge * 0.042, ink);
-            for i in [-0.08, 0., 0.08] {
-                line(
-                    p,
-                    center + vec2(edge * 0.18, edge * i),
-                    center + vec2(edge * 0.305, edge * (i - 0.025)),
-                    ink,
-                    edge * 0.026,
-                );
-            }
-        }
-    }
-    keyline(
-        p,
+    p.rect_stroke(
         r,
-        (edge * 0.13).round().clamp(4., 20.) as u8,
-        Color::from_white_alpha(28),
-        false,
+        radius,
+        (1., Color::from_white_alpha(42)),
+        StrokeKind::Inside,
     );
+    if kind == ArtKind::Heart {
+        let center = r.right_top() + vec2(-17., 17.);
+        p.circle_filled(center, 11., rgb(255, 235, 218));
+        heart(&p, center, 14.);
+    }
 }
 
 /// Local cover tile used by playlist walls. Real artwork is drawn when
@@ -545,7 +498,7 @@ pub(super) fn art_tile(
             .with_texture(tex.id(), uv),
         );
     } else {
-        playlist_cover(&p, r, id, kind);
+        playlist_cover(ui, r, id, kind);
     }
     hit.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -597,7 +550,16 @@ impl Music {
         if draw {
             let sleeve_center = pos2(x - edge * 1.13, center.y);
             let cover = Rect::from_center_size(sleeve_center, Vec2::splat(edge));
-            disc(&p, sleeve_center + vec2(edge * 0.41, 0.), edge * 0.94);
+            p.rect_filled(
+                cover.translate(vec2(edge * 0.22, -edge * 0.08)),
+                9,
+                rgb(72, 134, 132),
+            );
+            p.rect_filled(
+                cover.translate(vec2(edge * 0.12, -edge * 0.04)),
+                9,
+                rgb(151, 199, 184),
+            );
             p.rect_filled(
                 cover.translate(vec2(-2., 5.)),
                 (edge * 0.09) as u8,
@@ -657,7 +619,7 @@ impl Music {
     pub(super) fn home(&mut self, ui: &mut Ui, split: bool) {
         self.dropped_files(ui);
         self.catalog_shortcut(ui);
-        let h = (ui.available_width() * 0.155).clamp(112., 150.);
+        let h = (ui.available_width() * 0.18).clamp(124., 172.);
         crate::scroll::vertical()
             .id_salt(("music.home", self.view.value()))
             .auto_shrink([false, false])

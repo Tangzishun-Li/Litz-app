@@ -8,6 +8,7 @@ use super::{
 use egui::{pos2, vec2, Color32, FontId, Painter, Rect, Sense, TextureHandle, Ui, Vec2};
 
 fn jacket(
+    ui: &Ui,
     p: &Painter,
     art: Rect,
     key: &str,
@@ -26,7 +27,6 @@ fn jacket(
         );
     }
     let p = p.with_clip_rect(art);
-    let tone = landing::art_palette(key);
     if let Some(texture) = texture {
         let size = texture.size_vec2();
         let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(size.x.min(size.y)) / size);
@@ -34,10 +34,8 @@ fn jacket(
             egui::epaint::RectShape::filled(art, (side * 0.10).min(11.) as u8, Color32::WHITE)
                 .with_texture(texture.id(), uv),
         );
-    } else if kind == ArtKind::Heart || tone == 0 {
-        landing::playlist_cover(&p, art, key, kind);
     } else {
-        landing::paper_sleeve(&p, art, tone);
+        landing::playlist_cover(ui, art, key, kind);
     }
 }
 
@@ -86,7 +84,7 @@ impl Tile<'_> {
         let hot = !self.busy && (hit.hovered() || hit.has_focus());
         let p = ui.painter_at(r);
         let art = Rect::from_min_size(r.min + vec2(1., 2.), Vec2::splat(side));
-        jacket(&p, art, self.key, self.kind, texture(), hot);
+        jacket(ui, &p, art, self.key, self.kind, texture(), hot);
         if hot {
             p.rect_stroke(art, 10, (1.5, accent(ui)), egui::StrokeKind::Inside);
         }
@@ -155,7 +153,7 @@ impl Tile<'_> {
     }
 }
 
-// The right-hand grooves are decorative. Reserve no column for them on
+// The sound mark on the right is decorative. Reserve no column for it on
 // small windows so a long title can use all the remaining width.
 pub(super) fn banner(
     ui: &mut Ui,
@@ -170,36 +168,32 @@ pub(super) fn banner(
     let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     hit.on_hover_text(format!("{title}\n{metadata}"));
     let p = ui.painter_at(r);
-    let rgb = Color32::from_rgb;
-    let (start, end) = if kind == ArtKind::Heart {
-        (rgb(84, 41, 63), rgb(166, 73, 89))
-    } else {
-        match landing::art_palette(key) {
-            0 | 1 => (rgb(18, 51, 58), rgb(28, 106, 98)),
-            2 => (rgb(23, 40, 72), rgb(64, 99, 143)),
-            3 => (rgb(76, 43, 47), rgb(145, 76, 62)),
-            4 => (rgb(46, 39, 72), rgb(107, 77, 116)),
-            _ => (rgb(33, 54, 52), rgb(80, 108, 77)),
-        }
-    };
-    landing::gradient(&p, r, 11., start, end);
+    p.rect_filled(r, 11, ui.visuals().window_fill);
+    p.rect_stroke(r, 11, ui.visuals().window_stroke, egui::StrokeKind::Inside);
     if !compact {
-        let centre = r.right_center() + vec2(16., height * 0.16);
-        for i in 0..13 {
-            p.circle_stroke(
-                centre,
-                40. + 6. * i as f32,
-                (
-                    1.,
-                    Color32::from_white_alpha(if i % 5 == 0 { 45 } else { 21 }),
-                ),
+        let ink = if kind == ArtKind::Heart {
+            Color32::from_rgb(222, 110, 99)
+        } else {
+            accent(ui)
+        };
+        for (i, h) in [
+            7., 14., 23., 11., 30., 46., 27., 19., 36., 24., 12., 19., 8.,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let center = r.right_center() - vec2(110. - i as f32 * 7., 0.);
+            p.rect_filled(
+                Rect::from_center_size(center, vec2(3.5, h)),
+                2,
+                ink.gamma_multiply(if i == 5 { 0.92 } else { 0.36 }),
             );
         }
     }
     let inset = if compact { 10. } else { 13. };
     let side = height - inset * 2.;
     let art = Rect::from_min_size(r.min + Vec2::splat(inset), Vec2::splat(side));
-    jacket(&p, art, key, kind, texture, false);
+    jacket(ui, &p, art, key, kind, texture, false);
     let x = art.right() + side * 0.20 + inset;
     let width = detail_width(r.right() - x - if compact { 12. } else { 132. });
     let y = r.center().y;
@@ -208,7 +202,7 @@ pub(super) fn banner(
         pos2(x, y - if compact { 11. } else { 14. }),
         width,
         if compact { 20. } else { 28. },
-        Color32::WHITE,
+        ui.visuals().strong_text_color(),
         title,
     );
     songbook::line(
@@ -216,7 +210,7 @@ pub(super) fn banner(
         pos2(x, y + if compact { 15. } else { 20. }),
         width,
         if compact { 12.5 } else { 14. },
-        Color32::from_white_alpha(218),
+        songbook::secondary(ui),
         metadata,
     );
 }

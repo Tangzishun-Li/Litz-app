@@ -549,7 +549,7 @@ impl Music {
         let mut play_all = false;
         let mut add_all = false;
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, "播放全部").clicked() {
+            if play_button(ui, "播放全部").clicked() {
                 play_all = true;
             }
             if ui.add(filter_button(ui, "加入队尾", true)).clicked() {
