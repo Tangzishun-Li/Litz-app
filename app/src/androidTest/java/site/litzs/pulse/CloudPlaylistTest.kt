@@ -741,6 +741,168 @@ class CloudPlaylistTest {
         ui.waitUntil(5000) { completed.get() == 1 }
     }
 
+    private fun backupReply(includeAudit: Boolean, added: Int = 0): JSONObject {
+        val response = JSONObject().put("state", "off").put("revision", "c".repeat(32))
+            .put("selective", true).put("queuePaused", false).put("added", added)
+            .put("catalog", JSONObject().put("state", "idle").put("usable", true).put("updated", 1798013000L)
+                .put("received", 12).put("detail", "").put("capable", true).put("online", true)
+                .put("skipped", 0).put("truncated", false))
+        if (!includeAudit) return response
+        val groups = listOf("missing" to "", "failed" to "storage", "found" to "marker",
+            "removed" to "", "manual" to "album_mismatch", "queued" to "waiting",
+            "deferred" to "", "verify" to "written_after_scan")
+        val rows = JSONArray()
+        val audit = JSONObject().put("total", groups.size).put("examples", JSONArray())
+            .put("proof", if (added == 0) "d".repeat(32) else "e".repeat(32)).put("items", rows)
+        val titles = listOf("木窗", "晴日", "远山", "长廊", "小路", "风灯", "纸舟", "星河")
+        groups.forEachIndexed { index, (reason, detail) ->
+            val queued = added > 0 && index in 0..1
+            rows.put(item(921 + index, titles[index]).put("reason", if (queued) "queued" else reason)
+                .put("detail", if (queued) "waiting" else detail))
+            audit.put(reason, if (queued) 0 else if (reason == "queued") 1 + added else 1)
+        }
+        return response.put("audit", audit)
+    }
+
+    @Test fun likesRepairOnlyCheckedSongsAfterFinalConsentAndNeverStartsFollow() {
+        val generation = "a".repeat(32)
+        val sent = CopyOnWriteArrayList<JSONObject>()
+        val queued = CopyOnWriteArrayList<String>()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> catalog(generation)
+                "open" -> JSONObject().put("items", JSONArray().put(item(921, "木窗"))
+                    .put(item(922, "晴日")).put(item(923, "远山")))
+                    .put("scope", generation).put("total", 3).put("offset", 0)
+                else -> error("unexpected playlist request")
+            }
+        }, { _, _ -> error("must use scoped repair") }, followRequest = { request ->
+            when (request.getString("op")) {
+                "state" -> backupReply(false)
+                "inspect" -> {
+                    check(request.getBoolean("selective") && request.getString("scope") == generation)
+                    check(request.getString("revision") == "c".repeat(32) && request.length() == 5)
+                    backupReply(true)
+                }
+                "repair_selected" -> {
+                    sent.add(request)
+                    backupReply(true, 2)
+                }
+                else -> error("unrequested write")
+            }
+        })
+        ui.setContent { ChajianTheme {
+            CloudPlaylistBrowser(api, {}, likesFirst = true, queued = { queued.addAll(it) }) { _, _ -> }
+        } }
+        ui.waitUntil(8000) { ui.onAllNodesWithText("木窗").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("多选歌曲").performClick()
+        ui.onNodeWithText("全选结果").performClick()
+        ui.onNodeWithTag("cloud-backup-selection").assertIsEnabled().performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("补入所选 · 2 首").fetchSemanticsNodes().isNotEmpty() }
+        val list = ui.onNodeWithTag("backup-list")
+        list.performScrollToNode(hasText("飞牛已有入库文件"))
+        ui.onNodeWithText("飞牛已有入库文件").assertIsNotEnabled()
+        ui.onNodeWithText("上次入库失败 · 检查飞牛目录和可用空间").assertIsOn().performClick()
+        ui.onNodeWithText("补入所选 · 1 首").assertIsEnabled()
+        ui.onNodeWithText("上次入库失败 · 检查飞牛目录和可用空间").assertIsOff().performClick()
+        list.performScrollToIndex(0)
+        frame("backup-selection")
+        ui.onNodeWithTag("backup-next").assertIsEnabled().performClick()
+        ui.onNodeWithText("确认补入 2 首？").assertIsDisplayed()
+        ui.onNodeWithText("返回核对").performClick()
+        assertTrue(sent.isEmpty() && queued.isEmpty())
+        ui.onNodeWithTag("backup-next").performClick()
+        frame("backup-confirmation")
+        ui.onNodeWithText("确认交给飞牛").performClick()
+        ui.waitUntil(8000) { queued.size == 2 }
+        val request = sent.single()
+        val ids = listOf(921, 922).map { item(it, "").getString("key") }
+        assertEquals(6, request.length())
+        assertEquals(item(801, "").getString("key"), request.getString("key"))
+        assertEquals("c".repeat(32), request.getString("revision"))
+        assertEquals("d".repeat(32), request.getString("proof"))
+        assertEquals(generation, request.getString("scope"))
+        assertEquals(JSONArray(ids).toString(), request.getJSONArray("keys").toString())
+        assertEquals(ids, queued.toList())
+        ui.onNodeWithText("已提交 2 首。", substring = true).assertExists()
+        ui.onNodeWithTag("backup-next").assertDoesNotExist()
+    }
+
+    @Test fun savedListSingleRepairPreviewsOnlyThatSongAndOldServersRemainReadOnly() {
+        val generation = "a".repeat(32)
+        val current = java.util.concurrent.atomic.AtomicBoolean(true)
+        val operations = CopyOnWriteArrayList<String>()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> catalog(generation)
+                "open" -> single(924, "长廊").put("scope", generation)
+                else -> error("unexpected playlist request")
+            }
+        }, { _, _ -> error("unexpected submission") }, followRequest = { request ->
+            val op = request.getString("op")
+            operations.add(op)
+            check(request.getString("key") == item(802, "").getString("key"))
+            check(op == "state" || op == "inspect" && current.get())
+            backupReply(op == "inspect").also { if (!current.get()) it.remove("selective") }
+        })
+        ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
+        ui.waitUntil(8000) { ui.onAllNodesWithText("窗外").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("窗外").performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithContentDescription("操作 长廊").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("操作 长廊").performClick()
+        ui.onNodeWithText("核库补入").performScrollTo().performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("补入所选 · 1 首").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("曾经写入，本次扫描未找到原文件").assertIsOn()
+        ui.onNodeWithTag("backup-next").performClick()
+        ui.onNodeWithText("长廊 · 海岸乐队").assertExists()
+        ui.onNodeWithText("木窗 · 海岸乐队").assertDoesNotExist()
+        ui.onNodeWithText("返回核对").performClick()
+        current.set(false)
+        ui.onNodeWithText("刷新核对").performClick()
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithText("音乐服务暂不支持逐首补入", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithTag("backup-next").assertIsNotEnabled()
+        assertEquals(1, operations.count { it == "inspect" })
+        assertTrue(operations.all { it in setOf("state", "inspect") })
+    }
+
+    @Test fun selectedRepairRefusesForeignEntriesOldProofsAndIncompleteAudits(): Unit = runBlocking {
+        val generation = "a".repeat(32)
+        var writes = 0
+        val api = AccountLibrary({ catalog(generation) }, { _, _ -> error("unexpected call") },
+            followRequest = { writes++; error("invalid selection escaped") })
+        val index = api.directory()
+        val card = index.card(index.cards.last())
+        val active = FollowState.parse(backupReply(true))
+        val audit = requireNotNull(active.audit)
+        assertTrue(active.mayRepairSelection)
+        assertEquals(listOf("missing", "failed", "removed"), audit.items.filter { it.eligible }.map { it.reason })
+        assertEquals("同名同歌手，专辑不同或缺失，请核对版本", audit.items.single { it.reason == "manual" }.explanation)
+        val key = audit.items.first().key
+        for (blocked in listOf(active.copy(selective = false), active.copy(state = "paused"),
+            active.copy(queuePaused = true), active.copy(audit = audit.copy(proof = "")),
+            active.copy(catalog = requireNotNull(active.catalog).copy(usable = false)))) {
+            assertFalse(blocked.mayRepairSelection)
+            assertTrue(runCatching { api.repairSelection(card, blocked, listOf(key)) }.isFailure)
+        }
+        for (keys in listOf(emptyList(), listOf(key, key), listOf("f".repeat(24)),
+            listOf(audit.items[2].key), listOf(audit.items[4].key),
+            List(101) { it.toString(16).padStart(24, '0') })) {
+            assertTrue(runCatching { api.repairSelection(card, active, keys) }.isFailure)
+        }
+        assertTrue(runCatching { api.inspectSelection(card, active.copy(selective = false)) }.isFailure)
+        assertTrue(runCatching { api.repairSelection(card.copy(scope = "b".repeat(32)), active, listOf(key)) }
+            .exceptionOrNull() is CloudAccountChanged)
+        assertEquals(0, writes)
+        val bad = backupReply(true)
+        val items = bad.getJSONObject("audit").getJSONArray("items")
+        items.getJSONObject(1).put("key", key)
+        assertTrue(runCatching { FollowState.parse(bad) }.isFailure)
+        items.remove(1)
+        assertTrue(runCatching { FollowState.parse(bad) }.isFailure)
+    }
+
     @Test fun onlyUnambiguousCopiesInTheActiveLibraryCanReplaceAnOccurrence() {
         val song = Track.parse(JSONObject().put("items", JSONArray().put(item(111, "灯塔")))).single()
         val copy = song.copy(key = "copy", source = "飞牛", document = "litz-nas:home:01")
@@ -748,6 +910,21 @@ class CloudPlaylistTest {
         fun index(vararg tracks: Track, choices: Map<String, String> = emptyMap()) = CloudCopies(
             tracks.map { CollectionEntry(it, false, 0L, 0L, 0L) }, listOf("home"), choices)
         val known = index(copy)
+        val library = MatchedLibrary(CloudCache(), 0, NasAccess.changes.value, ServiceProfile.revision.value)
+        fun auto(vararg tracks: Track) = CloudCopies(
+            tracks.map { CollectionEntry(it, false, 0L, 0L, 0L) }, listOf("home"),
+            mapOf(song.key to copy.key), comparison = library)
+        assertNotNull(auto(copy).preferred(song)?.matched)
+        assertNull(auto(copy, alternate).preferred(song)?.matched)
+        assertNull(known.preferred(song)?.matched)
+        assertNull(auto(copy).preferred(song.copy(album = ""))?.matched)
+        assertNull(auto(copy).preferred(song.copy(duration = 213))?.matched)
+        assertNotNull(auto(copy).preferred(song.copy(duration = 212))?.matched)
+        assertNull(auto(copy).preferred(song.copy(name = "灯塔现场"))?.matched)
+        assertNull(auto(copy).preferred(song.copy(artist = "另一位歌手"))?.matched)
+        assertNull(auto(copy).preferred(song.copy(album = "另一版"))?.matched)
+        assertNull(auto(copy.copy(pressing = Pressing(recordingId = "a"))).preferred(
+            song.copy(pressing = Pressing(recordingId = "b")))?.matched)
         val other = song.copy(key = "222", name = "风铃")
         val playback = cloudPlayback(listOf(song, other, song), known)
         assertEquals(listOf(copy, other, copy), playback)

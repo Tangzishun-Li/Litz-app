@@ -238,7 +238,8 @@ internal enum class NasList(val title: String) {
     TRACKS("歌曲"), PLAYLISTS("歌单"), FAVORITES("喜欢"), RECENT("专辑"), SEARCH("搜索")
 }
 
-internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = PlaybackTransport.use(http),private val original:String=profile.identity) {
+internal class NasMusic(val profile: NasProfile, private val client: Call.Factory = PlaybackTransport.use(http),private val original:String=profile.identity) {
+    internal fun withTransport(calls: Call.Factory) = NasMusic(profile, calls, original)
     private fun id(s: String) = s.also { require(it.isNotBlank() && it.length<=240 && it.none(Char::isISOControl)) }
     private fun song(row: JSONObject, parentArt:String = ""): Track {
         val uuid = id(row.getString("id"))
@@ -261,10 +262,10 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         require(t.document.startsWith(prefix) && t.key=="nas-"+digest(t.document))
         return id(t.document.removePrefix(prefix))
     }
-    suspend fun verifyRecording(t:Track) {
+    suspend fun verifyRecording(t:Track, exact: Boolean = false) {
         val source=identifier(t)
-        if(original==profile.identity)return
-        val key=MusicRoutes.verifiedKey(t,profile)
+        if(original==profile.identity && !exact)return
+        val key=MusicRoutes.verifiedKey(t,profile) + if (exact) ":exact" else ""
         val now=android.os.SystemClock.elapsedRealtime()
         val previous=MusicRoutes.verified[key]
         if(previous!=null && now-previous<120000)return
@@ -277,7 +278,8 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 it.document=="litz-nas:"+profile.identity+":"+source
             }?:throw RecordingConflict()
         }
-        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other))
+        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other) ||
+            exact && !t.sameAlbumRecording(other))
             throw RecordingConflict()
         if(MusicRoutes.verified.size>400)MusicRoutes.verified.clear()
         MusicRoutes.verified[key]=now

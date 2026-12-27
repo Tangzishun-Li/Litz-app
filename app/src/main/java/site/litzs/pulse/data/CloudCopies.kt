@@ -13,6 +13,7 @@ internal class CloudCopies(
     private val routes: Long = NasAccess.changes.value,
     private val receipts: Long = DownloadReview.revision.value,
     private val server: Long = ServiceProfile.revision.value,
+    private val comparison: MatchedLibrary? = null,
 ) {
     val likes = entries.filter { it.liked }.map { it.track.key }.toSet()
     private val offline = entries.filter { it.offline }.map { it.track.key }.toSet()
@@ -26,7 +27,18 @@ internal class CloudCopies(
 
     fun verified(song: Track): Track? = if (current()) pointers[song.key]?.let { known[it] } else null
 
-    fun preferred(song: Track): Track? = if (song.key in offline) null else match(song)
+    fun preferred(song: Track): Track? {
+        if (song.key in offline) return null
+        val nas = match(song) ?: return null
+        val chosen = pointers[song.key] == nas.key
+        val exact = song.sameAlbumRecording(nas)
+        // A deliberately linked edition remains playable, but must not compete with another edition.
+        if (!chosen && !exact) return null
+        if (comparison == null || !chosen || !exact || !song.routeOnlineAudio || nas.key in offline ||
+            candidates[song.originalLabel.title.musicKey()]?.singleOrNull { song.sameAlbumRecording(it) } != nas)
+            return nas
+        return nas.copy(matched = MatchedSong(song, comparison))
+    }
 
     fun match(song: Track): Track? {
         if (!song.song || song.source != "netease" || song.document.isNotEmpty() || !current()) return null
@@ -53,7 +65,15 @@ internal class CloudCopies(
             val pointers = DownloadReview.cloudPointers(c, profiles)
             val entries = ListeningLibrary.entries(c, if (profiles.isEmpty()) MusicView.FAVORITES else MusicView.ALL)
             ensureActive()
-            CloudCopies(entries, profiles.map { it.identity }, pointers, generation, reviewed, server)
+            val comparison = try {
+                if (profiles.isNotEmpty() && CloudAudioRoute.enabled(c) && MatchedMode.read(c).enabled(c) &&
+                    Seoul.supports(SettingsRepository(c).current().pairing)) {
+                    val cache = CloudCache.device(c)
+                    MatchedLibrary(cache, cache.ticket(), generation, server)
+                } else null
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { null }
+            CloudCopies(entries, profiles.map { it.identity }, pointers, generation, reviewed, server, comparison)
         }
     }
 }

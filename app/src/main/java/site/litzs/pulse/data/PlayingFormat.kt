@@ -113,16 +113,18 @@ internal object MusicProbe {
         return "库内 $reported → 当前 $received · 编码有变化"
     }
 
-    fun describe(t:Track,format:Format,route:NasRoute?,offline:Boolean,seekable:Boolean):PlayingFormat {
+    fun describe(t:Track,format:Format,route:NasRoute?,offline:Boolean,seekable:Boolean,matchedOnline:Boolean=false):PlayingFormat {
         val label=when {
             offline -> "手机副本"
             t.phoneAudio -> "手机文件"
+            matchedOnline -> "网易云 · 原线路"
             t.onNas -> route?.label ?: "飞牛"
             else -> t.provider
         }
         val method=when {
             offline -> "离线播放"
             t.phoneAudio -> "读取原文件"
+            matchedOnline -> "同曲择快播放 · 在线音频"
             t.onNas -> delivery(t.pressing.sourceCodec,encoding(format.sampleMimeType))
             else -> "在线音频 · 来源未声明转码状态"
         }

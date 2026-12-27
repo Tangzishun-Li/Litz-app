@@ -662,8 +662,16 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                                 "waiting" -> when {paused->"待领取 · 已暂停";!connected->"待领取 · 等待上线";else->"排队中"}
                                 "working" -> "已领取 · 飞牛下载中"
                                 "failed" -> t.issue
-                                "done" -> if(links[t.key]!=null || copies?.preferred(t) != null)"已关联 · 飞牛播放" else tracking[t.key]?.label ?: ("已写入 · 待核对  "+audioBytes(t.bytes))
-                                "saved" -> if (copies?.preferred(t) != null) "飞牛播放" else t.length
+                                "done" -> when {
+                                    copies?.preferred(t)?.matched != null -> "已核对同曲 · 可择快播放"
+                                    links[t.key]!=null || copies?.preferred(t) != null -> "已关联 · 飞牛播放"
+                                    else -> tracking[t.key]?.label ?: ("已写入 · 待核对  "+audioBytes(t.bytes))
+                                }
+                                "saved" -> when {
+                                    copies?.preferred(t)?.matched != null -> "已核对同曲 · 可择快播放"
+                                    copies?.preferred(t) != null -> "飞牛播放"
+                                    else -> t.length
+                                }
                                 else -> t.length
                             }
                         if (text.isNotEmpty())
