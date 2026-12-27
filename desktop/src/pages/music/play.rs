@@ -204,13 +204,13 @@ struct Control {
     waiting: AtomicBool,
 }
 impl Control {
-    fn new(ms: u64, volume: f32) -> Self {
+    fn new(ms: u64, volume: f32, paused: bool) -> Self {
         Self {
             quality: Default::default(),
             race: Default::default(),
             stop: Stop::default(),
             sink: Mutex::new(None),
-            paused: AtomicBool::new(false),
+            paused: AtomicBool::new(paused),
             volume: AtomicU32::new(volume.to_bits()),
             seek: AtomicU64::new(if ms > 0 { ms } else { IDLE }),
             position: AtomicU64::new(ms),
@@ -268,7 +268,7 @@ pub(super) struct Player {
 }
 impl Player {
     pub fn start(t: Track, profile: Option<Profile>, pos: u64, volume: f32) -> Self {
-        Self::launch(t, profile, None, pos, volume)
+        Self::launch(t, profile, None, pos, volume, false)
     }
     pub fn launch(
         t: Track,
@@ -276,10 +276,12 @@ impl Player {
         online: Option<super::online::Request>,
         pos: u64,
         volume: f32,
+        paused: bool,
     ) -> Self {
         let proof = super::delivery::Proof::playing(&t.id);
         let current = Arc::downgrade(&proof);
-        let ctrl = Arc::new(Control::new(pos, volume));
+        // A fallback must inherit pause before the decoder can open a sink.
+        let ctrl = Arc::new(Control::new(pos, volume, paused));
         let shared = ctrl.clone();
         let (tx, events) = mpsc::sync_channel(1);
         let _ = thread::Builder::new()
@@ -305,11 +307,16 @@ impl Player {
     pub fn lane(&self) -> Option<Lane> {
         self.ctrl.race.get()?.winner()
     }
-    pub fn alternate(&self, error: &str) -> Option<Lane> {
+    pub fn fallback(&self, error: &str, initial_library: bool) -> Option<(Lane, bool)> {
         if error == OUTPUT || error == super::work::CANCELLED {
             return None;
         }
-        self.ctrl.race.get()?.alternate()
+        let lane = match self.ctrl.race.get() {
+            Some(race) => race.alternate()?,
+            None if initial_library => Lane::Cloud,
+            None => return None,
+        };
+        Some((lane, self.paused()))
     }
     pub fn ready(&self) -> bool {
         self.ctrl.ready.load(Acquire)
@@ -553,7 +560,7 @@ mod tests {
             pair.copy_from_slice(&8192_i16.to_le_bytes());
         }
         let decoder = Decoder::new(io::Cursor::new(wav)).unwrap();
-        let ctrl = Arc::new(Control::new(500, 0.5));
+        let ctrl = Arc::new(Control::new(500, 0.5, false));
         let output = ctrl.clone();
         let (send, receive) = mpsc::channel();
         let handle = thread::spawn(move || {
@@ -589,7 +596,7 @@ mod tests {
     }
     #[test]
     fn a_retired_sink_never_receives_late_audio() {
-        let ctrl = Control::new(0, 1.);
+        let ctrl = Control::new(0, 1., false);
         let sink = ctrl.open(&mut || Ok(Sink::new_idle().0)).unwrap();
         ctrl.detach();
         assert!(!ctrl
@@ -643,8 +650,32 @@ mod tests {
         assert!(r.read(&mut [0; 1]).is_err());
     }
     #[test]
+    fn an_early_library_failure_keeps_pause_before_the_next_sink_opens() {
+        let (_tx, events) = mpsc::sync_channel(1);
+        let player = Player {
+            _proof: Arc::default(),
+            ctrl: Arc::new(Control::new(6200, 0.5, false)),
+            events,
+        };
+        assert_eq!(player.fallback(NET, true), Some((Lane::Cloud, false)));
+        player.pause(true);
+        for error in [NET, BAD_FILE] {
+            let (lane, paused) = player.fallback(error, true).unwrap();
+            assert_eq!(lane, Lane::Cloud);
+            assert!(paused);
+            let next = Control::new(player.position(), 0.5, paused);
+            let sink = next.open(&mut || Ok(Sink::new_idle().0)).unwrap();
+            assert!(sink.is_paused());
+            assert_eq!(next.position.load(Acquire), 6200);
+        }
+        assert_eq!(player.fallback(OUTPUT, true), None);
+        assert_eq!(player.fallback(CANCELLED, true), None);
+        assert_eq!(player.fallback(NET, false), None);
+    }
+
+    #[test]
     fn stop_and_seek_do_not_need_a_device() {
-        let ctrl = Arc::new(Control::new(0, 0.5));
+        let ctrl = Arc::new(Control::new(0, 0.5, false));
         let (_tx, events) = mpsc::sync_channel(1);
         let p = Player {
             _proof: Arc::default(),

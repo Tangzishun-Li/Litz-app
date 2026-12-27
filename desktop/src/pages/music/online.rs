@@ -288,10 +288,10 @@ impl Music {
         self.online.as_ref().map_or(&self.db.queue, |s| &s.queue)
     }
     pub(super) fn start_online(&mut self, force_cloud: bool) {
-        self.launch_online(force_cloud, None);
+        self.launch_online(force_cloud, None, false);
     }
 
-    fn launch_online(&mut self, force_cloud: bool, retry: Option<Lane>) {
+    fn launch_online(&mut self, force_cloud: bool, retry: Option<Lane>, paused: bool) {
         let Some(s) = &mut self.online else {
             return;
         };
@@ -340,7 +340,14 @@ impl Music {
         self.follow = true;
         self.drag_ms = None;
         self.begin_playback();
-        self.player = Some(Player::launch(input, profile, req, pos, self.db.volume));
+        self.player = Some(Player::launch(
+            input,
+            profile,
+            req,
+            pos,
+            self.db.volume,
+            paused,
+        ));
     }
 
     pub(super) fn advance_online(&mut self, back: bool, automatic: bool) {
@@ -368,33 +375,21 @@ impl Music {
         let Some(result) = result else {
             return;
         };
+        let initial_library =
+            !self.started && !s.retried && !matches!(s.track.source, Source::Online);
         let alternate = result
             .err()
-            .and_then(|error| p.alternate(error))
-            .filter(|_| self.db.music_route == Route::Auto && s.item().manual.is_none());
-        let paused = p.paused();
+            .filter(|_| self.db.music_route == Route::Auto && s.item().manual.is_none())
+            .and_then(|error| p.fallback(error, initial_library));
         self.player = None;
-        if let Some(lane) = alternate {
-            self.launch_online(lane == Lane::Cloud, Some(lane));
-            if let Some(next) = &self.player {
-                if paused {
-                    next.pause(true);
-                }
+        if let Some((lane, paused)) = alternate {
+            self.launch_online(lane == Lane::Cloud, Some(lane), paused);
+            if self.player.is_some() {
                 self.tell(format!("当前线路中断，正在切换至{}", lane.label()));
             }
             return;
         }
         match result {
-            Err(_)
-                if !self.started
-                    && !s.retried
-                    && s.item().manual.is_none()
-                    && self.db.music_route == Route::Auto
-                    && !matches!(s.track.source, Source::Online) =>
-            {
-                self.start_online(true);
-                self.tell("曲库录音不可用，正在切换至网易云在线");
-            }
             Err(error) => self.tell(format!("播放中断 · {error}。可以重试或切换播放来源。")),
             Ok(()) if matches!(self.timer, Timer::End) => {
                 self.timer = Timer::Off;

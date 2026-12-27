@@ -64,7 +64,7 @@ impl Race {
     // The route header is delivered after the first chunk. A short first
     // chunk may not have won yet. Keep it local until the relay actually wins.
     fn delivered(&self, route: &Cell<Option<String>>) -> Option<String> {
-        if self.winner() == Some(Lane::Relay) {
+        if self.winner() == Some(Lane::Relay) && self.stops[Lane::Relay as usize].check().is_ok() {
             route.take()
         } else {
             None
@@ -91,40 +91,69 @@ impl Race {
                 .spawn(move || {
                     let stop = &race.stops[lane as usize];
                     let mut prefix = Vec::with_capacity(HEAD);
+                    let route = Cell::new(None);
+                    let publish = || {
+                        if let Some(id) = race.delivered(&route) {
+                            if let Some(owner) = current.upgrade() {
+                                owner.record(Kind::Audio, Some(id));
+                            }
+                        }
+                    };
                     let status = match stream {
                         Stream::Cloud(req) => req.stream(stop, |part, total| {
                             race.append(lane, &feed, &mut prefix, part, total)
                         }),
-                        Stream::Relay(t, profile) => {
-                            let route = Cell::new(None);
-                            let publish = || {
-                                if let Some(id) = race.delivered(&route) {
-                                    if let Some(owner) = current.upgrade() {
-                                        owner.record(Kind::Audio, Some(id));
-                                    }
-                                }
-                            };
-                            profile.stream(
-                                &t,
-                                stop,
-                                |part, total| {
-                                    race.append(lane, &feed, &mut prefix, part, total)?;
-                                    publish();
-                                    Ok(())
-                                },
-                                |id| {
-                                    route.set(id);
-                                    publish();
-                                },
-                            )
-                        }
-                    };
+                        Stream::Relay(t, profile) => profile.stream(
+                            &t,
+                            stop,
+                            |part, total| {
+                                race.append(lane, &feed, &mut prefix, part, total)?;
+                                publish();
+                                Ok(())
+                            },
+                            |id| {
+                                route.set(id);
+                                publish();
+                            },
+                        ),
+                    }
+                    .and_then(|()| race.complete(lane, &feed, &mut prefix));
+                    if lane == Lane::Relay && status.is_ok() {
+                        // A short chunked stream may only have won at EOF.
+                        publish();
+                    }
                     race.finish(lane, &feed, status);
                 });
             if task.is_err() {
                 self.finish(lane, buffer, Err(NET));
             }
         }
+    }
+
+    // Both clients verify any declared length before reporting a clean EOF.
+    // With no Content-Length a small valid recording may never fill HEAD.
+    fn complete(&self, lane: Lane, feed: &BufferSlot, prefix: &mut Vec<u8>) -> Outcome<()> {
+        self.stops[lane as usize].check()?;
+        if let Some(winner) = self.winner() {
+            return if winner == lane {
+                Ok(())
+            } else {
+                Err(CANCELLED)
+            };
+        }
+        // At EOF we have the entire candidate. Do not cancel the other lane
+        // for an empty response, metadata alone or an undecodable file.
+        if prefix.len() >= HEAD
+            || !audio_header(prefix)
+            || Decoder::new(io::Cursor::new(prefix.clone()))
+                .ok()
+                .and_then(|mut decoder| decoder.next())
+                .is_none()
+        {
+            return Err(BAD_FILE);
+        }
+        let size = prefix.len() as u64;
+        self.append(lane, feed, prefix, &[], Some(size))
     }
 
     fn append(
@@ -162,7 +191,7 @@ impl Race {
         if self.winner() == Some(lane) {
             feed.finish(result);
         } else if result != Err(CANCELLED) {
-            // A short, unrecognized or failed response cannot win. A canceled
+            // An unrecognized or failed response cannot win. A canceled
             // loser remains a candidate for one fresh playback attempt.
             let previous = self.failed.fetch_or(1 << lane as usize, AcqRel);
             if previous & (1 << lane.other() as usize) != 0 {
@@ -186,6 +215,102 @@ fn audio_header(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn short_wav() -> Vec<u8> {
+        let mut bytes = super::super::super::files::sample_wav();
+        bytes.truncate(44 + 1600);
+        bytes[4..8].copy_from_slice(&1636_u32.to_le_bytes());
+        bytes[40..44].copy_from_slice(&1600_u32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn complete_short_chunked_audio_wins_once_and_only_relay_has_a_receipt() {
+        let bytes = short_wav();
+        for lane in [Lane::Relay, Lane::Cloud] {
+            let race = Race::default();
+            let feed = BufferSlot::default();
+            let route = Cell::new(Some("north".to_owned()));
+            let mut prefix = Vec::new();
+            for chunk in bytes.chunks(117) {
+                race.append(lane, &feed, &mut prefix, chunk, None).unwrap();
+            }
+            assert!(race.winner().is_none());
+            assert!(race.delivered(&route).is_none());
+            assert!(feed.state.lock().unwrap().bytes.is_empty());
+            race.complete(lane, &feed, &mut prefix).unwrap();
+            assert_eq!(race.winner(), Some(lane));
+            assert_eq!(
+                race.delivered(&route),
+                (lane == Lane::Relay).then(|| "north".to_owned())
+            );
+            assert!(race.delivered(&route).is_none());
+            let mut late = short_wav();
+            assert_eq!(
+                race.complete(lane.other(), &feed, &mut late),
+                Err(CANCELLED)
+            );
+            race.finish(lane.other(), &feed, Err(CANCELLED));
+            race.finish(lane, &feed, Ok(()));
+            let state = feed.state.lock().unwrap();
+            assert_eq!(state.bytes, bytes);
+            assert_eq!(state.total, Some(bytes.len() as u64));
+            assert_eq!(state.finished, Some(Ok(())));
+        }
+    }
+
+    #[test]
+    fn invalid_or_cancelled_short_streams_never_publish() {
+        for mut prefix in [
+            Vec::new(),
+            b"RIFF0000WAVE".to_vec(),
+            b"<html>error</html>".to_vec(),
+        ] {
+            let race = Race::default();
+            let feed = BufferSlot::default();
+            let route = Cell::new(Some("north".to_owned()));
+            let result = race.complete(Lane::Relay, &feed, &mut prefix);
+            assert_eq!(result, Err(BAD_FILE));
+            race.finish(Lane::Relay, &feed, result);
+            assert!(race.winner().is_none());
+            assert!(race.stops[Lane::Cloud as usize].check().is_ok());
+            assert!(race.delivered(&route).is_none());
+            assert!(feed.state.lock().unwrap().bytes.is_empty());
+        }
+        let race = Race::default();
+        let feed = BufferSlot::default();
+        let route = Cell::new(Some("north".to_owned()));
+        race.cancel();
+        assert_eq!(
+            race.complete(Lane::Relay, &feed, &mut short_wav()),
+            Err(CANCELLED)
+        );
+        assert!(race.winner().is_none());
+        assert!(race.delivered(&route).is_none());
+        assert!(feed.state.lock().unwrap().bytes.is_empty());
+    }
+
+    #[test]
+    fn racing_fallback_preserves_pause_and_cannot_report_a_late_receipt() {
+        for first in [Lane::Cloud, Lane::Relay] {
+            let race = Arc::new(Race::default());
+            race.winner.set(first).unwrap();
+            let ctrl = Arc::new(Control::new(0, 0.5, true));
+            assert!(ctrl.race.set(race.clone()).is_ok());
+            let (_tx, events) = mpsc::sync_channel(1);
+            let player = Player {
+                _proof: Arc::default(),
+                ctrl,
+                events,
+            };
+            assert_eq!(player.fallback(NET, false), Some((first.other(), true)));
+            assert_eq!(player.fallback(OUTPUT, false), None);
+            assert_eq!(player.fallback(CANCELLED, false), None);
+            drop(player);
+            let route = Cell::new(Some("north".to_owned()));
+            assert!(race.delivered(&route).is_none());
+        }
+    }
 
     #[test]
     fn only_the_winning_relay_reports_delivery_even_with_a_split_prefix() {
