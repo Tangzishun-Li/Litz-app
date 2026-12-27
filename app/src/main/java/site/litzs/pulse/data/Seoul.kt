@@ -47,8 +47,11 @@ internal object Seoul {
     // Uses the same no-redirect, non-replaying client as other signed phone actions.
     internal fun desktopCall(request: okhttp3.Request) = post.newCall(request)
 
+    internal fun deliveryCall(routes: ServiceRoutes) =
+        post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/delivery"))
+
     internal fun gatewayCall(routes: ServiceRoutes) =
-        post.newCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
+        post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
 
     private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -93,9 +96,9 @@ internal object Seoul {
      * `seen` sample. Use the HTTP Date header as the partial snapshot's
      * server time; leave it unknown if the header is absent or malformed.
      */
-    internal fun readNode(p: Pairing?): NodeRead {
-        require(p != null && supports(p)) { "请先验证手机" }
-        val request = PhoneIdentity.request(PhoneIdentity.EDGE, "/node")
+    internal fun readNode(p: Pairing?, routes: ServiceRoutes = ServiceProfile.routes): NodeRead {
+        require(p != null && supports(p) && routes == ServiceProfile.routes) { "请先验证手机" }
+        val request = PhoneIdentity.request(routes.edge, "/node")
         var serverNow: Long? = null
         val raw =
             answer("/node", fast.newCall(request).execute()) { response ->
@@ -161,7 +164,8 @@ internal object Seoul {
                             429 -> "官方查询过于频繁，请稍后重试"
                             503 -> if (path == "/codex") "请检查服务器的 Codex 登录和网络" else "服务器正在启动"
                             else -> "服务器查询失败（HTTP ${it.code}）"
-                        }
+                        },
+                    fleetDenied = path == "/node" && (it.code == 401 || it.code == 403),
                 )
             }
             onResponse?.invoke(it)

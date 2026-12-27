@@ -67,10 +67,14 @@ fn store_separates_authorizations_and_drops_revoked_remote_quota() {
     };
     let report = serde_json::from_value(fixture(now())).unwrap();
     device
-        .complete(&ctx, &mut cx, Ok(Outcome::Connected(read, Some(report))))
+        .complete(
+            &ctx,
+            &mut cx,
+            Ok(Outcome::Connected(read, Some(report), None)),
+        )
         .unwrap();
     device
-        .complete(&ctx, &mut cx, Ok(Outcome::Connected(node, None)))
+        .complete(&ctx, &mut cx, Ok(Outcome::Connected(node, None, None)))
         .unwrap();
     assert!(cx.store.get::<RemoteQuota>(CODEX_CACHE).is_some());
     assert!(device.complete(&ctx, &mut cx, Err(net::REVOKED)).is_err());
@@ -280,7 +284,7 @@ fn monitor_keeps_names_status_and_missing_samples_distinct_at_grid_breakpoints()
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|y| (y - rows[0]).abs() < 1.));
     let filtered = render("仅有内存");
-    for label in ["0 / 1 在线", "离线", "未提供", "90.0%"] {
+    for label in ["0 / 1 在线", "已过期", "未提供", "90.0%"] {
         assert!(filtered.iter().any(|(text, _)| text == label), "{label}");
     }
     assert!(!filtered.iter().any(|(text, _)| text == "43.5%"));

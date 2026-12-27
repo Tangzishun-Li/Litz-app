@@ -3,6 +3,7 @@ package site.litzs.pulse
 import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.monitorHost
 import site.litzs.pulse.ops.*
 import site.litzs.pulse.widget.*
 
@@ -256,6 +257,52 @@ class WidgetDataCardsTest {
         assertFalse(fleetRefreshCommitAllowed(true, false, true, true))
         assertFalse(fleetRefreshCommitAllowed(true, true, false, true))
         assertFalse(fleetRefreshCommitAllowed(true, true, true, false))
+    }
+
+    @Test
+    fun deviceCardUsesTheSameStatusAtThirtyFiveAndThirtySixSecondsDespiteClockSkew() {
+        val device = Device("LINUX", "Linux 主机", "Linux", "linux")
+        val node = NodeSample(995, 10.0, 2, 20.0, 2.0, 30.0, 40.0, 0.0, 0.0, 80, emptyList())
+        val fleet = Fleet(1000, mapOf("linux" to node), receivedElapsed = 10_000L)
+        fun row(value: Fleet, elapsed: Long, failure: FleetFailure? = null): DeviceReading {
+            val settings = SettingsState(fleet = value, fleetAuthEpoch = 4L, fleetRevision = 2L)
+            val clock = settings.monitorClock(elapsed, failure, 6)
+            val result = widgetReadings(settings, listOf(device), clock).single()
+            val page = settings.monitorHost(device, clock)
+            assertEquals(page.state, result.status)
+            assertEquals(page.cpu, result.cpu)
+            assertEquals(page.ram, result.ram)
+            return result
+        }
+        for (offset in listOf(-300_000L, 300_000L)) {
+            val base = 1_000_000L + offset
+            val skewed = fleet.copy(receivedElapsed = base)
+            assertEquals("在线", row(skewed, base + 30_999).status)
+            assertEquals("", row(skewed, base + 30_999).badge)
+            assertEquals("过期", row(skewed, base + 31_000).badge)
+            assertEquals("缓存", row(skewed, base + 61_000).badge)
+        }
+        val offline = fleet.copy(nodes = mapOf("linux" to node.copy(status = "offline", seen = 0L)),
+            hubMissing = true)
+        assertEquals("离线", row(offline, 10_000L).badge)
+        assertTrue(deviceDescription(listOf(row(offline, 10_000L))).contains("已离线"))
+        assertEquals("未知", row(fleet.copy(nodes = mapOf("linux" to null)), 10_000L).badge)
+        assertEquals("未知", row(fleet.copy(now = 0L), 10_000L).badge)
+        assertEquals("未知", row(fleet.copy(nodes = mapOf("linux" to node.copy(
+            cpuKnown = false, memoryKnown = false))), 10_000L).badge)
+        val partial = row(fleet.copy(hubMissing = true), 10_000L)
+        assertEquals("缓存", partial.badge)
+        assertEquals("服务暂不可用", partial.status)
+        assertEquals("在线", row(fleet.copy(localMissing = true), 10_000L).status)
+        val failure = FleetFailure(4L, 2L, 6, 1000L, 10_000L, "测试断网")
+        assertEquals("缓存", row(fleet, 10_000L, failure).badge)
+        for (late in listOf(failure.copy(serverNow = 999L), failure.copy(receivedElapsed = 9_999L),
+            failure.copy(moduleRevision = 4), failure.copy(fleetRevision = 0L), failure.copy(authEpoch = 3L)))
+            assertEquals("在线", row(fleet, 10_000L, late).status)
+        assertEquals("缓存", row(fleet, 9_999L).badge)
+        assertEquals("缓存", row(fleet.copy(receivedElapsed = 0L), 10_000L).badge)
+        assertEquals("缓存", widgetReadings(SettingsState(fleet = fleet.copy(receivedElapsed = 0L)),
+            listOf(device)).single().badge)
     }
 
     @Test

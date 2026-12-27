@@ -145,6 +145,12 @@ fn stamp(time: i64) -> String {
         .unwrap_or_else(|| "时间未知".into())
 }
 
+fn flow_stamp(time: i64) -> String {
+    DateTime::from_timestamp(time + 28800, 0)
+        .map(|time| time.format("%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| "时间未知".into())
+}
+
 fn matched(query: &str, text: &str) -> bool {
     text.to_lowercase().contains(&query.trim().to_lowercase())
 }
@@ -444,6 +450,7 @@ struct Form {
     allow_replacement: bool,
     error: Option<&'static str>,
     grants: Vec<String>,
+    books_only: bool,
 }
 impl Default for Form {
     fn default() -> Self {
@@ -455,6 +462,7 @@ impl Default for Form {
             allow_replacement: false,
             error: None,
             grants: Vec::new(),
+            books_only: false,
         }
     }
 }
@@ -471,9 +479,17 @@ impl Form {
     fn ui(&mut self, ui: &mut Ui) -> Option<Pairing> {
         let mut submit = false;
         if let Some(pair) = &self.confirm {
+            let books_only = pair.books_only();
             sub(ui, "核对授权");
             ui.label(RichText::new(&pair.origin).strong().color(accent(ui)));
             match self.mode {
+                Mode::Pair if books_only => {
+                    ui.label("只申请书籍。不会获取监控、音乐、书目或阅读进度。每本原书都要在手机另行批准。");
+                    ui.checkbox(
+                        &mut self.allow_replacement,
+                        "确认配对成功后替换本机保存的连接",
+                    );
+                }
                 Mode::Pair => {
                     error(
                         ui,
@@ -498,6 +514,7 @@ impl Form {
             ui.horizontal_wrapped(|ui| {
                 let label = match self.mode {
                     Mode::Token => "验证并保存",
+                    Mode::Pair if books_only => "确认只申请书籍",
                     Mode::Pair => "替换授权并兑换",
                     Mode::Join => "确认登记",
                 };
@@ -527,7 +544,7 @@ impl Form {
                 ui,
                 match self.mode {
                     Mode::Pair => {
-                        "手机设置 → 连接 Mac。可在第二栏粘贴两行配对信息，配对码 15 分钟内有效。"
+                        "手机「设置 → 连接设置 → 连接 Mac 或 Windows」。旧版叫「连接 Mac」。配对码 15 分钟内有效，可在第二栏粘贴两行配对信息。"
                     }
                     Mode::Token => "只填写已保存的桌面只读令牌。重新签发会让旧 Mac 的授权失效。",
                     Mode::Join => {
@@ -541,7 +558,10 @@ impl Form {
                 ui.horizontal_wrapped(|ui| {
                     for (key, label) in GRANTS {
                         let mut checked = self.grants.iter().any(|g| g.as_str() == key);
-                        if ui.checkbox(&mut checked, label).changed() {
+                        if ui
+                            .add_enabled(!self.books_only, egui::Checkbox::new(&mut checked, label))
+                            .changed()
+                        {
                             if checked {
                                 self.grants.push(key.to_owned());
                                 self.grants.sort();
@@ -552,6 +572,13 @@ impl Form {
                         }
                     }
                 });
+                ui.add_enabled(
+                    self.grants.is_empty(),
+                    egui::Checkbox::new(&mut self.books_only, "只申请书籍"),
+                );
+                if self.books_only {
+                    muted(ui, "需手机生成同类配对码。旧网关不支持时保留原连接。配对后到书房申请一本原书。");
+                }
             }
             if self.mode == Mode::Token {
                 field(ui, &mut self.input, "43 位桌面只读令牌", 128, true);
@@ -568,9 +595,9 @@ impl Form {
             if let Some(msg) = self.error {
                 error(ui, msg);
             }
-            let can_check = self.mode != Mode::Pair || !self.grants.is_empty();
-            if self.mode == Mode::Pair && self.grants.is_empty() {
-                muted(ui, "请先显式选择至少一项只读范围；不会默认全选。");
+            let can_check = self.mode != Mode::Pair || self.books_only == self.grants.is_empty();
+            if !can_check {
+                muted(ui, "请选择只读范围，或单独选择「只申请书籍」。");
             }
             if ui
                 .add_enabled_ui(can_check, |ui| primary(ui, "核对地址"))
@@ -602,7 +629,7 @@ impl Form {
 }
 
 enum Outcome {
-    Connected(Credentials, Option<Report>),
+    Connected(Credentials, Option<Report>, Option<gateway::Access>),
     Updated(Report),
     Uploaded,
 }
@@ -625,6 +652,7 @@ pub struct Devices {
     auto_read: bool,
     next_read: Option<Instant>,
     auto_upload: bool,
+    share_counters: bool,
     next_upload: Option<Instant>,
     last_upload: Option<i64>,
     meter: Meter,
@@ -664,6 +692,9 @@ impl Devices {
     }
 
     fn refresh(&mut self, store: &Store, ctx: &egui::Context) {
+        if self.revoked || self.blocked {
+            return;
+        }
         let Some(keys) = self.read.clone() else {
             return;
         };
@@ -685,6 +716,7 @@ impl Devices {
         if self.work.is_some() {
             return;
         }
+        let sample = sample.for_report(self.share_counters);
         self.uploading = true;
         self.next_upload = Some(Instant::now() + Duration::from_secs(10));
         self.problem = None;
@@ -694,7 +726,41 @@ impl Devices {
         }));
     }
 
-    fn apply(&mut self, store: &mut Store, report: Report) -> Result<()> {
+    fn apply(&mut self, store: &mut Store, mut report: Report) -> Result<()> {
+        report.checked()?;
+        if self.revoked || !self.insights.accepts(&report) {
+            return Err(net::REVOKED);
+        }
+        report.received = Some(Instant::now());
+        if let Some(old) = self.report.as_ref() {
+            if old.grants == report.grants {
+                if report.generated_at < old.generated_at {
+                    return Err("忽略较早的监控报告，保留上次采样");
+                }
+                if report.generated_at == old.generated_at {
+                    report.received = old.received;
+                }
+                // Never merge across authorization changes, missing hosts or
+                // different metric timestamps. An explicit offline event wins.
+                for h in &mut report.nodes {
+                    if let Some(previous) = old.nodes.iter().find(|p| p.id == h.id) {
+                        if h.measured_at.is_some()
+                            && h.measured_at < previous.measured_at
+                            && h.status.as_deref() != Some("offline")
+                        {
+                            *h = previous.clone();
+                        }
+                    }
+                }
+                for q in &mut report.subscriptions {
+                    if let Some(previous) = old.subscriptions.iter().find(|p| p.id == q.id) {
+                        if q.measured_at < previous.measured_at {
+                            *q = previous.clone();
+                        }
+                    }
+                }
+            }
+        }
         self.insights.record(store, self.read.as_ref(), &report);
         store.remove(CODEX_CACHE);
         let codex = report
@@ -702,19 +768,33 @@ impl Devices {
             .iter()
             .find(|s| s.id == "codex-local")
             .cloned();
-        self.report = Some(report);
         if let Some(sub) = codex {
-            store.put(CODEX_CACHE, &sub).map_err(|_| SAVE_ERROR)?;
+            ai::cache_remote(store, &sub, report.reference(), false)?;
         }
+        self.report = Some(report);
         Ok(())
     }
 
     fn revoke_read(&mut self, store: &mut Store) {
         self.auto_read = false;
+        self.next_read = None;
+        if !self.uploading {
+            self.work = None;
+        }
         self.report = None;
         self.insights.clear(store);
         self.revoked = true;
+        self.read = None;
+        store.remove(ON_OPEN);
         store.remove(CODEX_CACHE);
+        // Forget just this denied bearer. Keep the separate collector binding.
+        if store
+            .set_secret(READ_KEY, None)
+            .and_then(|_| store.flush())
+            .is_err()
+        {
+            self.blocked = true;
+        }
     }
 
     fn complete(
@@ -725,18 +805,19 @@ impl Devices {
     ) -> Result<()> {
         let pairing = std::mem::take(&mut self.pairing);
         let uploading = std::mem::take(&mut self.uploading);
-        if outcome.is_err() && !pairing {
-            if uploading {
-                self.auto_upload = false;
-            } else {
-                self.auto_read = false;
+        let result = match outcome {
+            Ok(Outcome::Updated(report)) => {
+                if self.revoked || !self.loaded || self.read.is_none() {
+                    return Err(net::REVOKED);
+                }
+                self.apply(cx.store, report)
             }
-            if matches!(outcome, Err(net::REVOKED)) && !uploading {
-                self.revoke_read(cx.store);
+            Err(error) => Err(error),
+            Ok(Outcome::Uploaded) => {
+                self.last_upload = Some(now());
+                Ok(())
             }
-        }
-        match outcome? {
-            Outcome::Connected(keys, report) => {
+            Ok(Outcome::Connected(keys, report, access)) => {
                 let agent = matches!(keys, Credentials::Agent { .. });
                 if !agent {
                     self.report = None;
@@ -752,6 +833,7 @@ impl Devices {
                 self.form = None;
                 if agent {
                     self.agent = Some(keys);
+                    self.share_counters = false;
                     self.auto_upload = false;
                     self.last_upload = None;
                     cx.notice = Some("已登记，尚未上传本机负载".into());
@@ -759,6 +841,9 @@ impl Devices {
                     self.insights.clear(cx.store);
                     self.read = Some(keys);
                     self.insights.restore(cx.store, self.read.as_ref());
+                    if let Some(access) = access {
+                        self.insights.pin(cx.store, access);
+                    }
                     self.revoked = false;
                     cx.notice = Some("只读连接已保存".into());
                     if let Some(report) = report {
@@ -767,14 +852,27 @@ impl Devices {
                         self.refresh(cx.store, ctx);
                     }
                 }
+                Ok(())
             }
-            Outcome::Updated(report) => {
-                self.revoked = false;
-                self.apply(cx.store, report)?;
+        };
+        if let Err(error) = result {
+            if !pairing {
+                if uploading {
+                    self.auto_upload = false;
+                } else if error == net::REVOKED {
+                    self.revoke_read(cx.store);
+                } else {
+                    self.auto_read = false;
+                    if let Some(r) = &mut self.report {
+                        r.cached = true;
+                        if let Some(q) = r.subscriptions.iter().find(|q| q.id == "codex-local") {
+                            ai::cache_remote(cx.store, q, r.reference(), true)?;
+                        }
+                    }
+                }
             }
-            Outcome::Uploaded => self.last_upload = Some(now()),
         }
-        Ok(())
+        result
     }
 
     pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
@@ -787,6 +885,9 @@ impl Devices {
             }
         }
         self.meter.tick(ctx);
+        if let Some(done) = Job::poll(&mut self.work) {
+            self.problem = self.complete(ctx, cx, done).err();
+        }
         if !self.blocked && !self.revoked && !self.pairing {
             if let Err(e) = self.insights.tick(ctx, cx, self.read.as_ref()) {
                 if !self.uploading {
@@ -797,10 +898,8 @@ impl Devices {
             }
         }
         if !self.meter.running() {
+            self.share_counters = false;
             self.auto_upload = false;
-        }
-        if let Some(done) = Job::poll(&mut self.work) {
-            self.problem = self.complete(ctx, cx, done).err();
         }
         if self.work.is_none() && self.form.is_none() && self.forget.is_none() {
             let due = |when: Option<Instant>| when.is_none_or(|at| Instant::now() >= at);
@@ -814,14 +913,16 @@ impl Devices {
         if self.auto_read || self.auto_upload || self.work.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        let time = now();
         let (heading, detail) = if let Some(report) = &self.report {
+            let time = report.reference();
             let count = report.nodes.iter().filter(|n| n.live(time)).count();
             if count > 0 {
                 ctx.request_repaint_after(Duration::from_secs(2));
             }
             (
-                if report.nodes.is_empty() {
+                if report.cached {
+                    "上次采样 · 缓存已过期".into()
+                } else if report.nodes.is_empty() {
                     "网关已连接".into()
                 } else {
                     format!("{count} / {} 台在线", report.nodes.len())
@@ -833,7 +934,7 @@ impl Devices {
                 format!("本机 CPU  {:.0}%", sample.cpu),
                 format!("内存 {:.0}%", sample.memory),
             )
-        } else if self.read.is_some() {
+        } else if self.read.is_some() || self.revoked {
             (
                 "只读监控".into(),
                 if self.revoked {
@@ -867,6 +968,7 @@ impl Devices {
     }
 
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        crate::pages::music::delivery::invalidate();
         if self.pairing {
             cx.notice = Some("配对已中止，服务器可能已兑换配对码，请在手机核对".into());
         }
@@ -876,6 +978,10 @@ impl Devices {
 
     fn disconnect(&mut self, store: &mut Store, agent: bool) -> Result<()> {
         if !agent {
+            if !self.uploading {
+                self.work = None;
+            }
+            self.next_read = None;
             store.remove(CODEX_CACHE);
             store.remove(ON_OPEN);
         }
@@ -883,6 +989,7 @@ impl Devices {
         self.forget = None;
         if agent {
             self.agent = None;
+            self.share_counters = false;
             self.last_upload = None;
             self.auto_upload = false;
         } else {
@@ -905,8 +1012,8 @@ impl Devices {
                     self.pairing = true;
                     self.problem = None;
                     self.work = Some(Job::network(cx.store, ui.ctx(), async move {
-                        let (keys, report) = pair.redeem().await?;
-                        Ok(Outcome::Connected(keys, report))
+                        let (keys, report, access) = pair.redeem().await?;
+                        Ok(Outcome::Connected(keys, report, access))
                     }));
                 }
             }
@@ -965,7 +1072,7 @@ impl Devices {
         } else {
             muted(
                 ui,
-                "用手机的「连接 Mac」配对码查看设备负载、Codex 额度和 RSS 未读总数。",
+                "用手机的电脑配对码，查看已授权的设备负载、Codex 额度和 RSS 未读数。",
             );
         }
         ui.separator();
@@ -982,9 +1089,15 @@ impl Devices {
             ui.label(keys.address());
             muted(
                 ui,
-                "仅上报 CPU、核心数、内存和磁盘用量、收发速率与运行时间。不会传送文件或程序名称。",
+                "默认只上报 CPU、核心数、内存和磁盘用量、收发速率与运行时间。不会传送文件或程序名称。",
             );
             let ready = self.meter.latest().is_some_and(meter::Sample::complete);
+            ui.add_enabled_ui(ready && !self.uploading, |ui| {
+                ui.checkbox(
+                    &mut self.share_counters,
+                    "本次上报附带累计收发字节，用于计算今日流量",
+                );
+            });
             if !ready {
                 muted(ui, "请先开始本地采样，等待读数齐全。");
             }
@@ -1097,11 +1210,27 @@ impl Devices {
                     && !self.blocked
                     && self.work.is_none()
                 {
-                    if let Some(index) = options(ui, [
-                        (Mark::Server,"查看其他设备","用手机「连接 Mac」的配对码，只读查看负载、Codex 额度和 RSS 未读数。","连接服务器"),
-                        (Mark::Phone,"在手机上查看本机","在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。","登记这台电脑"),
-                    ]) {
-                        self.form = Some(Form { mode: if index == 0 { Mode::Pair } else { Mode::Join }, ..Form::default() });
+                    if let Some(index) = options(
+                        ui,
+                        [
+                            (
+                                Mark::Server,
+                                "查看其他设备",
+                                "用手机的电脑配对码，只读查看负载、Codex 额度和 RSS 未读数。",
+                                "连接服务器",
+                            ),
+                            (
+                                Mark::Phone,
+                                "在手机上查看本机",
+                                "在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。",
+                                "登记这台电脑",
+                            ),
+                        ],
+                    ) {
+                        self.form = Some(Form {
+                            mode: if index == 0 { Mode::Pair } else { Mode::Join },
+                            ..Form::default()
+                        });
                     }
                     return;
                 }
@@ -1148,6 +1277,7 @@ fn replacing_legacy_read_access_is_optional_and_specific_to_one_exchange() {
         form.grants.is_empty(),
         "new read-only issuance must default to no grants"
     );
+    assert!(!form.books_only);
     let pair =
         |mode| Pairing::new("https://device.example.invalid", &"A".repeat(20), mode).unwrap();
     form.confirm = Some(pair(Mode::Pair));

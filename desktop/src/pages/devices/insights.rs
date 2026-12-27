@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 mod wire;
 use wire::*;
 mod center;
+mod delivery;
 mod details;
 mod plots;
 #[cfg(test)]
@@ -82,6 +83,8 @@ impl Prefs {
 #[derive(Default, Serialize, Deserialize)]
 struct Cache {
     owner: String,
+    #[serde(default)]
+    device: Option<String>,
     grants: Vec<String>,
     prefs: Prefs,
     summary: Option<Summary>,
@@ -103,14 +106,17 @@ struct Reading {
 }
 impl Cache {
     fn record(&mut self, report: &Report) {
-        let floor = now() - WEEK;
+        let floor = report.generated_at - WEEK;
         self.samples.retain(|key, points| {
             points.retain(|p| p.at >= floor);
             report.nodes.iter().any(|h| h.id == *key) && !points.is_empty()
         });
         let capacity = (48000 / report.nodes.len().max(1)).min(10081);
         for h in &report.nodes {
-            let Some(at) = h.measured_at.filter(|t| *t >= floor && *t <= now() + 300) else {
+            let Some(at) = h
+                .measured_at
+                .filter(|t| *t >= floor && *t <= report.generated_at)
+            else {
                 continue;
             };
             let r = &h.resources;
@@ -234,9 +240,11 @@ pub(super) struct Insights {
     metric: usize,
     range: usize,
     ops_metric: usize,
+    delivery: delivery::Panel,
     selected: Option<i64>,
     by_service: bool,
     nas: Option<Nas>,
+    nas_received: Option<Instant>,
     costs: Option<(String, Costs)>,
     sort_cpu: bool,
 }
@@ -265,6 +273,7 @@ impl Insights {
         }
     }
     pub fn clear(&mut self, store: &mut Store) {
+        crate::pages::music::delivery::invalidate();
         *self = Self::default();
         store.remove(KEY);
     }
@@ -282,6 +291,27 @@ impl Insights {
         self.next =
             Some(Instant::now() + Duration::from_secs(u64::from(self.cache.prefs.interval) * 60));
     }
+    pub fn pin(&mut self, store: &mut Store, access: gateway::Access) {
+        self.cache.device = Some(access.device);
+        self.cache.grants = access.grants;
+        self.save(store);
+    }
+    // A token never gains a category. Keep the receipt across restarts and
+    // reject a legacy-shaped response after a scoped pairing.
+    pub fn accepts(&self, r: &Report) -> bool {
+        let device = r.device.as_deref().unwrap_or("legacy");
+        if let Some(bound) = &self.cache.device {
+            if bound != device {
+                return false;
+            }
+        } else if self.cache.grants.is_empty() {
+            return true;
+        }
+        match &r.grants {
+            Some(grants) => grants.iter().all(|g| self.cache.grants.contains(g)),
+            None => self.cache.grants.is_empty(),
+        }
+    }
     pub fn record(&mut self, store: &mut Store, keys: Option<&Credentials>, r: &Report) {
         if let Some(k) = keys {
             if self.cache.owner != identity(k) {
@@ -289,7 +319,24 @@ impl Insights {
                 self.restore(store, Some(k));
             }
         }
+        self.cache.device = Some(r.device.clone().unwrap_or_else(|| "legacy".into()));
         let grants = r.grants.clone().unwrap_or_default();
+        let live = matches!(keys, Some(Credentials::Read { .. }))
+            && r.device.is_some()
+            && r.allows("nas")
+            && r.gateway_delivery;
+        if live && !self.delivery.live {
+            crate::pages::music::delivery::authorize();
+        } else if self.delivery.live && !live {
+            if self.delivery.showing {
+                self.cancel();
+            }
+            crate::pages::music::delivery::invalidate();
+        }
+        self.delivery.live = live;
+        if !self.delivery.live || self.cache.grants != grants {
+            self.delivery.close();
+        }
         if self.cache.grants != grants {
             self.task = None;
             self.pending = None;
@@ -305,13 +352,16 @@ impl Insights {
                 self.cache.prefs.enabled = false;
                 self.next = None;
             }
-            if !r.allows("details") {
+            if !r.allows("details") || !r.allows("monitor") {
                 self.cache.samples.clear();
             }
             self.cache.grants = grants;
         }
         if matches!(&self.view, View::Device(id) if !r.nodes.iter().any(|h|h.id==*id)) {
             self.home();
+        }
+        if !r.allows("monitor") && r.grants.is_some() {
+            self.cache.limits.clear();
         }
         self.cache.record(r);
         self.save(store);
@@ -322,6 +372,7 @@ impl Insights {
         self.error = None;
     }
     fn home(&mut self) {
+        self.delivery.close();
         self.cancel();
         self.view = View::List;
         self.stack.clear();
@@ -334,6 +385,7 @@ impl Insights {
             return false;
         }
         self.cancel();
+        self.delivery.close();
         self.view = self.stack.pop().unwrap_or_default();
         self.selected = None;
         self.editing = None;
@@ -346,7 +398,17 @@ impl Insights {
         true
     }
     fn queue(&mut self, r: Request) {
+        if matches!(r, Request::Delivery)
+            && !(self.delivery.live && self.allows("nas") && self.view == View::Nas)
+        {
+            return;
+        }
         self.cancel();
+        if matches!(r, Request::Delivery) {
+            self.delivery.begin();
+        } else if matches!(r, Request::Nas) {
+            self.delivery.close();
+        }
         self.pending = Some(r);
     }
     fn summary_request(&self) -> Request {
@@ -369,6 +431,7 @@ impl Insights {
             }
             self.stack.push(self.view.clone());
         }
+        self.delivery.close();
         self.view = view;
         self.selected = None;
         self.editing = None;
@@ -406,6 +469,12 @@ impl Insights {
                 Err(net::REVOKED) => {
                     return Err(net::REVOKED);
                 }
+                Err(delivery::DENIED) => {
+                    self.delivery.close();
+                    self.delivery.live = false;
+                    crate::pages::music::delivery::invalidate();
+                    self.error = Some(delivery::DENIED);
+                }
                 Err(e) => {
                     self.error = Some(e);
                     if self.task_summary {
@@ -415,6 +484,19 @@ impl Insights {
                         self.cache.note(e);
                         self.save(cx.store);
                     }
+                }
+                Ok(Response::Summary(s, _))
+                    if self.cache.summary.as_ref().is_some_and(|old| {
+                        s.now < old.now
+                            || s.latest
+                                .as_ref()
+                                .zip(old.latest.as_ref())
+                                .is_some_and(|(new, prior)| new.checked < prior.checked)
+                    }) =>
+                {
+                    self.cached = true;
+                    self.error = Some("巡检报告早于上次记录，已保留原采样");
+                    self.schedule();
                 }
                 Ok(Response::Summary(s, mut replay)) => {
                     self.cached = false;
@@ -449,8 +531,16 @@ impl Insights {
                     replay.retain(|e| seen.insert(e.key()));
                     replay.truncate(500);
                     self.cache.recovered = replay;
+                    // Replaying the same server time must not renew a cached sample.
+                    if self
+                        .cache
+                        .summary
+                        .as_ref()
+                        .is_none_or(|old| s.now > old.now)
+                    {
+                        self.cache.received = now();
+                    }
                     self.cache.summary = Some(s);
-                    self.cache.received = now();
                     if let Some((msg, high)) = self.cache.alert(now(), local_minute) {
                         cx.notice = Some(msg.into());
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -465,11 +555,41 @@ impl Insights {
                     self.save(cx.store);
                 }
                 Ok(Response::History(h)) => {
-                    self.cache.history.insert(h.id.clone(), h);
-                    self.save(cx.store);
+                    if self
+                        .cache
+                        .history
+                        .get(&h.id)
+                        .is_none_or(|old| h.now >= old.now)
+                    {
+                        self.cache.history.insert(h.id.clone(), h);
+                        self.save(cx.store);
+                    } else {
+                        self.error = Some("已忽略较早的巡检趋势");
+                    }
                 }
-                Ok(Response::Nas(data)) => self.nas = Some(data),
+                Ok(Response::Nas(data)) => {
+                    if self.nas.as_ref().is_some_and(|old| {
+                        data.now < old.now
+                            || data
+                                .snapshot
+                                .as_ref()
+                                .zip(old.snapshot.as_ref())
+                                .is_some_and(|(new, prior)| new.captured_at < prior.captured_at)
+                    }) {
+                        self.error = Some("已忽略较早的 NAS 快照");
+                    } else {
+                        if self.nas.as_ref().is_none_or(|old| data.now > old.now) {
+                            self.nas_received = Some(Instant::now());
+                        }
+                        self.nas = Some(data);
+                    }
+                }
                 Ok(Response::Costs(id, costs)) => self.costs = Some((id, costs)),
+                Ok(Response::Delivery(data)) => {
+                    if self.view == View::Nas && self.delivery.live && self.delivery.showing {
+                        self.error = self.delivery.receive(data).err();
+                    }
+                }
             }
         }
         let p = &self.cache.prefs;
@@ -494,6 +614,12 @@ impl Insights {
         if let Some(req) = self.pending.take() {
             let allowed = match &req {
                 Request::Nas => self.allows("nas"),
+                Request::Delivery => {
+                    self.view == View::Nas
+                        && self.delivery.live
+                        && self.allows("nas")
+                        && self.cache.owner == identity(keys)
+                }
                 Request::Costs(_) => self.allows("processes") && self.allows("monitor"),
                 _ => self.allows("ops") && self.cache.prefs.enabled,
             };
@@ -549,6 +675,8 @@ impl Insights {
                 ui,
                 cx,
                 report.and_then(|r| r.nodes.iter().find(|h| h.id == id)),
+                report.map_or(0, Report::reference),
+                report.is_some_and(|r| r.cached),
             ),
             _ => {
                 self.center(ui, cx);

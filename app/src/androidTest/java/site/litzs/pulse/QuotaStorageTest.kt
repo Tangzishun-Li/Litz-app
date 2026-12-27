@@ -15,9 +15,13 @@ import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import site.litzs.pulse.data.*
 import site.litzs.pulse.desktop.PcRelay
 import site.litzs.pulse.ops.*
+import site.litzs.pulse.ui.monitorHost
 import site.litzs.pulse.widget.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -200,7 +204,13 @@ class QuotaStorageTest {
             assertTrue(seeded.quotaProviderFailures.containsAll(setOf(id, "fixture-glm")))
 
             val priorRelay = requireNotNull(PcRelay.scope(repo))
+            val sampleTime = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+            assertEquals(FleetSaveResult.Advanced,
+                repo.saveFleet(requireNotNull(before.pairing), fleetRaw(sampleTime), staleScope))
+            assertEquals(sampleTime, repo.fleetStateRawForTest().highWater)
             repo.lockPhone()
+            assertNull(repo.fleetStateRawForTest().highWater)
+            assertNull(repo.fleetStateRawForTest().fleet)
             assertNull(PcRelay.scope(repo))
             val locked = SettingsRepository(context).current()
             assertNull(locked.pairing)
@@ -337,6 +347,7 @@ class QuotaStorageTest {
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
         val rawBefore = repo.fleetStateRawForTest()
+        val failedBefore = FleetWrites.failedReceipt.value
         val revisionBefore = Part.revision.value
         val displayBefore = WidgetRefresh.snapshot(context, "DEVICES")
         try {
@@ -345,6 +356,7 @@ class QuotaStorageTest {
         } finally {
             Part.revision.value = revisionBefore
             repo.restoreFleetStateRawForTest(rawBefore)
+            FleetWrites.failedReceipt.value = failedBefore
             WidgetRefresh.restore(context, "DEVICES", displayBefore)
         }
     }
@@ -364,6 +376,335 @@ class QuotaStorageTest {
         } finally {
             PcSampleWorker.cancelAll(context)
             WidgetRefresh.clear(context, "DEVICES")
+        }
+    }
+
+    @Test fun signedFleetDenialDropsLateDataAndPausesOnlyAutomaticMonitorReads() = runBlocking {
+        withFleetState { _, repo, before, profile ->
+            val now = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60
+            val active = repo.quotaScope()
+            val raw = fleetRaw(now)
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, raw, active))
+            val sample = requireNotNull(repo.current().fleet)
+            assertTrue(sample.receivedElapsed > 0L)
+            val equal = org.json.JSONObject(raw)
+                .put("_receipt_owner", "synthetic")
+                .put("_received_elapsed", Long.MAX_VALUE)
+            assertEquals(FleetSaveResult.Accepted, repo.saveFleet(profile, equal.toString(), active))
+            assertEquals(sample, repo.current().fleet)
+            val stored = repo.fleetStateRawForTest()
+            val offline = runCatching {
+                repo.readFleet(profile, active, fetch = { throw IOException("synthetic") })
+            }.exceptionOrNull()
+            assertTrue(offline is IOException)
+            assertEquals(stored, repo.fleetStateRawForTest())
+            assertEquals(sample, repo.current().fleet)
+            val failure = requireNotNull(FleetWrites.failedReceipt.value)
+            assertEquals(now, failure.serverNow)
+            assertEquals(sample.receivedElapsed, failure.receivedElapsed)
+            assertTrue(repo.current().monitorClock(sample.receivedElapsed, failure).expired)
+            val denial = runCatching {
+                repo.readFleet(profile, active, fetch = {
+                    PulseService.nodesFrom(true,
+                        fetchLocal = { throw PulseServiceError("denied", fleetDenied = true) },
+                        fetchNodes = { raw })
+                })
+            }.exceptionOrNull()
+            assertTrue(denial is PulseServiceError && denial.fleetDenied)
+            assertNull(repo.current().fleet)
+            assertNull(FleetWrites.failedReceipt.value)
+            val erased = repo.fleetStateRawForTest()
+            assertNull(erased.fleet)
+            assertEquals(now, erased.highWater)
+            val blocked = repo.quotaScope()
+            assertEquals(active.authEpoch, blocked.authEpoch)
+            assertFalse(repo.fleetCommitAllowed(profile, active))
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, fleetRaw(now + 50), active))
+            var calls = 0
+            val refused = runCatching {
+                repo.readFleet(profile, blocked, fetch = { calls++; raw })
+            }.exceptionOrNull()
+            assertTrue(refused is PulseServiceError && refused.fleetDenied)
+            assertEquals(0, calls)
+            val partial = org.json.JSONObject(fleetRaw(now + 1)).put("local_missing", true).toString()
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, partial, blocked, manual = true))
+            assertNull(repo.current().fleet)
+            // Erasing the payload does not make the same server second new.
+            for (time in listOf(now - 1, now)) {
+                val replay = repo.readFleet(profile, blocked, fetch = { calls++; fleetRaw(time) }, manual = true)
+                assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, replay, blocked, manual = true))
+                assertEquals(erased, repo.fleetStateRawForTest())
+                assertFalse(repo.fleetCommitAllowed(profile, blocked))
+                assertNull(repo.current().fleet)
+            }
+            val fresh = repo.readFleet(profile, blocked, fetch = { calls++; fleetRaw(now + 1) }, manual = true)
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, fresh, blocked, manual = true))
+            assertEquals(3, calls)
+            assertTrue(repo.fleetCommitAllowed(profile, repo.quotaScope()))
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, fleetRaw(now + 90), active))
+            assertEquals(now + 1, repo.current().fleet?.now)
+            assertNull(repo.current().monitorClock(sample.receivedElapsed + 10, failure).failure)
+        }
+    }
+
+    @Test fun restartAndSameBindingReauthorizationCannotReissueAnErasedReceipt() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val time = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+            val active = repo.quotaScope()
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, fleetRaw(time), active))
+            val stored = repo.fleetStateRawForTest()
+            val raw = requireNotNull(stored.fleet)
+            val received = requireNotNull(repo.current().fleet).receivedElapsed
+            assertTrue(storedFleet(raw, received - 1).cached)
+            assertTrue(storedFleet(raw, received).receiptClock(received + 61_000).expired)
+            // An elapsed value can also fit the new uptime after a reboot.
+            val legacy = org.json.JSONObject(raw).put("_receipt_owner", "prior-process")
+                .put("_received_elapsed", 1L).toString()
+            assertTrue(storedFleet(legacy, 50_000L).cached)
+            repo.restoreFleetStateRawForTest(stored.copy(fleet = legacy, highWater = null))
+            assertFalse(repo.current().monitorClock(50_000L, null).hasReceipt)
+            val denied = runCatching {
+                repo.readFleet(profile, active, fetch = { throw PulseServiceError("denied", fleetDenied = true) })
+            }.exceptionOrNull()
+            assertTrue(denied is PulseServiceError && denied.fleetDenied)
+            assertEquals(time, repo.fleetStateRawForTest().highWater)
+            val other = SettingsRepository(context)
+            other.authorizePhone(active.binding)
+            val next = other.quotaScope()
+            assertNotEquals(active.authEpoch, next.authEpoch)
+            assertFalse(other.fleetCommitAllowed(profile, next))
+            assertEquals(time, other.fleetStateRawForTest().highWater)
+            for (server in listOf(time - 1L, time)) {
+                assertEquals(FleetSaveResult.Rejected, other.saveFleet(profile, fleetRaw(server), next, manual = true))
+                assertNull(other.current().fleet)
+                assertNotNull(other.current().monitorClock(50_000L, null).failure)
+            }
+            assertEquals(FleetSaveResult.Advanced, other.saveFleet(profile, fleetRaw(time + 1L), next, manual = true))
+            val current = other.current()
+            assertEquals(time + 1L, current.fleet?.now)
+            assertFalse(current.monitorClock(android.os.SystemClock.elapsedRealtime(), null).expired)
+            assertTrue(other.fleetCommitAllowed(profile, other.quotaScope()))
+        }
+    }
+
+    @Test fun deviceClickBeforeSettingsOrFeedbackCannotAdoptANewerGrant() = runBlocking {
+        withFleetState { context, repo, initial, _ ->
+            WidgetRefresh.clear(context, "DEVICES")
+            val revision = Part.revision.value
+            val original = repo.quotaScope()
+            val sections = context.getSharedPreferences("sections_v3", 0)
+            val key = Part.DEVICES.name
+            val hadSetting = sections.contains(key)
+            check(Part.DEVICES.enabled(context))
+            val disabled = try {
+                check(sections.edit().putBoolean(key, false).commit())
+                DeviceWidgetStart.capture(context, revision)
+            } finally {
+                val edit = sections.edit()
+                if (hadSetting) edit.putBoolean(key, true) else edit.remove(key)
+                check(edit.commit())
+            }
+            assertTrue(Part.DEVICES.enabled(context))
+            assertNull(disabled.begin(context, repo, initial, WidgetRefresh.PENDING_SECONDS))
+            assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+            val start = DeviceWidgetStart.capture(context, revision)
+            repo.authorizePhone(original.binding)
+            assertNotEquals(original.authEpoch, repo.quotaScope().authEpoch)
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            var calls = 0
+            // The first async settings read saw the new grant, even at the same URL.
+            assertEquals(FleetWidgetOutcome.CANCELED, runFleetWidgetRefresh(
+                context, repo, repo.current(), revision, start = start,
+                afterFeedback = { fail("stale click must not begin") },
+                fetch = { calls++; fleetRaw(1000L) },
+            ))
+            assertEquals(attempt, WidgetRefresh.currentAttempt(context, "DEVICES"))
+            for (reauthorize in listOf(false, true)) {
+                WidgetRefresh.clear(context, "DEVICES")
+                var saved: SettingsRepository.FleetTestState? = null
+                var marker: Map<String, Any?>? = null
+                val outcome = runFleetWidgetRefresh(context, repo, repo.current(), Part.revision.value,
+                    afterFeedback = {
+                        if (reauthorize) repo.authorizePhone(original.binding)
+                        else {
+                            Part.revision.value += 2
+                            WidgetRefresh.invalidateDevices(context)
+                        }
+                        val time = maxOf(initial.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) +
+                            if (reauthorize) 120L else 60L
+                        val scope = repo.quotaScope()
+                        assertEquals(FleetSaveResult.Advanced, repo.saveFleetWithWidgetSnapshot(
+                            requireNotNull(scope.pairing), fleetRaw(time), scope, "新任务"))
+                        saved = repo.fleetStateRawForTest()
+                        assertTrue(WidgetRefresh.begin(context, "DEVICES", System.currentTimeMillis() / 1000,
+                            dataToken = "new", explicitCompletion = true))
+                        marker = WidgetRefresh.snapshot(context, "DEVICES")
+                    },
+                    fetch = { calls++; throw PulseServiceError("old denial", fleetDenied = true) },
+                )
+                assertEquals(FleetWidgetOutcome.CANCELED, outcome)
+                assertEquals(saved, repo.fleetStateRawForTest())
+                assertEquals(marker, WidgetRefresh.snapshot(context, "DEVICES"))
+            }
+            assertEquals(0, calls)
+        }
+    }
+
+    @Test fun deviceClickCannotFollowRebindingOrEraseTheNewDevicesMarker() = runBlocking {
+        withFleetState { context, repo, before, old ->
+            val routes = ServiceProfile.routes
+            val original = repo.quotaScope()
+            check(routes.hub == old.url && routes.edge == "https://test.invalid/pulse-edge")
+            val time = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(old, fleetRaw(time), original))
+            var marker: Map<String, Any?>? = null
+            var saved: SettingsRepository.FleetTestState? = null
+            var calls = 0
+            try {
+                WidgetRefresh.clear(context, "DEVICES")
+                val click = repo.current()
+                val result = runFleetWidgetRefresh(context, repo, click, Part.revision.value,
+                    afterFeedback = {
+                        val oldId = WidgetRefresh.currentAttempt(context, "DEVICES")
+                        ServiceProfile.install(ServiceRoutes.from("https://second.invalid/pulse"))
+                        repo.authorizePhone(original.binding)
+                        val next = repo.quotaScope()
+                        val profile = requireNotNull(next.pairing)
+                        assertNotEquals(old.url, profile.url)
+                        assertNull(repo.current().fleet)
+                        assertNull(repo.fleetStateRawForTest().highWater)
+                        // A different server may legitimately use a lower time.
+                        assertEquals(FleetSaveResult.Advanced, repo.saveFleetWithWidgetSnapshot(
+                            profile, fleetRaw(1000L), next, "新设备"))
+                        saved = repo.fleetStateRawForTest()
+                        val now = System.currentTimeMillis() / 1000
+                        assertTrue(WidgetRefresh.begin(context, "DEVICES", now,
+                            dataToken = "new-device", explicitCompletion = true))
+                        marker = WidgetRefresh.snapshot(context, "DEVICES")
+                        // Even timeout cleanup by the old id must leave this newer marker intact.
+                        assertFalse(WidgetRefresh.active(context, "DEVICES", oldId, now + 300))
+                        WidgetRefresh.complete(context, "DEVICES", false, now + 300, oldId)
+                        WidgetRefresh.restore(context, "DEVICES", emptyMap(), oldId)
+                    },
+                    fetch = { calls++; throw PulseServiceError("late denial", fleetDenied = true) },
+                )
+                assertEquals(FleetWidgetOutcome.CANCELED, result)
+                assertEquals(0, calls)
+                assertEquals(saved, repo.fleetStateRawForTest())
+                assertEquals(marker, WidgetRefresh.snapshot(context, "DEVICES"))
+                assertEquals(1000L, repo.current().fleet?.now)
+            } finally {
+                ServiceProfile.install(routes)
+                repo.authorizePhone(original.binding)
+                repo.desktop(before.rustEnabled, before.forceRelay, before.allowFiles,
+                    old.rustdesk, old.rustdeskServer, old.rustdeskKey)
+            }
+        }
+    }
+
+    @Test fun inFlightDeviceDenialAndSuccessCannotTouchAnotherAuthorization() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val base = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+            for (denial in listOf(false, true)) {
+                val time = if (denial) base + 1 else base
+                val original = repo.quotaScope()
+                var marker: Map<String, Any?>? = null
+                var saved: SettingsRepository.FleetTestState? = null
+                WidgetRefresh.clear(context, "DEVICES")
+                val result = runFleetWidgetRefresh(context, repo, repo.current(), Part.revision.value,
+                    fetch = { requested ->
+                        assertEquals(profile, requested)
+                        repo.authorizePhone(original.binding)
+                        val next = repo.quotaScope()
+                        assertNotEquals(original.authEpoch, next.authEpoch)
+                        assertEquals(FleetSaveResult.Advanced,
+                            repo.saveFleetWithWidgetSnapshot(profile, fleetRaw(time), next, "新授权"))
+                        saved = repo.fleetStateRawForTest()
+                        assertTrue(WidgetRefresh.begin(context, "DEVICES", System.currentTimeMillis() / 1000,
+                            dataToken = "current", explicitCompletion = true))
+                        marker = WidgetRefresh.snapshot(context, "DEVICES")
+                        if (denial) throw PulseServiceError("late", fleetDenied = true)
+                        fleetRaw(time + 1000L)
+                    },
+                )
+                assertNotNull(saved)
+                assertNotNull(marker)
+                assertEquals(FleetWidgetOutcome.CANCELED, result)
+                assertEquals(saved, repo.fleetStateRawForTest())
+                assertEquals(marker, WidgetRefresh.snapshot(context, "DEVICES"))
+                assertTrue(repo.fleetCommitAllowed(profile, repo.quotaScope()))
+            }
+        }
+    }
+
+    @Test fun deviceCardSuccessIsVisibleOnReentryEvenAfterAnOlderFailure() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val time = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+            val scope = repo.quotaScope()
+            assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, fleetRaw(time), scope))
+            val old = repo.current()
+            val failure = runCatching { repo.readFleet(profile, scope, fetch = { throw IOException("offline") }) }
+            assertTrue(failure.isFailure)
+            val oldFailure = requireNotNull(FleetWrites.failedReceipt.value)
+            assertTrue(old.monitorClock(android.os.SystemClock.elapsedRealtime(), oldFailure).expired)
+            assertEquals(FleetSaveResult.Accepted, repo.saveFleet(profile, fleetRaw(time), scope))
+            assertEquals(oldFailure, FleetWrites.failedReceipt.value)
+            assertEquals(old.fleet, repo.current().fleet)
+            withTimeout(15_000L) {
+                val entered = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val late = async {
+                    runCatching { repo.readFleet(profile, scope, fetch = {
+                        entered.complete(Unit)
+                        release.await()
+                        throw IOException("late")
+                    }) }.exceptionOrNull()
+                }
+                entered.await()
+                WidgetRefresh.clear(context, "DEVICES")
+                assertEquals(FleetWidgetOutcome.SUCCEEDED, runFleetWidgetRefresh(
+                    context, repo, old, Part.revision.value, fetch = { fleetRaw(time + 1L) },
+                ))
+                release.complete(Unit)
+                assertTrue(late.await() is IOException)
+                assertNull(FleetWrites.failedReceipt.value)
+                // No page fetch. Use the same functions the list and workspace call.
+                val state = SettingsRepository(context).current()
+                val elapsed = android.os.SystemClock.elapsedRealtime()
+                val clock = state.monitorClock(elapsed, oldFailure)
+                val device = Device.SEOUL
+                val row = state.monitorHost(device, clock)
+                val card = widgetReadings(state, listOf(device)).single()
+                assertTrue(row.live)
+                assertEquals("在线", row.state)
+                assertEquals(row.state, card.status)
+                assertEquals(row.cpu, card.cpu)
+                val at = requireNotNull(state.fleet).receivedElapsed
+                assertTrue(state.monitorClock(at + 61_000, null).expired)
+                assertFalse(state.monitorClock(at - 1, null).hasReceipt)
+                // Reverse the order: a card fails after the page has already advanced.
+                val lateWidget = runFleetWidgetRefresh(context, repo, state, Part.revision.value,
+                    fetch = {
+                        assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, fleetRaw(time + 2L), scope))
+                        throw IOException("late widget")
+                    },
+                )
+                assertEquals(FleetWidgetOutcome.CANCELED, lateWidget)
+                assertNull(FleetWrites.failedReceipt.value)
+                assertNull(WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+                assertEquals(time + 2L, repo.current().fleet?.now)
+                assertEquals("在线", widgetReadings(repo.current(), listOf(device)).single().status)
+                // A completed failed click must also yield to a later page success.
+                assertEquals(FleetWidgetOutcome.FAILED, runFleetWidgetRefresh(
+                    context, repo, repo.current(), Part.revision.value, fetch = { throw IOException("offline") },
+                ))
+                assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+                assertEquals("缓存", widgetReadings(repo.current(), listOf(device)).single().badge)
+                assertEquals(FleetSaveResult.Advanced, repo.saveFleet(profile, fleetRaw(time + 3L), scope))
+                assertNull(FleetWrites.failedReceipt.value)
+                assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+                assertEquals("在线", widgetReadings(repo.current(), listOf(device)).single().status)
+            }
         }
     }
 
@@ -956,6 +1297,88 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun pcSampleDelayedSubmitCannotReplaceNewCardAfterStopOrReauthorization() = runBlocking {
+        checkPcSampleOrder(pauseBeforeSubmit = true)
+    }
+
+    @Test fun pcSampleLateEnqueueAcknowledgmentCannotReportSupersededStart() = runBlocking {
+        checkPcSampleOrder(pauseBeforeSubmit = false)
+    }
+
+    private suspend fun checkPcSampleOrder(pauseBeforeSubmit: Boolean) {
+        for (reauthorize in listOf(false, true)) withPcSampleState { context, profile ->
+            withTimeout(15_000L) {
+                val key = PcSampleWorker.profileKey(profile)
+                val expectedName = PcSampleWorker.workName(key)
+                val now = System.currentTimeMillis()
+                val reached = CompletableDeferred<Long>()
+                val release = CompletableDeferred<Unit>()
+                val submissions = mutableListOf<Pair<Long, androidx.work.ExistingWorkPolicy>>()
+                val scheduled = mutableMapOf<String, Long>()
+                // Use the real synchronous submission path, replacing just WorkManager.
+                fun submit(name: String, run: PcSampleRun): Boolean =
+                    PcSampleWorker.submitWork(context, name, run) { actual, policy, _ ->
+                        submissions.add(run.sessionId to policy)
+                        scheduled[actual] = run.sessionId
+                    } != null
+
+                fun beginCard(): Long {
+                    assertTrue(WidgetRefresh.begin(context, "DEVICES", now / 1000L,
+                        pendingSeconds = 120L, explicitCompletion = true))
+                    return WidgetRefresh.currentAttempt(context, "DEVICES")
+                }
+
+                val first = beginCard()
+                val pending = async {
+                    PcSampleWorker.enqueueOrAttach(context, profile, first, now, now,
+                        enqueue = { name, run ->
+                            val submitted = !pauseBeforeSubmit && submit(name, run)
+                            reached.complete(run.sessionId)
+                            release.await()
+                            if (pauseBeforeSubmit) submit(name, run) else submitted
+                        },
+                    )
+                }
+                val oldId = reached.await()
+                assertTrue(PcSampleCoordinator.owns(context, key, oldId))
+                assertEquals(if (pauseBeforeSubmit) null else oldId, scheduled[expectedName])
+                if (reauthorize) PcSampleWorker.onAuthorizationChanged(context)
+                else PcSampleWorker.stop(context, profile)
+                assertNull(PcSampleCoordinator.current(context, key))
+                assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+
+                val second = beginCard()
+                assertNotEquals(first, second)
+                val newer = PcSampleWorker.enqueueOrAttach(context, profile, second, now, now,
+                    enqueue = { name, run -> submit(name, run) },
+                )
+                assertEquals(PcSampleEnqueueOutcome.STARTED, newer.outcome)
+                assertNotEquals(oldId, newer.sessionId)
+                assertEquals(newer.sessionId, scheduled[expectedName])
+                val marker = WidgetRefresh.snapshot(context, "DEVICES")
+                release.complete(Unit)
+                val late = pending.await()
+                assertEquals(PcSampleEnqueueOutcome.REJECTED, late.outcome)
+                val expected = if (pauseBeforeSubmit) listOf(newer.sessionId) else listOf(oldId, newer.sessionId)
+                assertEquals(expected.map { it to androidx.work.ExistingWorkPolicy.REPLACE }, submissions)
+                assertEquals(mapOf(expectedName to newer.sessionId), scheduled)
+                // The callback for the rejected click and a late worker completion
+                // must both leave the newer waiter's marker alone.
+                WidgetRefresh.complete(context, "DEVICES", false, now / 1000L, first)
+                assertNull(PcSampleCoordinator.finish(context, key, oldId, true, now) { true })
+                assertEquals(marker, WidgetRefresh.snapshot(context, "DEVICES"))
+                assertEquals(second, PcSampleCoordinator.waiter(context, key, newer.sessionId))
+                val finished = requireNotNull(PcSampleCoordinator.finish(
+                    context, key, newer.sessionId, true, now + 1_000L,
+                ) { it == second })
+                assertTrue(finished.resultOk)
+                assertTrue(finished.waiterCompleted)
+                assertEquals(RefreshPhase.SUCCESS,
+                    WidgetRefresh.notice(context, "DEVICES", now / 1000L + 2L, 0L).phase)
+            }
+        }
+    }
+
     @Test fun pcSampleWaiterCancelledOnDisableOrAuthorizationChange() = runBlocking {
         withPcSampleState { context, profile ->
             var launches = 0
@@ -1351,6 +1774,86 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun oldDenialAfterRestartCannotPauseNewFleet() = runBlocking {
+        withFleetState { context, repo, baseline, profile ->
+            withTimeout(15_000L) {
+                val started = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val stale = async {
+                    runFleetRefreshWorker(
+                        context, repo,
+                        fetch = {
+                            started.complete(Unit)
+                            release.await()
+                            throw PulseServiceError("old denial", fleetDenied = true)
+                        },
+                        updateWidget = { fail("old task must not redraw") },
+                    )
+                }
+                started.await()
+                Part.revision.value += 2
+                val other = SettingsRepository(context)
+                val scope = other.quotaScope()
+                val time = maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+                assertEquals(FleetSaveResult.Advanced,
+                    other.saveFleetWithWidgetSnapshot(profile, fleetRaw(time), scope, "新快照"))
+                val fresh = other.fleetStateRawForTest()
+                release.complete(Unit)
+                assertEquals(FleetWorkerOutcome.SKIPPED, stale.await())
+                assertEquals(fresh, other.fleetStateRawForTest())
+                assertTrue(other.fleetCommitAllowed(profile, scope))
+                assertEquals(fleetRaw(time), other.readFleet(profile, scope, fetch = { fleetRaw(time) }))
+            }
+        }
+    }
+
+    @Test fun denialWhileEffectsWaitSuppressesTrendAndWarningEvenAfterManualRecovery() = runBlocking {
+        withFleetState { context, repo, baseline, profile ->
+            withTimeout(15_000L) {
+                val queued = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val writes = mutableListOf<String>()
+                val effects = FleetEffects(
+                    beforeCommit = { queued.complete(Unit); release.await() },
+                    trend = { _, _, _ -> writes.add("late trend") },
+                    alerts = { _, _, _ -> writes.add("late warning") },
+                )
+                val time = maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 60L
+                val scope = repo.quotaScope()
+                val save = async { repo.saveFleet(profile, fleetRaw(time), scope, effects = effects) }
+                queued.await()
+                val other = SettingsRepository(context)
+                val denied = runCatching {
+                    other.readFleet(profile, scope, fetch = {
+                        throw PulseServiceError("synthetic denial", fleetDenied = true)
+                    })
+                }.exceptionOrNull()
+                assertTrue(denied is PulseServiceError && denied.fleetDenied)
+                assertNull(repo.current().fleet)
+                val blocked = other.quotaScope()
+                assertFalse(other.fleetCommitAllowed(profile, blocked))
+                val recovery = FleetEffects(
+                    trend = { _, _, _ ->
+                        assertNotSame(android.os.Looper.getMainLooper(), android.os.Looper.myLooper())
+                        writes.add("current trend")
+                    },
+                    alerts = { _, _, _ -> writes.add("current warning") },
+                )
+                // An identical replay must not restore the payload or release any effects.
+                assertEquals(FleetSaveResult.Rejected,
+                    other.saveFleet(profile, fleetRaw(time), blocked, manual = true, effects = recovery))
+                assertTrue(writes.isEmpty())
+                assertNull(other.current().fleet)
+                assertEquals(FleetSaveResult.Advanced,
+                    other.saveFleet(profile, fleetRaw(time + 1), blocked, manual = true, effects = recovery))
+                release.complete(Unit)
+                assertEquals(FleetSaveResult.Rejected, save.await())
+                assertEquals(listOf("current trend", "current warning"), writes)
+                assertTrue(repo.fleetCommitAllowed(profile, repo.quotaScope()))
+            }
+        }
+    }
+
     @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val baseline = before
@@ -1372,6 +1875,30 @@ class QuotaStorageTest {
                     updateWidget = { updated = true },
                 )
             assertEquals(FleetWorkerOutcome.SKIPPED, outcome)
+            assertFalse(updated)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+
+            var calls = 0
+            val rejected = runFleetRefreshWorker(
+                context, repo,
+                hookBetweenRevisionAndScope = {
+                    Part.revision.value += 2
+                    val fresh = repo.quotaScope()
+                    // Even a scope acquired after the switch cannot license an old job.
+                    val error = runCatching {
+                        repo.readFleet(profile, fresh, fetch = {
+                            calls++
+                            throw PulseServiceError("denied", fleetDenied = true)
+                        }, startedRevision = revision)
+                    }.exceptionOrNull()
+                    assertTrue(error is IllegalStateException)
+                },
+                fetch = { calls++; throw PulseServiceError("denied", fleetDenied = true) },
+                updateWidget = { updated = true },
+            )
+            assertEquals(FleetWorkerOutcome.SKIPPED, rejected)
+            assertEquals(0, calls)
             assertFalse(updated)
             assertEquals(baseline, repo.current())
             assertEquals(snapshotBefore, repo.widgetSnapshot.first())

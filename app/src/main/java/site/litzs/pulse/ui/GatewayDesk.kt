@@ -25,7 +25,7 @@ import site.litzs.pulse.data.*
 
 @Composable
 internal fun GatewayEntry(open: (Destination) -> Unit) {
-    Shortcut(Mark.SERVER, "飞牛网关", "线路状态与 Docker 容器  ·  只读", Tide, SoftSea) {
+    Shortcut(Mark.SERVER, "飞牛网关", "业务线路与 Docker 容器  ·  只读", Tide, SoftSea) {
         open(Destination.GATEWAY)
     }
 }
@@ -33,11 +33,13 @@ internal fun GatewayEntry(open: (Destination) -> Unit) {
 @Composable
 internal fun GatewayDesk(settings: SettingsState, connect: () -> Unit) {
     val context = LocalContext.current
-    val revision by ServiceProfile.revision.collectAsState()
+    val revision by ServiceProfile.bindingRevision.collectAsState()
     val link = remember(context, settings.pairing, settings.servicesReady, settings.localOnly, revision) {
         GatewayLink.from(context, settings)
     }
-    GatewayPanel(link, connect, if (settings.pairing == null) GatewayIssue.UNVERIFIED else GatewayIssue.CONFIGURATION)
+    val delivery = remember(link) { link?.let { GatewayLink.from(context, settings, delivery = true) } }
+    GatewayPanel(link, connect, if (settings.pairing == null) GatewayIssue.UNVERIFIED else GatewayIssue.CONFIGURATION,
+        delivery)
 }
 
 @Composable
@@ -45,23 +47,36 @@ internal fun GatewayPanel(
     source: GatewaySource?,
     connect: () -> Unit,
     missing: GatewayIssue = GatewayIssue.UNVERIFIED,
+    delivery: GatewaySource? = null,
+    elapsedRealtime: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    if (Part.DEVICES !in LocalParts.current || !phase.isAtLeast(Lifecycle.State.STARTED)) return
+    if (Part.DEVICES !in LocalParts.current) return
+    val timing = remember(source) { GatewayTiming(elapsedRealtime) }
+    if (!phase.isAtLeast(Lifecycle.State.STARTED)) return
     // Dropping the source also drops all names, filters, dialogs and in-flight work.
-    key(source, missing) { GatewayPage(source, connect, missing) }
+    key(source, missing, delivery) {
+        if (source == null || delivery == null) GatewayPage(source, connect, missing, timing)
+        else GatewayTabs(source, delivery, connect, missing, timing)
+    }
 }
 
 @Composable
-private fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: GatewayIssue) {
+internal fun GatewayPage(
+    source: GatewaySource?, connect: () -> Unit, missing: GatewayIssue, timing: GatewayTiming,
+) {
     var response by remember { mutableStateOf<GatewayResult?>(if (source == null) missing else null) }
+    var rejected by remember { mutableStateOf(false) }
     var request by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(source != null) }
     LaunchedEffect(request) {
         if (source != null) {
             val result = source.read()
             ensureActive()
-            response = result
+            if (result == GatewayIssue.UNVERIFIED) timing.clear()
+            rejected = result is GatewayStatus && !timing.accept(result)
+            if (!rejected) response = result
+            else if (response !is GatewayStatus) response = null
             loading = false
         }
     }
@@ -82,14 +97,20 @@ private fun GatewayPage(source: GatewaySource?, connect: () -> Unit, missing: Ga
         val issue = response as? GatewayIssue
         when {
             issue != null -> GatewayError(issue, connect)
-            status != null -> GatewayReport(status)
+            status != null -> {
+                if (rejected) Notice("收到较早的快照，保留上次记录。")
+                GatewayReport(status, rejected, timing)
+            }
+            rejected -> Box(Modifier.padding(screenPadding)) {
+                Notice("收到较早的快照，已忽略。请重新刷新。", true)
+            }
             else -> Box(Modifier.padding(screenPadding)) { Notice("正在读取线路和容器快照…") }
         }
     }
 }
 
 @Composable
-private fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
+internal fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
     val (title, hint) = when (issue) {
         GatewayIssue.UNVERIFIED -> "手机尚未通过验证" to "请在连接设置中核对手机绑定和系统时间。"
         GatewayIssue.CONFIGURATION -> "服务配置待恢复" to "手机绑定已保留。连网后可在连接设置中重新读取原服务配置。"
@@ -114,18 +135,22 @@ private fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
 }
 
 @Composable
-private fun GatewayReport(status: GatewayStatus) {
-    val snap = status.snapshot
-    var stale by remember(status) { mutableStateOf(status.remainingSeconds == 0L) }
-    var oldRoutes by remember(status) { mutableStateOf(false) }
-    LaunchedEffect(status) {
-        // Only invalidate labels. Keeping the page open never polls the gateway.
-        val remaining = status.remainingSeconds
-        delay(remaining * 1000L)
-        stale = true
-        delay((91 - remaining) * 1000L)
-        oldRoutes = true
+private fun expiredAt(deadline: Long, elapsedRealtime: () -> Long): Boolean {
+    // Check before the first frame after re-entry. Only schedule a local label change.
+    var expired by remember(deadline) { mutableStateOf(false) }
+    if (expired || elapsedRealtime() >= deadline) return true
+    LaunchedEffect(deadline) {
+        delay((deadline - elapsedRealtime()).coerceAtLeast(0L))
+        expired = elapsedRealtime() >= deadline
     }
+    return false
+}
+
+@Composable
+private fun GatewayReport(status: GatewayStatus, rejected: Boolean, timing: GatewayTiming) {
+    val snap = status.snapshot
+    val stale = rejected || status.remainingSeconds == 0L || expiredAt(timing.snapshotUntil, timing.elapsedRealtime)
+    val oldRoutes = rejected || expiredAt(timing.routesUntil, timing.elapsedRealtime)
     var allRoutes by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -237,7 +262,7 @@ private fun RouteList(status: GatewayStatus, old: Boolean, expanded: Boolean, to
     val routes = remember(status) { status.routes.sortedByDescending { it == status.current } }
     PanelBox(pad = 15) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Strong("连接线路", 17, modifier = Modifier.weight(1f))
+            Strong("设备快照线路", 17, modifier = Modifier.weight(1f))
             Tag(mode)
         }
         for ((index, route) in routes.withIndex()) {

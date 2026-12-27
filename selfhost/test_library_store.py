@@ -44,6 +44,27 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(code,200)
         return value
 
+    def test_publication_is_atomic_local_and_unrelated_to_copy_ack(self):
+        head = self.put(b"synthetic index")
+        blob = self.put(b"synthetic original")
+        root = self.owner / "library-v1"
+        first = self.publish("", head, [blob])
+        start = db.state(root)
+        self.assertRegex(start["publication"], "^[a-f0-9]{32}$")
+        self.assertNotIn("publication", first)
+        self.assertEqual({"history": start["history"]}, json.loads(self.exchange("manifest")))
+        self.assertNotIn("publication", start["history"][0])
+        self.exchange("ack", db.encode({"head": head}))
+        saved = db.state(root)
+        self.assertEqual(start["publication"], saved["publication"])
+        body = db.encode(dict(base=head, head=head, files=[blob]))
+        with patch.object(db.os, "replace", side_effect=OSError("synthetic interruption")):
+            self.assertEqual(503, db.route(self.owner, "/library/publish", "POST", body)[0])
+        self.assertEqual(saved, db.state(root))
+        self.publish(head, head, [blob])
+        self.assertNotEqual(saved["publication"], db.state(root)["publication"])
+        self.assertEqual(b"synthetic original", self.exchange("get/" + blob + "/0"))
+
     def test_resume_replication_and_metadata_only_updates(self):
         self.assertEqual(library_replica.copy(self.mirror,self.exchange),0)
         book=self.put(b"z"*db.CHUNK+b"body")

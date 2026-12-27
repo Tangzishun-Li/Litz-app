@@ -200,6 +200,7 @@ impl Profile {
         cap: usize,
         stop: &Stop,
         mut chunk: impl FnMut(&[u8], Option<u64>) -> Outcome<()>,
+        received: impl FnOnce(Option<String>),
     ) -> Outcome<()> {
         stop.check()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -231,11 +232,20 @@ impl Profile {
                 let length=res.content_length();
                 if length.is_some_and(|v|v>cap as u64){return Err(OVERSIZE);}
                 let mut size=0;
+                let mut first=Some(received);
                 while let Some(bytes)=res.chunk().await.map_err(|_|UNAVAILABLE)?{
                     stop.check()?;
                     size+=bytes.len();
                     if size>cap{return Err(OVERSIZE);}
                     chunk(&bytes,length)?;
+                    if !bytes.is_empty() {
+                        if let Some(received)=first.take() {
+                            let route=if self.relay && (media || op=="getCoverArt") {
+                                super::delivery::header(res.headers(),!media)
+                            } else { None };
+                            received(route);
+                        }
+                    }
                 }
                 if size==0||length.is_some_and(|n|n!=size as u64){return Err(INVALID);}
                 stop.check()
@@ -253,16 +263,24 @@ impl Profile {
         params: &[(&str, &str)],
         cap: usize,
         stop: &Stop,
-    ) -> Outcome<Vec<u8>> {
+    ) -> Outcome<(Vec<u8>, Option<String>)> {
         let mut bytes = Vec::new();
-        self.read(op, params, cap, stop, |part, _| {
-            bytes.extend_from_slice(part);
-            Ok(())
-        })?;
-        Ok(bytes)
+        let mut route = None;
+        self.read(
+            op,
+            params,
+            cap,
+            stop,
+            |part, _| {
+                bytes.extend_from_slice(part);
+                Ok(())
+            },
+            |id| route = id,
+        )?;
+        Ok((bytes, route))
     }
     fn query(&self, op: &str, params: &[(&str, &str)], stop: &Stop) -> Outcome<Value> {
-        let raw = Zeroizing::new(self.bytes(op, params, MAX_CATALOG, stop)?);
+        let raw = Zeroizing::new(self.bytes(op, params, MAX_CATALOG, stop)?.0);
         let mut body: Value = serde_json::from_slice(raw.as_slice()).map_err(|_| INVALID)?;
         let root = body.get_mut("subsonic-response").ok_or(INVALID)?.take();
         if root["status"] != "ok" {
@@ -293,6 +311,7 @@ impl Profile {
         t: &Track,
         stop: &Stop,
         chunk: impl FnMut(&[u8], Option<u64>) -> Outcome<()>,
+        received: impl FnOnce(Option<String>),
     ) -> Outcome<()> {
         self.read(
             "stream",
@@ -300,13 +319,22 @@ impl Profile {
             MAX_AUDIO,
             stop,
             chunk,
+            received,
         )
     }
     pub fn image(&self, cover: &str, edge: u32, stop: &Stop) -> Outcome<egui::ColorImage> {
+        self.picture(cover, edge, stop).map(|(image, _)| image)
+    }
+    fn picture(
+        &self,
+        cover: &str,
+        edge: u32,
+        stop: &Stop,
+    ) -> Outcome<(egui::ColorImage, Option<String>)> {
         if !id_ok(cover) {
             return Err(INVALID);
         }
-        let data = self.bytes(
+        let (data, route) = self.bytes(
             "getCoverArt",
             &[
                 ("id", cover),
@@ -315,9 +343,14 @@ impl Profile {
             2 << 20,
             stop,
         )?;
-        files::decode_picture(data, edge).ok_or(INVALID)
+        Ok((files::decode_picture(data, edge).ok_or(INVALID)?, route))
     }
-    pub fn art(&self, track: &Track, edge: u32, stop: &Stop) -> Outcome<egui::ColorImage> {
+    pub fn art(
+        &self,
+        track: &Track,
+        edge: u32,
+        stop: &Stop,
+    ) -> Outcome<(egui::ColorImage, Option<String>)> {
         self.song_id(track)?;
         let Source::Nas {
             cover, album_art, ..
@@ -325,10 +358,10 @@ impl Profile {
         else {
             return Err(SCOPE);
         };
-        match self.image(cover, edge, stop) {
+        match self.picture(cover, edge, stop) {
             Ok(img) => Ok(img),
             Err(INVALID | NOT_FOUND | OVERSIZE) if cover != album_art => {
-                self.image(album_art, edge, stop)
+                self.picture(album_art, edge, stop)
             }
             Err(e) => Err(e),
         }

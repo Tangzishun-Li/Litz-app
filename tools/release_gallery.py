@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import zipfile
 import zlib
 
@@ -100,7 +101,11 @@ def gallery(archive, artifact, files):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] in (["manifest"], ["select"]):
+        import release_manifest
+        command = release_manifest.main if sys.argv[1] == "manifest" else release_manifest.selection
+        return command(sys.argv[2:])
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Release index: manifest --help or select --help")
     parser.add_argument("--run", type=int, required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--stage", type=Path, required=True, help="New directory outside the repository")

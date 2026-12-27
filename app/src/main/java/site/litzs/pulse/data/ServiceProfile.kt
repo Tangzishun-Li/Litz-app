@@ -2,6 +2,8 @@ package site.litzs.pulse.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import site.litzs.pulse.BuildConfig
 
@@ -31,7 +33,11 @@ internal data class ServiceRoutes(val hub: String, val edge: String) {
 
 /** Installation-local state. The distribution never needs the owner's endpoints. */
 internal object ServiceProfile {
-    val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision = MutableStateFlow(0L)
+    // Labels refresh UI without changing the lifetime of a signed operation.
+    private val binding = MutableStateFlow(0L)
+    val bindingRevision = binding.asStateFlow()
+    @Synchronized fun bindingChanged() { binding.value++ }
     val labels get() = listOf("pc","linux","windows","seoul").mapNotNull { id ->
         previous("label_" + id).ifBlank {
             if (id in listOf("linux","windows")) previous(id) else ""
@@ -60,9 +66,13 @@ internal object ServiceProfile {
         }
         // Both routes are written atomically on enrollment. A partial saved pair
         // must be recovered from the registered monitor, not guessed from its path.
-        routes = runCatching {
+        val restored = runCatching {
             ServiceRoutes.from(previous("hub"), previous("edge").also { require(it.isNotBlank()) })
         }.getOrElse { ServiceRoutes("", "") }
+        if (routes != restored) {
+            routes = restored
+            bindingChanged()
+        }
     }
 
     @Synchronized fun recover(profile: RecoveredProfile) {
@@ -80,6 +90,7 @@ internal object ServiceProfile {
         profile.labels.forEach { (key, value) -> editor.putString("label_" + key, value) }
         check(editor.commit())
         routes = service
+        bindingChanged()
         revision.value++
     }
 
@@ -97,6 +108,7 @@ internal object ServiceProfile {
         val local = checkNotNull(prefs)
         check(local.edit().putString("hub", value.hub).putString("edge", value.edge).commit())
         routes = value
+        bindingChanged()
         CloudAudioRoute.forget()
         revision.value++
     }

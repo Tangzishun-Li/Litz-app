@@ -17,10 +17,7 @@ import site.litzs.pulse.data.QuotaService
 
 class QuotaRefreshReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (!Part.AI.enabled(context)) {
-            QuotaRefreshWorker.enqueue(context)
-            return
-        }
+        if (!Part.AI.enabled(context)) return
         if (!WidgetRefresh.begin(context, "AI", System.currentTimeMillis() / 1000)) return
         QuotaRefreshWorker.enqueue(context)
         val pending = goAsync()
@@ -106,16 +103,23 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
                 .enqueueUniqueWork(
                     "quota_document_refresh",
                     ExistingWorkPolicy.KEEP,
-                    OneTimeWorkRequestBuilder<QuotaRefreshWorker>().build(),
+                    OneTimeWorkRequestBuilder<QuotaRefreshWorker>()
+                        .addTag("part-" + Part.AI.name)
+                        .build(),
                 )
         }
 
         internal fun scheduleRedraw(context: Context, resetAt: Long?, afterReset: Boolean = false) {
             val wm = WorkManager.getInstance(context)
+            if (!Part.AI.enabled(context)) {
+                wm.cancelUniqueWork(REDRAW_WORK)
+                return
+            }
             if (resetAt == null) {
                 if (!afterReset) wm.cancelUniqueWork(REDRAW_WORK)
                 return
             }
+            if (resetAt !in 1..Long.MAX_VALUE / 1000L) return
             val delay = (resetAt * 1000 - System.currentTimeMillis()).coerceAtLeast(0L)
             val request = OneTimeWorkRequestBuilder<QuotaRefreshWorker>()
                 .setInputData(workDataOf("redraw" to true))

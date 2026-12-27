@@ -2,6 +2,7 @@ package site.litzs.pulse.ui
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -148,11 +149,13 @@ internal fun UpdatesPage(current: String, catalog: PreviewStatus) {
 internal fun UpdatePanel() {
     val c=LocalContext.current
     val settings=remember{ c.getSharedPreferences("litz_updates",0) }
-    var auto by remember{mutableStateOf(settings.getBoolean("check",false))}
+    val auto = remember(dailyUpdates.generation) { settings.getBoolean("check", false) }
     val status by AppUpdate.state.collectAsState()
     val catalog by AppUpdate.previews.collectAsState()
     val r = status.release
     var installError by remember(status.file) { mutableStateOf("") }
+    var handingOff by remember { mutableStateOf(false) }
+    val installer = rememberCoroutineScope()
     PanelBox {
         Strong(r?.channel?.let { it.title + "预览版" } ?: "正式版",18)
         if(BuildConfig.VERSION_CODE==18) Small(
@@ -161,7 +164,7 @@ internal fun UpdatePanel() {
         Small("安装前会校验 SHA-256、包名、版本和签名。更新保留本机数据。",lines=4)
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("每天首次启动时检查正式版", modifier=Modifier.weight(1f))
-            Switch(auto,{ auto=it;settings.edit().putBoolean("check",it).apply() })
+            Switch(auto, { dailyUpdates.setEnabled(settings, it) })
         }
         if(status.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(status.note.isNotBlank()) Small(status.note,Tide,lines=5)
@@ -170,6 +173,9 @@ internal fun UpdatePanel() {
             fun mib(n:Long) = String.format(java.util.Locale.ROOT, "%.1f", n/1048576.0)
             Spacer(Modifier.height(6.dp))
             Strong("Litz " + r.name + "　·　" + mib(r.bytes) + " MiB", lines = 2)
+            r.versionCode?.let { code ->
+                Small("Android 通用包 · 安装序号 $code · 清单与发布附件已核对。分项授权需要新版服务，旧服务可继续使用原功能。", lines = 6)
+            }
             if(status.fetching || (status.file == null && status.bytes > 0L)) {
                 if (status.fetching && status.bytes == 0L && !status.connected)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -186,11 +192,19 @@ internal fun UpdatePanel() {
                 file != null -> {
                     Small("系统若需要授权，请允许 Litz 安装应用，返回后再点安装。",lines=4)
                     if(installError.isNotBlank()) Small(installError,Copper,lines=4)
-                    Button(onClick={
-                        if(file.isFile) runCatching { Releases.install(c,file) }.onFailure {
-                            installError="系统无法打开安装器，请检查安装权限。"
-                        } else AppUpdate.download(c)
-                    }){Text("安装更新")}
+                    Button(enabled = !handingOff && !catalog.loading && (r.channel == null || !catalog.unavailable),
+                        onClick = {
+                            if (!file.isFile) AppUpdate.download(c) else installer.launch {
+                                handingOff = true
+                                installError = ""
+                                try {
+                                    Releases.install(c, file, r)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: ReleaseMismatch) { installError = "安装包已变化，请重新检查更新。" }
+                                catch (_: Exception) { installError = "无法校验安装包或打开系统安装器，请重新检查。" }
+                                finally { handingOff = false }
+                            }
+                        }) { Text(if (handingOff) "正在复核" else "安装更新") }
                 }
                 status.fetching -> {
                     if(status.bytes < r.bytes) {
@@ -219,30 +233,62 @@ internal fun UpdatePanel() {
             }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            FilledTonalButton(enabled=!status.checking && !status.fetching && !catalog.loading,
+            FilledTonalButton(enabled=!handingOff && !status.checking && !status.fetching && !catalog.loading,
                 onClick={ AppUpdate.check(c) }){ Text("检查更新") }
             TextButton(onClick={visit(c,Releases.PAGE)}){Text("版本记录")}
         }
     }
 }
 
+// A request belongs to the exact period in which the switch was on. A quick
+// off/on must invalidate it too, without changing manually selected downloads.
+internal class DailyUpdateNotice {
+    var generation by mutableLongStateOf(0L)
+        private set
+
+    @Synchronized fun setEnabled(prefs: SharedPreferences, enabled: Boolean) {
+        prefs.edit().putBoolean("check", enabled).apply()
+        generation++
+    }
+
+    suspend fun check(
+        prefs: SharedPreferences,
+        now: Long = System.currentTimeMillis(),
+        fetch: suspend () -> String? = { Releases.latest()?.name },
+    ): String {
+        val started = synchronized(this) {
+            if (!prefs.getBoolean("check", false)) return ""
+            if (now - prefs.getLong("at", 0) <= 86_400_000L) return prefs.getString("latest", "").orEmpty()
+            generation
+        }
+        val change = try {
+            val version = fetch().orEmpty()
+            prefs.edit().putLong("at", now).putString("latest", version)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: ReleaseBlocked) {
+            // A rejected release invalidates the previous hint even on later offline starts.
+            prefs.edit().remove("latest").remove("at")
+        } catch (_: Exception) {
+            null // A transport failure leaves the prior reminder and retry time alone.
+        }
+        currentCoroutineContext().ensureActive()
+        return synchronized(this) {
+            if (generation != started || !prefs.getBoolean("check", false)) return@synchronized ""
+            change?.apply()
+            prefs.getString("latest", "").orEmpty()
+        }
+    }
+}
+
+private val dailyUpdates = DailyUpdateNotice()
+
 @Composable
 internal fun UpdateNotice(open:(Destination)->Unit) {
     val c=LocalContext.current
     val prefs=remember{c.getSharedPreferences("litz_updates",0)}
-    var next by remember{ mutableStateOf("") }
-    LaunchedEffect(Unit){
-        if(!prefs.getBoolean("check",false))return@LaunchedEffect
-        val time=System.currentTimeMillis()
-        if(time-prefs.getLong("at",0)>86400000){
-            try {
-                val v=Releases.latest()?.name.orEmpty()
-                prefs.edit().putLong("at",time).putString("latest",v).apply()
-            } catch(e:CancellationException){throw e}
-            catch(_:Exception){}
-        }
-        next=prefs.getString("latest","").orEmpty()
-    }
+    var next by remember(dailyUpdates.generation) { mutableStateOf("") }
+    LaunchedEffect(Unit) { next = dailyUpdates.check(prefs) }
     if(Releases.newer(next) && prefs.getString("seen","")!=next)AlertDialog(
         onDismissRequest={next=""},
         title={Text("Litz $next 已发布")},

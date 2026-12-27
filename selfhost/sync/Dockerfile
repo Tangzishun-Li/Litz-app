@@ -6,7 +6,7 @@ RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r
  && groupadd --gid 10001 litz \
  && useradd --uid 10001 -g litz --no-create-home --shell /usr/sbin/nologin litz \
  && install -o litz -g litz -m 0700 -d /data
-COPY relay.py vault.py gunicorn.conf.py ./
+COPY relay.py vault.py grants.py gunicorn.conf.py ./
 USER 10001:10001
 RUN python -B -c "import gunicorn, relay, vault"
 CMD ["gunicorn", "--config", "gunicorn.conf.py", "relay:production()"]

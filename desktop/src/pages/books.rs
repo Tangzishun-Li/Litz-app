@@ -19,6 +19,7 @@ mod state;
 mod journal;
 mod kindle;
 mod pdf;
+mod receive;
 mod text;
 
 use crate::shared::{now_ms, Context};
@@ -64,6 +65,7 @@ pub struct Books {
     cache: Option<Cache>,
     initialized: bool,
     invalid: bool,
+    receiver: receive::Receiver,
     changes: Changes,
     previous_save: i64,
     journal: journal::Desk,
@@ -102,7 +104,10 @@ impl Books {
         if !self.initialized {
             self.initialized = true;
             match Cache::open(cx.store, cx.store.dir().join("books"), "books.cache.key.v1") {
-                Ok(cache) => self.cache = Some(cache),
+                Ok(cache) => {
+                    cache.reap_received();
+                    self.cache = Some(cache);
+                }
                 Err(e) => {
                     self.invalid = true;
                     self.message = e;
@@ -162,6 +167,7 @@ impl Books {
                 Ok(event) => self.completed(event),
             }
         }
+        self.receive_tick(ctx, cx.store);
         let now = now_ms();
         if self.changes.dirty && now - self.previous_save > 300 {
             self.save(cx);
@@ -198,6 +204,7 @@ impl Books {
         self.task.clear();
     }
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        self.receiver = Default::default();
         self.journal = Default::default();
         self.stop();
         self.close_book();
@@ -217,6 +224,7 @@ impl Books {
         self.reader.as_ref().is_some_and(|r| r.focus)
     }
     pub fn leave_page(&mut self) {
+        self.receiver = Default::default();
         self.switching = None;
         if let Some(r) = self.reader.as_mut() {
             r.speech.stop();
@@ -234,6 +242,10 @@ impl Books {
         }
     }
     pub fn back(&mut self) -> bool {
+        if self.receiver.open {
+            self.receiver = Default::default();
+            return true;
+        }
         if self.switching.take().is_some() {
             return true;
         }
@@ -574,6 +586,14 @@ impl Books {
             ui.label(&self.message);
             return;
         }
+        if self.receiver.open {
+            if let Some(cache) = &self.cache {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.receiver.ui(ui, cx.store, cache);
+                });
+            }
+            return;
+        }
         if self.job.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -673,6 +693,12 @@ impl Books {
                 .clicked()
             {
                 self.tab = Tab::Imports;
+            }
+            if ui
+                .add_enabled(self.job.is_none(), egui::Button::new("接收手机原书"))
+                .clicked()
+            {
+                self.receiver.open = true;
             }
         });
         ui.add_space(12.);
