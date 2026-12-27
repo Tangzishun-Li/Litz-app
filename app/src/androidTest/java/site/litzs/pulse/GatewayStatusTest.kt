@@ -277,17 +277,18 @@ class GatewayStatusTest {
     }
 
     @Test fun monitorsAndWorkspaceUseServerClockInsteadOfDeviceWallClock() {
-        val fleet =
+        fun snapshot(cpu: Int) =
             Fleet.parse(
-                """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":10,"memory":20}}}"""
+                """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":$cpu,"memory":20}}}"""
             )
+        val fleet = mutableStateOf(snapshot(10))
         val page = mutableStateOf(0)
         val status = mutableStateOf(PulseUi(fresh = true))
         ui.setContent {
             ChajianTheme {
                 if (page.value == 0) {
                     Monitors(
-                        SettingsState(fleet = fleet, loaded = true),
+                        SettingsState(fleet = fleet.value, loaded = true),
                         status.value,
                         {},
                         {},
@@ -296,7 +297,7 @@ class GatewayStatusTest {
                 } else {
                     CompositionLocalProvider(LocalParts provides setOf(Part.DEVICES)) {
                         Workspace(
-                            SettingsState(fleet = fleet, loaded = true),
+                            SettingsState(fleet = fleet.value, loaded = true),
                             status.value,
                             {},
                         )
@@ -314,13 +315,21 @@ class GatewayStatusTest {
 
         ui.runOnIdle { page.value = 1 }
         ui.waitUntil(5_000) {
-            ui.onAllNodesWithText("工作台").fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithTag("home-date").fetchSemanticsNodes().isNotEmpty()
         }
         ui.waitForIdle()
-        assertTrue(ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(ui.onAllNodesWithText("10%").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(ui.onAllNodesWithText("上次 10%", substring = true).fetchSemanticsNodes().isEmpty())
-        assertTrue(ui.onAllNodesWithText("台在线", substring = true).fetchSemanticsNodes().isNotEmpty())
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
+        ui.onNodeWithText("主机负载", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("台在线", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("10%", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("home-load-alert").assertDoesNotExist()
+
+        ui.runOnIdle { fleet.value = snapshot(99) }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("home-load-alert").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithTag("home-load-alert").assertIsDisplayed()
+        ui.onNodeWithText("CPU 99%", substring = true).assertIsDisplayed()
 
         ui.runOnIdle {
             status.value =
@@ -330,14 +339,17 @@ class GatewayStatusTest {
                 )
         }
         ui.waitUntil(5_000) {
-            ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isEmpty()
+            ui.onAllNodesWithTag("home-load-alert").fetchSemanticsNodes().isEmpty()
         }
-        assertTrue(ui.onAllNodesWithText("上次记录").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isEmpty())
-        assertTrue(ui.onAllNodesWithText("10%").fetchSemanticsNodes().isEmpty())
-        assertTrue(ui.onAllNodesWithText("台在线", substring = true).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
+        ui.onNodeWithText("99%", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("主机负载", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("台在线", substring = true).assertDoesNotExist()
 
-        ui.runOnIdle { page.value = 0 }
+        ui.runOnIdle {
+            fleet.value = snapshot(10)
+            page.value = 0
+        }
         ui.waitUntil(5_000) {
             ui.onAllNodesWithText("设备总览").fetchSemanticsNodes().isNotEmpty()
         }

@@ -79,6 +79,26 @@ class GalleryTest {
         }
     }
 
+    private fun awaitHome() {
+        ui.waitUntil(15_000L) {
+            ui.onAllNodesWithTag("home-cover", useUnmergedTree = true).fetchSemanticsNodes().size == 4 &&
+                ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).fetchSemanticsNodes().size == 4
+        }
+        ui.onNodeWithTag("home-music").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("home-book").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("home-book-action").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
+        ui.onNodeWithTag("home-radar").assertIsDisplayed()
+        ui.onNodeWithTag("home-digest").assertIsDisplayed()
+        ui.onAllNodesWithTag("home-follow-Bilibili").assertCountEquals(2)
+        ui.onAllNodesWithTag("home-follow-YouTube").assertCountEquals(2)
+        ui.onNodeWithTag("home-follow-Repository").assertHasClickAction()
+        ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).assertCountEquals(4)
+        listOf("工作台", "最新文章", "未读", "已星标", "主机负载", "台在线", "尚未开启").forEach {
+            ui.onNodeWithText(it, substring = true).assertDoesNotExist()
+        }
+    }
+
     @Test fun renderGallery(){
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("gallery")=="1")
         check(Build.HARDWARE in setOf("ranchu","goldfish"))
@@ -141,16 +161,14 @@ class GalleryTest {
             }
         }
         val status=PulseUi(fresh=true,index=PulseService.cachedFeeds(c))
+        val homeState = state.copy(reminders = listOf(Reminder("garden", "给阳台的植物浇水", "18:30"),
+            Reminder("walk", "沿河散步", "20:00")))
         val rssAccount = readerScope("gallery", "synthetic", java.util.UUID.randomUUID().toString())
-        val rssSession = runBlocking {
-            ReaderSession(c, GalleryRssRemote(rssAccount)).also {
-                it.sync(rssAccount, null)
-                it.open()
-            }
-        }
+        lateinit var rssSession: ReaderSession
         val images=linkedMapOf("home" to Destination.HOME,"devices" to Destination.DEVICES,
             "library" to Destination.LIBRARY,"widgets" to Destination.WIDGETS,"settings" to Destination.SETTINGS,
-            "feeds" to Destination.RSS,"books" to Destination.BOOKS,"traffic" to Destination.TRAFFIC,
+            "feeds" to Destination.RSS,"books" to Destination.BOOKS,"interests" to Destination.INTERESTS,
+            "traffic" to Destination.TRAFFIC,
             "previews" to Destination.UPDATES)
         val previewRows = PreviewStatus(PreviewChannel.entries.mapIndexed { i, channel ->
             Release("5.2.4-" + channel.suffix, "https://example.invalid", "0".repeat(64), 41100000L + i * 123410L)
@@ -247,7 +265,9 @@ class GalleryTest {
                     Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when (target) {
-                                Destination.HOME, Destination.LIBRARY -> Workspace(state,status,{},target==Destination.LIBRARY)
+                                Destination.HOME -> Workspace(homeState, status, {})
+                                Destination.LIBRARY -> Workspace(state, status, {}, true)
+                                Destination.INTERESTS -> site.litzs.pulse.interests.InterestDesk(true, null, {})
                                 Destination.DEVICES -> Monitors(state,status,{},{ refreshTaps.incrementAndGet() },{})
                                 Destination.RSS -> FeedsScreen(state.pairing,status,0,{},{},{},{})
                                 Destination.WIDGETS -> WidgetLibrary(state,{},{_,_,_->},0,{})
@@ -344,6 +364,35 @@ class GalleryTest {
         }
         for((name,screen) in images){
             ui.runOnIdle{target=screen}
+            if (screen == Destination.HOME) {
+                val demo = HomeGallery(c)
+                try {
+                    demo.show()
+                    awaitHome()
+                    capture(name)
+                    ui.onNodeWithTag("home-list").performScrollToIndex(3)
+                    ui.onNodeWithTag("home-following").assertIsDisplayed()
+                    capture("home-following")
+                    ui.onNodeWithTag("home-show-more").performClick()
+                    ui.onNodeWithText("雨后的港口").performScrollTo().assertIsDisplayed()
+                    ui.onNodeWithTag("home-show-more").performScrollTo().performClick()
+                    ui.onNodeWithText("雨后的港口").assertDoesNotExist()
+                    ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-reminders"))
+                    ui.onNodeWithTag("home-reminders").performScrollTo().assertIsDisplayed()
+                    ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-activity"))
+                    ui.onNodeWithTag("home-activity").performScrollTo().assertIsDisplayed()
+                    capture("home-reminders")
+                } finally {
+                    demo.close()
+                }
+                continue
+            }
+            if (screen == Destination.INTERESTS) {
+                ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("添加收藏").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag("interests-desk").assertIsDisplayed()
+                ui.onNodeWithText("兴趣馆").assertDoesNotExist()
+            }
+            if (screen == Destination.BOOKS) ui.onNodeWithTag("shelf-header").assertIsDisplayed()
             capture(name)
             if (screen == Destination.TRAFFIC) ownedScreens(output, ::capture)
             if (screen == Destination.DEVICES) {
@@ -446,7 +495,15 @@ class GalleryTest {
         val playerBounds = ui.onNodeWithTag("music-strip", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val dockBounds = ui.onNodeWithTag("b5-playback-dock").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         Assert.assertTrue("Playback strip overlaps bottom dock", playerBounds.bottom <= dockBounds.top + 1f)
-        capture("b5-playback-bar")
+        val playingDemo = HomeGallery(c)
+        try {
+            playingDemo.show()
+            awaitHome()
+            ui.onNodeWithTag("home-music-action").assertIsDisplayed().assertHasClickAction()
+            capture("b5-playback-bar")
+        } finally {
+            playingDemo.close()
+        }
         ui.runOnIdle { extra = 0 }
         ui.runOnIdle { musicWindow.hide() }
         ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-strip").fetchSemanticsNodes().isEmpty() }
@@ -639,6 +696,12 @@ class GalleryTest {
         ui.onNodeWithText("处理器").assertIsDisplayed()
         Assert.assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
         ui.runOnIdle { extra = 0 }
+        rssSession = runBlocking {
+            ReaderSession(c, GalleryRssRemote(rssAccount)).also {
+                it.sync(rssAccount, null)
+                it.open()
+            }
+        }
         ui.runOnIdle { extra = 7 }
         ui.waitUntil(12_000) { ui.onAllNodesWithTag("b5-rss-list-page").fetchSemanticsNodes().isNotEmpty() }
         ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-inbox").fetchSemanticsNodes().isNotEmpty() }
@@ -656,7 +719,8 @@ class GalleryTest {
         runCatching { rssSession.stop() }
         android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, rssAccount))
         ui.runOnIdle { target = Destination.HOME }
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("查看统计").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("home-list").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-activity"))
         ui.onNodeWithText("查看统计").performScrollTo().performClick()
         ui.waitForIdle()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("每小时").fetchSemanticsNodes().isNotEmpty() }
@@ -671,7 +735,8 @@ class GalleryTest {
         val original = checkNotNull(prefs.getString(bucket, null))
         try {
             check(prefs.edit().putInt(bucket, 1).commit())
-            ui.onNodeWithText("查看统计").performClick()
+            ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-activity"))
+            ui.onNodeWithText("查看统计").performScrollTo().performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithText("重试读取").fetchSemanticsNodes().isNotEmpty() }
         } finally {
             check(prefs.edit().putString(bucket, original).commit())

@@ -14,6 +14,12 @@ class NavigationTest {
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
     private fun present(label:String) = ui.onAllNodesWithText(label,substring=true).fetchSemanticsNodes().isNotEmpty()
     private fun waitFor(label:String) = ui.waitUntil(14000){present(label)}
+    private fun waitForShelf() {
+        ui.waitUntil(14000) { ui.onAllNodesWithTag("shelf-header").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitForIdle()
+        ui.onNodeWithTag("shelf-header").assertIsDisplayed()
+        ui.onNodeWithTag("dock-BOOKS").assertIsSelected()
+    }
     private fun gate(){
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
         check(Build.HARDWARE in setOf("ranchu","goldfish"))
@@ -46,6 +52,7 @@ class NavigationTest {
         try {
             ui.runOnIdle { ModuleLayout.store(context, custom) }
             home()
+            ui.onNodeWithTag("home-library").assertIsDisplayed()
             ui.onNodeWithTag("home-open-RSS").assertIsDisplayed()
             ui.onNodeWithTag("home-open-READ_YOU").assertIsDisplayed()
             ui.onNodeWithTag("home-resume-READ_YOU").assertIsDisplayed()
@@ -65,6 +72,7 @@ class NavigationTest {
             back()
             ui.onNodeWithTag("home-open-INTERESTS").performClick()
             waitFor("从一条收藏开始")
+            ui.onNodeWithTag("interests-desk").assertIsDisplayed()
             back()
             ui.onNodeWithTag("home-library").performClick()
             waitFor("未固定到底部")
@@ -73,7 +81,7 @@ class NavigationTest {
             back()
             ui.runOnIdle { ModuleLayout.store(context, custom.toMutableList().apply { set(0, Destination.RSS) }) }
             ui.onNodeWithTag("home-open-RSS").assertDoesNotExist()
-            ui.onNodeWithText("RSS").assertIsDisplayed()
+            ui.onNodeWithTag("dock-RSS").assertTextContains("RSS").assertIsDisplayed()
             ui.runOnIdle { ModuleLayout.store(context, custom) }
             kotlinx.coroutines.runBlocking { Part.RSS.change(context, false) }
             ui.onNodeWithTag("home-open-RSS").assertDoesNotExist()
@@ -134,8 +142,7 @@ class NavigationTest {
             ui.onNodeWithTag("litz-dock").performTouchInput {
                 swipe(Offset(width * .8f, center.y), Offset(width * .2f, center.y), 340)
             }
-            waitFor("书房")
-            ui.onNodeWithTag("dock-BOOKS").assertIsSelected()
+            waitForShelf()
             check(ModuleLayout.saved(context) == selected)
         } finally {
             ui.runOnIdle { ModuleLayout.store(context, before) }
@@ -147,12 +154,14 @@ class NavigationTest {
         waitFor("打开设置",true)
         move(true,true)
         ui.onNodeWithContentDescription("打开设置").assertExists()
+        ui.onNodeWithTag("dock-HOME").assertTextContains("首页").assertIsSelected()
         move(true)
-        waitFor("书房")
+        waitForShelf()
         move(true)
         waitFor("未固定到底部的模块")
+        ui.onNodeWithTag("dock-LIBRARY").assertIsSelected()
         move(false)
-        waitFor("书房")
+        waitForShelf()
         ui.runOnUiThread{ui.activity.onBackPressedDispatcher.onBackPressed()}
         waitFor("打开设置",true)
     }
