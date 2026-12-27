@@ -39,6 +39,175 @@ class MacPairingTest {
         .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
         .apply { if (pendingIds != null) put("pendingIds", strings(pendingIds)) }
 
+    private val musicTitle = "网易云播放、搜歌和飞牛入库"
+    private val extras = listOf("details", "processes", "ops", "nas")
+    private val allGrants = supported + extras + "flow"
+    private fun suggestion() = statusJson().put("extraSupported", strings(extras))
+        .put("sampleSupported", strings(listOf("flow"))).put("pairDefaults", strings(allGrants))
+        .put("pairMusic", true).put("bookRequests", true)
+    private fun receipt(request: JSONObject) = statusJson().put("extraSupported", strings(extras))
+        .put("sampleSupported", strings(listOf("flow"))).put("grants", request.getJSONArray("grants"))
+        .put("code", code).put("expiresAt", expiry).put("ticketId", "a".repeat(32))
+        .put("bookRequests", true).apply {
+            if (request.has("pairMusic")) put("pairMusic", request.get("pairMusic"))
+            if (request.has("booksOnly")) put("booksOnly", request.get("booksOnly"))
+        }
+
+    @Test fun suggestedGrantsAreBoundedByThisGatewaysAdvertisedSetsAndDependencies(): Unit = runBlocking {
+        val offer = MacLink(edge) { suggestion().toString() }.request(MacAction.STATUS)
+        assertEquals(MacGrant.entries.toSet(), offer.pairDefaults)
+        assertTrue(offer.pairMusic)
+        assertFalse(offer.issuedMusic)
+        val old = MacLink(edge) { statusJson().toString() }.request(MacAction.STATUS)
+        assertTrue(old.pairDefaults.isEmpty())
+        assertFalse(old.pairMusic)
+        val invalid = listOf(
+            suggestion().put("pairDefaults", "monitor"),
+            suggestion().put("pairDefaults", strings(listOf("monitor", "monitor"))),
+            suggestion().put("pairDefaults", strings(listOf("nodes"))),
+            suggestion().put("pairDefaults", strings(listOf("flow"))),
+            suggestion().put("pairDefaults", strings(listOf("details", "usage"))),
+            suggestion().put("pairDefaults", strings(listOf("processes"))),
+            statusJson().put("pairDefaults", strings(listOf("ops"))),
+            suggestion().put("unsupported", strings(listOf("usage"))),
+            statusJson().put("pairMusic", true).put("unsupported", strings(listOf("netease"))),
+            statusJson().put("pairMusic", true).put("supported", strings(listOf("usage"))),
+            suggestion().put("pairMusic", 1), suggestion().put("pairMusic", "true"),
+            suggestion().put("pairMusic", JSONObject.NULL),
+        )
+        for (reply in invalid) {
+            assertTrue(runCatching { MacLink(edge) { reply.toString() }.request(MacAction.STATUS) }
+                .exceptionOrNull() is MacLinkFailure)
+        }
+    }
+
+    @Test fun musicNeedsAnExplicitStatusAndAnExactIssueReceiptWithoutExpandedGrants(): Unit = runBlocking {
+        val read = setOf(MacGrant.NETEASE)
+        val requests = mutableListOf<JSONObject>()
+        var advertised = true
+        var adapt: (JSONObject) -> Unit = {}
+        val link = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            requests.add(body)
+            when (body.getString("action")) {
+                "status" -> (if (advertised) suggestion() else statusJson()).toString()
+                "issue" -> receipt(body).also(adapt).toString()
+                else -> error("unexpected operation")
+            }
+        }
+        assertTrue(runCatching { link.request(MacAction.ISSUE, read, pairMusic = true) }.isFailure)
+        assertTrue(requests.isEmpty())
+        link.request(MacAction.STATUS)
+        assertTrue(runCatching { link.request(MacAction.STATUS, pairMusic = true) }.isFailure)
+        assertTrue(runCatching { link.request(MacAction.ISSUE, setOf(MacGrant.USAGE), pairMusic = true) }.isFailure)
+        assertTrue(runCatching { link.request(MacAction.ISSUE, booksOnly = true, pairMusic = true) }.isFailure)
+        assertEquals(1, requests.size)
+        for (value in listOf(null, false, "true", 1, JSONObject.NULL)) {
+            adapt = { it.put("pairMusic", value) }
+            assertTrue(runCatching { link.request(MacAction.ISSUE, read, pairMusic = true) }
+                .exceptionOrNull() is MacLinkFailure)
+        }
+        adapt = { it.put("extraGrants", strings(listOf("nas"))) }
+        assertTrue(runCatching { link.request(MacAction.ISSUE, read, pairMusic = true) }
+            .exceptionOrNull() is MacLinkFailure)
+        adapt = { it.put("pairMusic", true) }
+        assertTrue(runCatching { link.request(MacAction.ISSUE, read) }.exceptionOrNull() is MacLinkFailure)
+        assertFalse(requests.last().has("pairMusic"))
+        assertTrue(runCatching { link.request(MacAction.ISSUE, booksOnly = true) }
+            .exceptionOrNull() is MacLinkFailure)
+        adapt = {}
+        val issued = link.request(MacAction.ISSUE, read, pairMusic = true)
+        assertTrue(issued.issuedMusic)
+        assertFalse(issued.pairMusic)
+        val latest = link.request(MacAction.STATUS)
+        assertFalse(requests.last().has("pairMusic"))
+        assertTrue(macCheckTicket(issued, MacStatus(false, expiry, pending = 1,
+            pendingIds = setOf(requireNotNull(issued.ticketId)), pairMusic = latest.pairMusic)).status.issuedMusic)
+        advertised = false
+        link.request(MacAction.STATUS)
+        val count = requests.size
+        assertTrue(runCatching { link.request(MacAction.ISSUE, read, pairMusic = true) }.isFailure)
+        assertEquals(count, requests.size)
+    }
+
+    @Test fun initialSuggestionsNeedUserIssueAndCancellationTargetsOnlyThisTicket() {
+        val operations = mutableListOf<JSONObject>()
+        val link = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            operations += body
+            when (body.getString("action")) {
+                "status" -> suggestion().toString()
+                "issue" -> receipt(body).toString()
+                "cancel" -> JSONObject().put("v", 2).put("cancelled", 1).toString()
+                else -> error("unexpected operation")
+            }
+        }
+        ui.setContent { ChajianTheme { MacPairingDialog(link, {}) } }
+        ui.waitUntil(8000) { ui.onAllNodesWithText(musicTitle).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(musicTitle).performScrollTo().assertIsOn()
+        ui.runOnIdle {
+            assertEquals("status", operations.single().getString("action"))
+            assertEquals(2, operations.single().length())
+        }
+        ui.onNodeWithText("生成配对码").performScrollTo().assertIsEnabled().performClick()
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithText("已确认本次授权包含播放、搜歌和飞牛入库。").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.runOnIdle {
+            val issue = operations.single { it.getString("action") == "issue" }
+            assertEquals(4, issue.length())
+            assertEquals(true, issue.get("pairMusic"))
+            assertEquals(strings(MacGrant.entries.map { it.wire }).toString(), issue.getJSONArray("grants").toString())
+        }
+        ui.onNodeWithText("作废配对码").performScrollTo().performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("生成配对码").fetchSemanticsNodes().isNotEmpty() }
+        ui.runOnIdle {
+            val cancel = operations.single { it.getString("action") == "cancel" }
+            assertEquals("a".repeat(32), cancel.getString("ticketId"))
+            assertFalse(cancel.has("pairMusic"))
+        }
+    }
+
+    @Test fun editedSuggestionsStayOffAcrossRefreshAndBooksOnlySendsNoMusicOrReadGrant() {
+        val issued = mutableListOf<JSONObject>()
+        val link = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            assertFalse(body.has("pairMusic"))
+            when (body.getString("action")) {
+                "status" -> suggestion().toString()
+                "issue" -> { issued += body; receipt(body).toString() }
+                "cancel" -> JSONObject().put("v", 2).put("cancelled", 1).toString()
+                else -> error("unexpected operation")
+            }
+        }
+        ui.setContent { ChajianTheme { MacPairingDialog(link, {}) } }
+        ui.waitUntil(8000) { ui.onAllNodesWithText(musicTitle).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(musicTitle).performScrollTo().assertIsOn().performClick()
+        ui.onNodeWithText("刷新授权状态").performScrollTo().performClick()
+        ui.onNodeWithText(musicTitle).assertIsOff()
+        ui.onNodeWithText("网易云读取  ·  netease").performScrollTo().performClick()
+        ui.onNodeWithText(musicTitle).assertIsOff().assertIsNotEnabled()
+        ui.onNodeWithText("网易云读取  ·  netease").performClick()
+        ui.onNodeWithText(musicTitle).assertIsOff().assertIsEnabled()
+        ui.onNodeWithText("生成配对码").performScrollTo().performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("作废配对码").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("作废配对码").performScrollTo().performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("生成配对码").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("清空选择").performScrollTo().performClick()
+        ui.onNodeWithText("刷新授权状态").performScrollTo().performClick()
+        ui.onNodeWithText("生成配对码").assertIsNotEnabled()
+        ui.onNodeWithText("只申请书籍").performScrollTo().performClick()
+        ui.onNodeWithText(musicTitle).assertIsOff().assertIsNotEnabled()
+        ui.onNodeWithText("生成配对码").performScrollTo().performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("只申请书籍，原书仍需单独批准").fetchSemanticsNodes().isNotEmpty() }
+        ui.runOnIdle {
+            assertEquals(2, issued.size)
+            assertTrue(issued.first().getJSONArray("grants").toString().contains("netease"))
+            assertEquals(0, issued.last().getJSONArray("grants").length())
+            assertEquals(true, issued.last().get("booksOnly"))
+        }
+    }
+
     @Test fun unpairedPhoneStillShowsEntryButCannotIssueCodes() {
         val settings = SettingsState()
         assertNull(MacLink.from(settings))
