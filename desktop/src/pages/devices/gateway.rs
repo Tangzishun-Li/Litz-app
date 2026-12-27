@@ -30,6 +30,29 @@ pub(super) const GRANTS: [(&str, &str); 9] = [
     ("nas", "NAS 线路与容器"),
 ];
 
+pub(super) fn requires_monitor(key: &str) -> bool {
+    matches!(key, "details" | "processes" | "flow")
+}
+
+fn checked_grants(mut selected: Vec<String>) -> Result<Vec<String>> {
+    if selected.len() > GRANTS.len()
+        || selected
+            .iter()
+            .any(|g| !GRANTS.iter().any(|&(key, _)| key == g.as_str()))
+        || selected
+            .iter()
+            .enumerate()
+            .any(|(i, g)| selected[..i].contains(g))
+    {
+        return Err("请选择支持的只读范围（节点管理暂不支持）");
+    }
+    if selected.iter().any(|g| requires_monitor(g)) && !selected.iter().any(|g| g == "monitor") {
+        return Err("资源、流量和进程占用需要同时勾选设备监控");
+    }
+    selected.sort();
+    Ok(selected)
+}
+
 pub(super) fn origin(text: &str) -> Result<String> {
     let raw = text.trim();
     let parsed = net::https(raw).ok_or(BAD_ADDRESS)?;
@@ -68,27 +91,7 @@ impl Pairing {
         if mode != Mode::Pair {
             return Self::new(address, raw, mode);
         }
-        let mut selected: Vec<String> = grants.to_vec();
-        if selected
-            .iter()
-            .any(|g| !GRANTS.iter().any(|&(key, _)| key == g.as_str()))
-            || selected.len() > GRANTS.len()
-            || selected
-                .iter()
-                .enumerate()
-                .any(|(i, g)| selected[..i].contains(g))
-        {
-            return Err("请选择支持的只读范围（节点管理暂不支持）");
-        }
-        if selected
-            .iter()
-            .any(|g| matches!(g.as_str(), "details" | "processes" | "flow"))
-            && !selected.iter().any(|g| g == "monitor")
-        {
-            return Err("资源、流量和进程占用需要同时勾选设备监控");
-        }
-        selected.sort();
-        Self::parse(address, raw, mode, true, selected)
+        Self::parse(address, raw, mode, true, checked_grants(grants.to_vec())?)
     }
 
     fn parse(
@@ -139,6 +142,14 @@ impl Pairing {
 
     pub(super) fn books_only(&self) -> bool {
         self.mode == Mode::Pair && self.scoped && self.grants.is_empty()
+    }
+
+    pub(super) fn grant_labels(&self) -> String {
+        GRANTS
+            .iter()
+            .filter_map(|&(key, label)| self.grants.iter().any(|s| s == key).then_some(label))
+            .collect::<Vec<_>>()
+            .join("、")
     }
 
     fn verify_book_mode(&self, echoed: Option<bool>, extra_fields: bool) -> Result<()> {
@@ -300,7 +311,11 @@ impl Credentials {
         let Self::Read { origin, token } = self else {
             return Err(BAD_TOKEN);
         };
-        Ok(client.get(format!("{origin}{GATEWAY}")).bearer_auth(token))
+        // Older desktops reject unknown snapshot fields. Only opt in on this GET.
+        Ok(client
+            .get(format!("{origin}{GATEWAY}"))
+            .header("X-Litz-Pair-Defaults", "1")
+            .bearer_auth(token))
     }
 
     pub(super) fn delivery_request(&self) -> Result<RequestBuilder> {
@@ -325,8 +340,9 @@ impl Credentials {
     }
 
     pub async fn fetch(&self) -> Result<Report> {
-        let report: Report = net::read(self.read_request(&net::client()?)?, 256 * 1024).await?;
+        let mut report: Report = net::read(self.read_request(&net::client()?)?, 256 * 1024).await?;
         report.checked()?;
+        report.authenticated_origin = Some(self.address().to_owned());
         Ok(report)
     }
 
@@ -480,6 +496,18 @@ pub(super) struct RemoteQuota {
     pub cached: bool,
 }
 
+// Reject a malformed suggestion as a whole. It never changes the validity of
+// the actual report, and an empty list is not a request for book-only pairing.
+fn pair_defaults<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<Vec<String>>(value)
+        .ok()
+        .filter(|grants| !grants.is_empty())
+        .and_then(|grants| checked_grants(grants).ok()))
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Report {
@@ -502,9 +530,27 @@ pub(super) struct Report {
     // Live server feature, never a grant or a persisted pairing receipt.
     #[serde(default, skip_serializing)]
     pub gateway_delivery: bool,
+    #[serde(skip)]
+    pub(super) authenticated_origin: Option<String>,
+    #[serde(default, skip_serializing, deserialize_with = "pair_defaults")]
+    pair_defaults: Option<Vec<String>>,
 }
 
 impl Report {
+    pub(super) fn defaults_for(&self, read: &Credentials) -> Option<&[String]> {
+        let Credentials::Read { origin, .. } = read else {
+            return None;
+        };
+        if self.cached
+            || self.received?.elapsed().as_secs() >= 15 * 60
+            || self.authenticated_origin.as_deref() != Some(origin.as_str())
+            || self.checked().is_err()
+        {
+            return None;
+        }
+        self.pair_defaults.as_deref()
+    }
+
     pub fn reference(&self) -> i64 {
         self.generated_at + self.received.map_or(0, |at| at.elapsed().as_secs() as i64)
     }
@@ -728,6 +774,10 @@ pub(super) mod tests {
         };
         assert!(read.upload_request(&client, &sample()).is_err());
         assert!(agent.read_request(&client).is_err());
+        let snapshot = read.read_request(&client).unwrap().build().unwrap();
+        assert_eq!(snapshot.method(), &reqwest::Method::GET);
+        assert_eq!(snapshot.url().path(), "/pulse-edge/desktop");
+        assert_eq!(snapshot.headers()["X-Litz-Pair-Defaults"], "1");
         let mut counters = sample();
         counters.rx_bytes = Some(500);
         counters.tx_bytes = Some(0);
@@ -747,6 +797,7 @@ pub(super) mod tests {
             .build()
             .unwrap();
         assert_eq!(item.url().path(), "/pulse-edge/agent/join");
+        assert!(!item.headers().contains_key("X-Litz-Pair-Defaults"));
         let data =
             serde_json::from_slice::<Value>(item.body().unwrap().as_bytes().unwrap()).unwrap();
         assert_eq!(data, json!({"code":"G".repeat(20),"kind":"node"}));
