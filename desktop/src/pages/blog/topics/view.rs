@@ -331,6 +331,7 @@ impl Workbench {
                             picked = Some((row.repo.clone(), row.source));
                         }
                         ui.small(row.source.label());
+                        ui.small(row.date_label());
                         ui.small(format!(
                             "往期 {} 篇 · 草稿 {} 篇",
                             row.published_in.len(),
@@ -339,7 +340,7 @@ impl Workbench {
                         ui.small(
                             row.updated_at
                                 .with_timezone(&Local)
-                                .format("%Y-%m-%d")
+                                .format("更新 %Y-%m-%d")
                                 .to_string(),
                         );
                     });
@@ -422,6 +423,7 @@ fn editor(
             ui.label(edit.source.label());
             if let Some(row) = &edit.original {
                 ui.small(format!("第 {} 版", row.version));
+                ui.small(row.date_label());
             } else {
                 ui.small("待新增");
             }
@@ -453,6 +455,7 @@ fn editor(
         let rule = edit.merge_warning();
         card(ui, |ui| {
             heading(ui, &format!("站点已有第 {} 版", latest.version));
+            ui.small(latest.date_label());
             status(ui, &latest.fields);
             for (label, text) in [
                 ("推荐语", &latest.fields.summary),
