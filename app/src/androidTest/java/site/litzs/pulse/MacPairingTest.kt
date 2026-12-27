@@ -716,6 +716,12 @@ class MacPairingTest {
         ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertExists()
         ui.onNodeWithText("本次邀请授权：设备负载").assertExists()
         ui.onNodeWithText("复制地址和配对码").assertExists()
+        ui.onNodeWithText("已连接的电脑先刷新", substring = true)
+            .performScrollTo().assertIsDisplayed()
+            .assertTextContains("服务器只读监控", substring = true)
+            .assertTextContains("更换授权", substring = true)
+            .assertTextContains("连接服务器", substring = true)
+        ui.onNodeWithText("选择「手机配对码」", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("撤销此设备").performScrollTo().performClick()
         ui.onNodeWithText("确认撤销").performScrollTo().performClick()
         ui.waitUntil(8_000) {

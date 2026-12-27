@@ -88,7 +88,7 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUIT
             ;;
         *)
             # The public-release step validates the registered name and versionCode.
-            [[ "$SUITE" == signed && "$version" =~ ^5[.]3[.][0-9]+$ && "$code" -gt 38 ]]
+            [[ "$SUITE" == signed && "$version" =~ ^5[.][0-9]+[.][0-9]+$ && "$code" -gt 38 ]]
             digest=$(preview_digest "$FROM_PREVIEW")
             predecessor="5.2.4-$FROM_PREVIEW"
             ;;

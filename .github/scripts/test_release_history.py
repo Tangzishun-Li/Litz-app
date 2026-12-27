@@ -60,6 +60,10 @@ class PublishedVersions(unittest.TestCase):
             (54, "5.3.13", "61a83cc85f1dc3d878b8f8568bb31fa82e08c8c4918c10e43f99db3b1bbccf04"),
             releases.version_row("5.3.14", 54),
         )
+        self.assertEqual(
+            (55, "5.3.14", "d52b3051f970ada586986165355240fe507a6615c8cde99fd7800e20507e319b"),
+            releases.version_row("5.4.0", 55),
+        )
         with patch.dict(releases.TRIALS, {"5.3.7": releases.STABLE["5.3.8"]}):
             with self.assertRaises(ValueError):
                 releases.check_history()
@@ -85,7 +89,7 @@ class PublishedVersions(unittest.TestCase):
             (name, "fa3023125187c9d9644c9110538c7831dcdbbdb26d664fcd3836c8125d5308a2"),
             releases.integrated_prior("5.3.14", "54"),
         )
-        for version, code in (("5.3.13", 52), (name, 53), ("5.3.14", 53)):
+        for version, code in (("5.3.13", 52), (name, 53), ("5.3.14", 53), ("5.4.0", 55)):
             with self.assertRaises(ValueError):
                 releases.integrated_prior(version, code)
         for wrong in ("", "short", releases.INTEGRATED[name][2]):
@@ -121,7 +125,8 @@ class PublishedVersions(unittest.TestCase):
         code = releases.STABLE[latest][0]
         self.assertEqual((latest, code), releases.preview_target(manifest(latest, code)))
         previous = [(name, row[0]) for name, row in releases.STABLE.items() if name != latest]
-        for row in [*previous, ("5.2.4-music", 38), (latest, code - 1)]:
+        for row in [*previous, ("5.2.4-music", 38), ("5.3.14-preview.1", 53),
+                    ("5.4.0-preview.1", 55), (latest, code - 1)]:
             with self.assertRaises(ValueError):
                 releases.preview_target(manifest(*row))
 

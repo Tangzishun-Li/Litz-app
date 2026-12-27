@@ -25,6 +25,7 @@ STABLE = {
     "5.3.12": (51, "5.3.11", "e347c1cb5a6498839d337a51c5bfdccf25a667a57fd5172e2f437f508cab2823"),
     "5.3.13": (52, "5.3.12", "3f50cc3ddd773aa324495823669c11b99b2421d0501882978d9399ddeb417cf0"),
     "5.3.14": (54, "5.3.13", "61a83cc85f1dc3d878b8f8568bb31fa82e08c8c4918c10e43f99db3b1bbccf04"),
+    "5.4.0":  (55, "5.3.14", "d52b3051f970ada586986165355240fe507a6615c8cde99fd7800e20507e319b"),
 }
 # 5.3.7 was signed for local testing only. Never fetch it as a public upgrade source.
 TRIALS = {
@@ -78,9 +79,10 @@ def check_apk(first_line):
 
 def preview_target(first_line):
     version, code = apk_identity(first_line)
-    if (version != next(reversed(STABLE)) or not re.fullmatch(r"5\.3\.\d+", version)
+    # The registered latest stable APK determines the train, including minor updates.
+    if (version != next(reversed(STABLE)) or not re.fullmatch(r"5\.\d+\.\d+", version)
             or code <= max(row[0] for row in PREVIEWS.values())):
-        raise ValueError("The preview matrix requires the current integrated 5.3.x build")
+        raise ValueError("The preview matrix requires the current registered stable build")
     return version, code
 
 

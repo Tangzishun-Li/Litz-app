@@ -73,6 +73,30 @@ class ReleaseManifest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No v1"):
             publisher.select(None, "windows", "x64", "5.3.13", previews=True)
 
+    def test_minor_upgrade_restarts_only_the_desktop_preview_number(self):
+        tag = "v5.4.0"
+        entries, assets = [], []
+        for platform, version, code in (("android", "5.4.0", 55), ("windows", "5.4.0-preview.1", 0),
+                                        ("macos", "5.4.0-preview.1", 0)):
+            body = ("fixture-" + platform).encode()
+            entry = release.package_entry(tag, platform, version, code, len(body), hashlib.sha256(body).hexdigest())
+            entries.append(entry)
+            assets.append(asset(entry["name"], body, tag))
+        raw = release.index_bytes(tag, entries)
+        assets.append(asset(release.INDEX, raw, tag))
+        published = dict(tag_name=tag, draft=False, prerelease=False, assets=assets)
+        packages = release.verify_index(published, raw)
+        apk = publisher.select(packages, "android", "universal", "5.3.14", os_major=26, code=54)
+        self.assertEqual(("stable", 55, "Litz-5.4.0.apk"), (apk["channel"], apk["versionCode"], apk["name"]))
+        for platform, arch, os_major in (("windows", "x64", None), ("macos", "arm64", 14)):
+            current = "5.3.14-preview.2"
+            with self.assertRaisesRegex(ValueError, "explicit"):
+                publisher.select(packages, platform, arch, current, os_major=os_major)
+            item = publisher.select(packages, platform, arch, current, os_major=os_major, previews=True)
+            self.assertEqual(("preview", "5.4.0-preview.1"), (item["channel"], item["version"]))
+            with self.assertRaisesRegex(ValueError, "Not a desktop upgrade"):
+                publisher.select(packages, platform, arch, item["version"], os_major=os_major, previews=True)
+
     def test_final_archives_and_real_machine_headers(self):
         def stage(platform, machine, version=PREVIEW, build="1"):
             name = release.package_name(TAG, platform, version)
