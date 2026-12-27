@@ -10,6 +10,9 @@ use crate::pages::devices;
 use egui::{RichText, Ui};
 use serde_json::{json, Value};
 
+mod selection;
+use selection::{Item, Selection};
+
 const INVALID: &str = "没有取得完整的核对结果，请更新音乐服务或重新扫描。";
 
 #[derive(Deserialize)]
@@ -18,6 +21,8 @@ struct Status {
     revision: String,
     state: String,
     queue_paused: bool,
+    #[serde(default)]
+    selective: bool,
     catalog: Catalog,
     #[serde(default)]
     issue: String,
@@ -89,6 +94,8 @@ struct Audit {
     verify: usize,
     deferred: usize,
     examples: Vec<Example>,
+    #[serde(default)]
+    items: Vec<Item>,
     proof: String,
 }
 
@@ -124,6 +131,7 @@ impl Audit {
                 .iter()
                 .all(|e| e.name.chars().count() <= 80 && e.artist.chars().count() <= 64)
             && (self.proof.is_empty() || hex(&self.proof, 32))
+            && (self.items.is_empty() || self.valid_items(groups))
     }
 }
 
@@ -146,7 +154,9 @@ enum Action {
     State,
     Scan,
     Inspect,
+    InspectAll,
     Repair,
+    RepairSelected,
     Start,
     Pause,
     Resume,
@@ -156,8 +166,9 @@ impl Action {
         match self {
             Self::State => "state",
             Self::Scan => "scan",
-            Self::Inspect => "inspect",
+            Self::Inspect | Self::InspectAll => "inspect",
             Self::Repair => "repair",
+            Self::RepairSelected => "repair_selected",
             Self::Start => "start",
             Self::Pause => "pause",
             Self::Resume => "resume",
@@ -176,13 +187,20 @@ impl Status {
             self.state != "paused"
                 && !self.queue_paused
                 && self.catalog.online
+                && self.catalog.capable
                 && a.fill() > 0
                 && hex(&a.proof, 32)
         })
     }
 }
 
-fn command(action: Action, status: Option<&Status>, scope: &str, key: &str) -> Outcome<Value> {
+fn command(
+    action: Action,
+    status: Option<&Status>,
+    scope: &str,
+    key: &str,
+    selection: &Selection,
+) -> Outcome<Value> {
     if !hex(scope, 32) || !hex(key, 24) {
         return Err(INVALID);
     }
@@ -190,8 +208,18 @@ fn command(action: Action, status: Option<&Status>, scope: &str, key: &str) -> O
     if action != Action::State {
         let s = status.ok_or(INVALID)?;
         data["revision"] = json!(s.revision);
-        if action == Action::Repair {
-            data["proof"] = json!(s.repair().ok_or(INVALID)?.proof);
+        if action == Action::Inspect && s.selective {
+            data["selective"] = json!(true);
+        }
+        if matches!(action, Action::Repair | Action::RepairSelected) {
+            let audit = s.repair().ok_or(INVALID)?;
+            if (action == Action::Repair) != audit.items.is_empty() {
+                return Err(INVALID);
+            }
+            data["proof"] = json!(audit.proof);
+        }
+        if action == Action::RepairSelected {
+            data["keys"] = json!(selection.keys(s)?);
         }
     }
     Ok(data)
@@ -206,10 +234,15 @@ pub(super) struct Panel {
     next: Option<Instant>,
     after_scan: bool,
     confirm: Option<Action>,
+    selection: Selection,
 }
 
 impl Panel {
     fn start(&mut self, store: &Store, identity: &str, scope: &str, key: &str, action: Action) {
+        if action == Action::RepairSelected && self.confirm != Some(action) {
+            self.fail(INVALID);
+            return;
+        }
         self.next = None;
         self.confirm = None;
         self.issue = None;
@@ -217,20 +250,26 @@ impl Panel {
             self.fail("连接已变更，请重新打开歌单。");
             return;
         };
-        let Ok(body) = command(action, self.status.as_ref(), scope, key) else {
+        let Ok(body) = command(action, self.status.as_ref(), scope, key, &self.selection) else {
             self.fail(INVALID);
             return;
         };
+        let selection = std::mem::take(&mut self.selection);
         self.last = action;
         self.after_scan = action == Action::Scan || (self.after_scan && action == Action::State);
         self.job = Some(Job::run(move |stop| {
             let bytes = request(&auth, body, &stop)?;
             stop.check()?;
-            decode(&bytes)
+            let status = decode(&bytes)?;
+            if action == Action::RepairSelected && !selection.receipt_matches(&status) {
+                return Err("返回的入库结果与确认不符，请刷新核对实际队列。");
+            }
+            Ok(status)
         }));
     }
 
     fn fail(&mut self, message: &'static str) {
+        self.selection = Selection::default();
         self.issue = Some(message);
         self.next = None;
         self.confirm = None;
@@ -239,6 +278,8 @@ impl Panel {
     }
 
     fn accept(&mut self, result: Outcome<Status>) -> Option<Action> {
+        self.selection = Selection::default();
+        self.confirm = None;
         let status = match result {
             Ok(s) => s,
             Err(e) => {
@@ -292,8 +333,10 @@ impl Panel {
                 if self.job.is_some() {
                     ui.spinner();
                     ui.label(match self.last {
-                        Action::Repair => "正在重新核对并提交已确认的缺歌…",
-                        Action::Inspect => "正在核对整张歌单和飞牛文件…",
+                        Action::Repair | Action::RepairSelected => {
+                            "正在重新核对并提交已确认的缺歌…"
+                        }
+                        Action::Inspect | Action::InspectAll => "正在核对整张歌单和飞牛文件…",
                         _ => "正在连接音乐服务…",
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(90));
@@ -301,7 +344,11 @@ impl Panel {
                     ui.label(e);
                     if matches!(
                         self.last,
-                        Action::Repair | Action::Start | Action::Resume | Action::Pause
+                        Action::Repair
+                            | Action::RepairSelected
+                            | Action::Start
+                            | Action::Resume
+                            | Action::Pause
                     ) {
                         ui.label("请求可能已送达，请先刷新状态，核对后再操作。");
                     }
@@ -313,7 +360,7 @@ impl Panel {
                         ui.ctx()
                             .request_repaint_after(at.saturating_duration_since(Instant::now()));
                     }
-                    choice = controls(ui, s, self.last, &mut self.confirm);
+                    choice = controls(ui, s, self.last, &mut self.confirm, &mut self.selection);
                 }
             });
         if let Some(action) = choice {
@@ -324,7 +371,13 @@ impl Panel {
     }
 }
 
-fn controls(ui: &mut Ui, s: &Status, last: Action, confirm: &mut Option<Action>) -> Option<Action> {
+fn controls(
+    ui: &mut Ui,
+    s: &Status,
+    last: Action,
+    confirm: &mut Option<Action>,
+    selection: &mut Selection,
+) -> Option<Action> {
     let mut choice = None;
     let c = &s.catalog;
     let flow = match s.state.as_str() {
@@ -360,7 +413,7 @@ fn controls(ui: &mut Ui, s: &Status, last: Action, confirm: &mut Option<Action>)
                 "account" => "当前账号已找不到这张歌单，请刷新网易云歌单。",
                 _ => "上次没有读到完整歌单，请检查账号与音乐服务后重试。",
             });
-        } else if last == Action::Repair {
+        } else if matches!(last, Action::Repair | Action::RepairSelected) {
             ui.label(
                 RichText::new(format!("本次新增 {} 条入库任务，等待飞牛写入。", s.added)).strong(),
             );
@@ -376,7 +429,12 @@ fn controls(ui: &mut Ui, s: &Status, last: Action, confirm: &mut Option<Action>)
                 if c.capable && c.online && primary(ui, "扫描飞牛，核对缺歌").clicked() {
                     choice = Some(Action::Scan);
                 }
-                if c.usable && link(ui, "用最近清单核对").clicked() {
+                let inspect = if c.usable {
+                    "用最近清单核对"
+                } else {
+                    "查看上次任务"
+                };
+                if (c.usable || s.selective) && link(ui, inspect).clicked() {
                     choice = Some(Action::Inspect);
                 }
             });
@@ -384,13 +442,41 @@ fn controls(ui: &mut Ui, s: &Status, last: Action, confirm: &mut Option<Action>)
     });
     if let Some(audit) = s.safe_audit() {
         summary(ui, audit);
+        if confirm.is_none() {
+            if s.selective && !audit.items.is_empty() {
+                if selection.show(ui, audit, s.repair().is_some()) {
+                    *confirm = Some(Action::RepairSelected);
+                    return None;
+                }
+                if selection.len() > 0 {
+                    return choice;
+                }
+            } else if !s.selective {
+                ui.label("当前服务仅支持整单补齐，更新音乐服务后即可逐首查看原因和选曲。");
+            } else if last == Action::Inspect {
+                ui.label("没有收到逐首清单，请刷新后重新核对。");
+            }
+        }
+    } else if let Some(audit) = s
+        .audit
+        .as_ref()
+        .filter(|a| s.issue.is_empty() && s.selective && !a.items.is_empty())
+    {
+        ui.label("扫描清单不可用，以下仅显示上次任务情况。请重新扫描后再决定补入。");
+        selection.show(ui, audit, false);
     } else if !c.running() {
         ui.label("整张歌单都会参与核对，和搜索框的筛选无关。扫描不会下载或删除文件。");
     }
     if let Some(action) = *confirm {
         card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let label = if action == Action::Repair {
+            let label = if action == Action::RepairSelected {
+                if !selection.review(ui, s) {
+                    *confirm = None;
+                    return;
+                }
+                "确认所选入库"
+            } else if action == Action::Repair {
                 let Some(audit) = s.repair() else { *confirm = None; return; };
                 ui.strong(format!("将 {} 首交给飞牛下载", audit.fill()));
                 ui.label("只提交有权保存的歌曲，保留已有文件。重复项、待核实项和已在队列的歌曲不会再次提交。");
@@ -409,13 +495,19 @@ fn controls(ui: &mut Ui, s: &Status, last: Action, confirm: &mut Option<Action>)
     } else if !c.running() {
         ui.horizontal_wrapped(|ui| {
             if let Some(a) = s.repair() {
-                let suffix = if s.state == "off" {
-                    "并同步新增"
-                } else {
-                    "到飞牛"
-                };
-                if primary(ui, &format!("补齐 {} 首{suffix}", a.fill())).clicked() {
-                    *confirm = Some(Action::Repair);
+                if !a.items.is_empty() {
+                    if link(ui, "另行核对整单补齐").clicked() {
+                        choice = Some(Action::InspectAll);
+                    }
+                } else if !s.selective || last == Action::InspectAll {
+                    let suffix = if s.state == "off" {
+                        "并同步新增"
+                    } else {
+                        "到飞牛"
+                    };
+                    if primary(ui, &format!("补齐 {} 首{suffix}", a.fill())).clicked() {
+                        *confirm = Some(Action::Repair);
+                    }
                 }
             }
             if s.state == "active" && link(ui, "暂停自动同步").clicked() {
@@ -473,7 +565,7 @@ fn summary(ui: &mut Ui, a: &Audit) {
                 }
             }
         });
-        for item in &a.examples {
+        for item in a.examples.iter().filter(|_| a.items.is_empty()) {
             let why = match item.reason.as_str() {
                 "missing" => "缺少",
                 "failed" => "失败",
@@ -495,7 +587,7 @@ fn summary(ui: &mut Ui, a: &Audit) {
 mod tests {
     use super::*;
 
-    fn sample() -> Value {
+    pub(super) fn sample() -> Value {
         json!({
             "revision": "a".repeat(32), "state":"off","queuePaused":false,
             "catalog":{"capable":true,"online":true,"state":"idle","updated":now_ms()/1000,
@@ -506,7 +598,7 @@ mod tests {
         })
     }
 
-    fn get(data: &Value) -> Outcome<Status> {
+    pub(super) fn get(data: &Value) -> Outcome<Status> {
         decode(&serde_json::to_vec(data).unwrap())
     }
 
@@ -517,14 +609,21 @@ mod tests {
         assert_eq!(status.repair().unwrap().fill(), 3);
         let key = "1".repeat(24);
         let scope = "2".repeat(32);
-        let body = command(Action::Repair, Some(&status), &scope, &key).unwrap();
+        let body = command(
+            Action::Repair,
+            Some(&status),
+            &scope,
+            &key,
+            &Selection::default(),
+        )
+        .unwrap();
         assert_eq!(
             body,
             json!({"op":"backup", "action":"repair", "key":key, "scope":scope,
             "revision":"a".repeat(32), "proof":"b".repeat(32)})
         );
         assert!(serde_json::to_vec(&body).unwrap().len() <= 512);
-        let state = command(Action::State, None, &scope, &key).unwrap();
+        let state = command(Action::State, None, &scope, &key, &Selection::default()).unwrap();
         assert!(state.get("revision").is_none() && state.get("proof").is_none());
         for field in ["queuePaused", "state", "issue"] {
             let mut changed = data.clone();
@@ -584,7 +683,16 @@ mod tests {
             };
             let out = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    assert_eq!(controls(ui, &status, Action::Inspect, &mut None), None);
+                    assert_eq!(
+                        controls(
+                            ui,
+                            &status,
+                            Action::Inspect,
+                            &mut None,
+                            &mut Selection::default()
+                        ),
+                        None
+                    );
                     assert!(
                         ui.min_rect().right() <= width + 2.,
                         "overflow {:?} at {width}",

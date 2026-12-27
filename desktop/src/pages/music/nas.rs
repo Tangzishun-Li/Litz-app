@@ -288,6 +288,9 @@ impl Profile {
             _ => Err(SCOPE),
         }
     }
+    pub(super) fn can_relay(&self, track: &Track) -> bool {
+        self.relay && self.url().is_ok() && self.song_id(track).is_ok()
+    }
     pub fn stream(
         &self,
         t: &Track,

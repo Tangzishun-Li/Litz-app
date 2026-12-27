@@ -7,6 +7,8 @@ use super::{
     work::{Outcome, Stop},
 };
 use rodio::{buffer::SamplesBuffer, Decoder, OutputStream, Sink, Source};
+mod race;
+pub(super) use race::Lane;
 use std::{
     collections::VecDeque,
     fs::File,
@@ -191,6 +193,7 @@ fn description(
 
 struct Control {
     quality: std::sync::OnceLock<String>,
+    race: std::sync::OnceLock<Arc<race::Race>>,
     stop: Stop,
     sink: Mutex<Option<Arc<Sink>>>,
     paused: AtomicBool,
@@ -204,6 +207,7 @@ impl Control {
     fn new(ms: u64, volume: f32) -> Self {
         Self {
             quality: Default::default(),
+            race: Default::default(),
             stop: Stop::default(),
             sink: Mutex::new(None),
             paused: AtomicBool::new(false),
@@ -279,6 +283,9 @@ impl Player {
             .name("music-decoder".into())
             .spawn(move || {
                 let outcome = run(&t, profile, online, &shared);
+                if let Some(race) = shared.race.get() {
+                    race.cancel();
+                }
                 shared.detach();
                 shared.stop.cancel();
                 let _ = tx.send(outcome);
@@ -287,6 +294,15 @@ impl Player {
     }
     pub fn quality(&self) -> Option<&str> {
         self.ctrl.quality.get().map(String::as_str)
+    }
+    pub fn lane(&self) -> Option<Lane> {
+        self.ctrl.race.get()?.winner()
+    }
+    pub fn alternate(&self, error: &str) -> Option<Lane> {
+        if error == OUTPUT || error == super::work::CANCELLED {
+            return None;
+        }
+        self.ctrl.race.get()?.alternate()
     }
     pub fn ready(&self) -> bool {
         self.ctrl.ready.load(Acquire)
@@ -325,6 +341,9 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.ctrl.stop.cancel();
+        if let Some(race) = self.ctrl.race.get() {
+            race.cancel();
+        }
         self.ctrl.detach();
     }
 }
@@ -342,21 +361,32 @@ fn run(
         }
         Location::Online | Location::Nas { .. } => {
             let buffer = Arc::new(BufferSlot::default());
-            let feed = buffer.clone();
-            let track = t.clone();
-            let stop = ctrl.stop.clone();
-            thread::Builder::new()
-                .name("music-stream".into())
-                .spawn(move || {
-                    let append = |part: &[u8], size| feed.extend(part, size);
-                    let status = match (online, profile) {
-                        (Some(request), _) => request.stream(&stop, append),
-                        (_, Some(user)) => user.stream(&track, &stop, append),
-                        _ => Err("请重新连接音乐服务"),
-                    };
-                    feed.finish(status);
-                })
-                .map_err(|_| NET)?;
+            match (online, profile) {
+                (Some(request), Some(user))
+                    if matches!(t.source, Location::Nas { .. }) && user.relay =>
+                {
+                    let race = ctrl.race.get_or_init(|| Arc::new(race::Race::default()));
+                    ctrl.stop.check()?;
+                    race.start(t.clone(), user, request, &buffer);
+                }
+                (online, profile) => {
+                    let feed = buffer.clone();
+                    let track = t.clone();
+                    let stop = ctrl.stop.clone();
+                    thread::Builder::new()
+                        .name("music-stream".into())
+                        .spawn(move || {
+                            let append = |part: &[u8], size| feed.extend(part, size);
+                            let status = match (online, profile) {
+                                (Some(request), _) => request.stream(&stop, append),
+                                (_, Some(user)) => user.stream(&track, &stop, append),
+                                _ => Err("请重新连接音乐服务"),
+                            };
+                            feed.finish(status);
+                        })
+                        .map_err(|_| NET)?;
+                }
+            }
             let source = RemoteReader {
                 data: buffer.clone(),
                 pos: 0,
@@ -391,9 +421,11 @@ fn render<R: Read + Seek + Send + Sync + 'static>(
     let duration_ms = decoder
         .total_duration()
         .map_or(duration, |d| d.as_millis() as u64);
-    let _ = ctrl
-        .quality
-        .set(description(header, bytes, duration_ms, &decoder));
+    let mut quality = description(header, bytes, duration_ms, &decoder);
+    if let Some(lane) = ctrl.race.get().and_then(|race| race.winner()) {
+        quality = format!("{}   ·   {quality}", lane.label());
+    }
+    let _ = ctrl.quality.set(quality);
     let (_stream, handle) = OutputStream::try_default().map_err(|_| OUTPUT)?;
     feed_audio(decoder, ctrl, remote, duration, || {
         Sink::try_new(&handle).map_err(|_| OUTPUT)
