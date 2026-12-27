@@ -364,6 +364,9 @@ class PlayerJourneyTest {
         assertEquals(d.currentId, LitzPlayer.state.value.currentId)
         ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
         ui.onNodeWithContentDescription("播放选项").performClick()
+        waitTag("player-actions")
+        ui.onNodeWithTag("player-favorite-note").assertDoesNotExist()
+        ui.onNodeWithText("写入位置", substring = true).assertDoesNotExist()
         ui.onNodeWithText("定时停止").performClick()
         ui.onNodeWithText("播完这首暂停").performClick()
         until("sleep at the end of the item") { LitzPlayer.state.value.stopAfter }
@@ -664,20 +667,38 @@ class PlayerJourneyTest {
         until("the slider commits on release") { LitzPlayer.state.value.position in 45_000L..85_000L }
         assertFalse(LitzPlayer.state.value.playing)
         assertNull(LitzPlayer.service)
-        ui.onNodeWithContentDescription("喜欢").performClick()
-        ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
-        ui.onNodeWithTag("player-cover").assertIsDisplayed().performTouchInput { swipeLeft() }
-        until("left plays the next track") {
-            LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
+        fun localSong(track: Track, liked: Boolean) {
+            ui.waitUntil(8_000) {
+                ui.onAllNodes(hasTestTag("player-song-details") and hasText(track.name)).fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithTag("player-song-details").assertIsDisplayed().assertTextContains(track.name)
+            listOf("喜欢", "取消喜欢", "去网易云收藏", "已在网易云收藏").forEach {
+                ui.onNodeWithContentDescription(it).assertDoesNotExist()
+            }
+            assertEquals(liked, runBlocking { ListeningLibrary.lookup(c, track.key)?.liked })
         }
-        val service = requireNotNull(LitzPlayer.service)
-        ui.onNodeWithContentDescription("喜欢").assertExists()
-        ui.onNodeWithTag("player-cover").performTouchInput { swipeRight() }
-        until("right returns to previous track") {
-            LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[1] }
+        val oldLikes = runBlocking { songs.map { requireNotNull(ListeningLibrary.lookup(c, it.key)).liked } }
+        val service = try {
+            runBlocking {
+                ListeningLibrary.like(c, songs[1], true)
+                ListeningLibrary.like(c, songs[2], false)
+            }
+            localSong(songs[1], true)
+            ui.onNodeWithTag("player-cover").assertIsDisplayed().performTouchInput { swipeLeft() }
+            until("left plays the next track") {
+                LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
+            }
+            val playing = requireNotNull(LitzPlayer.service)
+            localSong(songs[2], false)
+            ui.onNodeWithTag("player-cover").performTouchInput { swipeRight() }
+            until("right returns to previous track") {
+                LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[1] }
+            }
+            localSong(songs[1], true)
+            playing
+        } finally {
+            runBlocking { for (i in 1..2) ListeningLibrary.like(c, songs[i], oldLikes[i]) }
         }
-        ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("收起播放器").performClick()
         waitTag("player-stage", false)
         ui.onNodeWithTag("dock-LIBRARY").assertTextContains("工具组").performClick()

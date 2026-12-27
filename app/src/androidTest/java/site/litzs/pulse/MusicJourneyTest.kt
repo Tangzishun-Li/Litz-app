@@ -64,10 +64,11 @@ class MusicJourneyTest {
         check(NasAccess.read(c, NasRoute.HOME) == null && NasAccess.read(c, NasRoute.RELAY) == null)
         val before = LitzPlayer.state.value
         ui.setContent { ChajianTheme { MusicDesk(SettingsState(), false) } }
-        waitFor("飞牛音乐")
+        waitFor("网易云收藏")
         ui.onNodeWithText("打开本地音频").assertDoesNotExist()
         ui.onNodeWithText("选文件夹").assertDoesNotExist()
-        ui.onNodeWithText("飞牛音乐").performClick()
+        ui.onNodeWithContentDescription("整理与任务").performClick()
+        ui.onNodeWithText("飞牛播放").performScrollTo().assertIsDisplayed().performClick()
         waitFor("Navidrome 根地址")
         // The NAS browser opens at full height. It has a back arrow and no
         // drawer close button, even with an empty profile.
@@ -76,15 +77,19 @@ class MusicJourneyTest {
         ui.waitUntil(12_000) {
             ui.onAllNodesWithText("Navidrome 根地址").fetchSemanticsNodes().isEmpty()
         }
-        ui.onNodeWithText("飞牛音乐").assertIsDisplayed()
+        ui.onNodeWithText("网易云收藏").assertIsDisplayed()
         ui.onNodeWithText("我喜欢").assertDoesNotExist()
         ui.onNodeWithText("本机收藏").assertDoesNotExist()
+        ui.onNodeWithText("在线收藏").assertDoesNotExist()
         ui.onNodeWithTag("cloud-heart").assertHasClickAction().performClick()
-        waitFor("网易云红心歌单")
-        ui.onNodeWithText("查看本机收藏").assertIsDisplayed()
+        waitFor("请先连接音乐服务并授权网易云")
+        ui.onNode(hasText("网易云收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        ui.onNodeWithText("查看本机收藏").assertDoesNotExist()
         ui.onNodeWithText("返回").performClick()
         ui.onNodeWithText("网易云歌单").performClick()
-        waitFor("查看本机收藏")
+        waitFor("请先连接音乐服务并授权网易云")
+        ui.onNode(hasText("网易云歌单") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        ui.onNodeWithText("查看本机收藏").assertDoesNotExist()
         ui.onNodeWithText("返回").performClick()
         ui.onNodeWithContentDescription("整理与任务").performClick()
         ui.onNodeWithText("导入与空间").performClick()
@@ -128,7 +133,7 @@ class MusicJourneyTest {
                 Assert.assertFalse(title, result.hasVisualOverflow)
                 Assert.assertEquals(title, 1, result.lineCount)
             }
-            listOf("我喜欢的音乐", "飞牛音乐", "网易云歌单", "在线收藏", "找歌下载", "飞牛入库任务").forEach { title ->
+            listOf("网易云收藏", "网易云歌单", "找歌下载", "飞牛入库任务").forEach { title ->
                 home.performScrollToNode(hasText(title))
                 readable(title)
             }
@@ -137,16 +142,23 @@ class MusicJourneyTest {
             Assert.assertTrue("Large type needs separate task rows", download.bottom <= delivery.top)
             ui.onNodeWithText("我喜欢").assertDoesNotExist()
             ui.onNodeWithText("本机收藏").assertDoesNotExist()
+            ui.onNodeWithText("在线收藏").assertDoesNotExist()
+            ui.onNodeWithContentDescription("整理与任务").performClick()
+            ui.onNodeWithText("飞牛播放").performScrollTo()
+            readable("飞牛播放")
+            ui.onNodeWithText("服务器收藏").assertDoesNotExist()
+            ui.onNodeWithContentDescription("关闭面板").performClick()
             tab(1)
-            waitFor("本机收藏")
-            readable("本机收藏")
+            waitFor("单曲")
+            readable("网易云收藏")
             readable("单曲")
+            ui.onNodeWithText("本机收藏").assertDoesNotExist()
             Assert.assertEquals(12_000L, LitzPlayer.state.value.position)
             Assert.assertFalse(LitzPlayer.state.value.playing)
         } finally { ui.runOnIdle { LitzPlayer.publish(c, old) } }
     }
 
-    @Test fun listeningHistorySuppliesRealRanksAndLocalFavoritesHaveTheirOwnDoor() {
+    @Test fun listeningHistorySuppliesRealRanksAndLegacyLikesStayReadableInManagement() {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val previous = ShelfPlan.read(c)
@@ -182,14 +194,31 @@ class MusicJourneyTest {
             waitFor("按最近 30 天的有效播放时长排序")
             ui.onNodeWithContentDescription("关闭面板").performClick()
             tab(1)
-            ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("播放本机收藏").fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithContentDescription("播放本机收藏").assertIsDisplayed().assertHasClickAction()
-            ui.onNodeWithText("本机收藏").performClick()
+            waitFor("单曲")
+            ui.onNodeWithContentDescription("播放本机收藏").assertDoesNotExist()
+            ui.onNodeWithText("旧版手机记录").assertDoesNotExist()
+            ui.onNodeWithText("网易云收藏").assertIsDisplayed().assertHasClickAction().performClick()
+            waitFor("当前连接不支持个人歌单")
+            ui.onNode(hasText("网易云收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+            ui.onNodeWithText("返回").performClick()
+            ui.onNodeWithTag("music-tab-1").assertIsSelected()
+            ui.onNodeWithContentDescription("整理与任务").performClick()
+            ui.onNodeWithText("导入与空间").performClick()
+            ui.onNodeWithText("旧版在线记录").performScrollTo().assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithText("旧版手机记录").performScrollTo().assertIsDisplayed().performClick()
             val playLocal = hasText("播放全部") and hasAnyAncestor(isDialog())
             ui.waitUntil(12_000) { ui.onAllNodes(playLocal and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            ui.onNode(playLocal).assertIsEnabled()
-            ui.onNode(hasText("本机收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed().assertIsSelected()
+            ui.onNode(playLocal).assertIsEnabled().assertHasClickAction()
+            ui.onNode(hasText("旧版手机记录") and hasAnyAncestor(isDialog())).assertIsDisplayed().assertIsSelected()
+            ui.onNode(hasText(songs.first().name) and hasAnyAncestor(isDialog())).assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithText("我喜欢").assertDoesNotExist()
+            ui.onNodeWithContentDescription("详情 " + songs.first().name).performClick()
+            waitFor("歌曲详情")
+            ui.onNodeWithText("写入位置", substring = true).assertDoesNotExist()
+            ui.onNodeWithContentDescription("取消喜欢").assertDoesNotExist()
+            ui.onNodeWithContentDescription("去网易云收藏").assertDoesNotExist()
+            ui.onNodeWithContentDescription("已在网易云收藏").assertDoesNotExist()
+            Assert.assertTrue(runBlocking { ListeningLibrary.lookup(c, songs.first().key)?.liked == true })
         } finally {
             previous.save(c)
             pref.edit().putBoolean("record", record).apply()
@@ -341,9 +370,11 @@ class MusicJourneyTest {
         val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
         ui.setContent { ChajianTheme { MusicDesk(paired, false) } }
         waitFor("网易云歌单")
-        ui.onNodeWithText("在线收藏").assertExists()
+        ui.onNodeWithText("在线收藏").assertDoesNotExist()
+        ui.onNodeWithText("网易云收藏").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithTag("cloud-heart").performClick()
-        waitFor("网易云红心歌单")
+        waitFor("当前连接不支持个人歌单")
+        ui.onNode(hasText("网易云收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         ui.onNodeWithText("搜索公开歌单").assertIsDisplayed()
         ui.onNodeWithText("返回").performClick()
         ui.onNodeWithText("网易云歌单").performClick()
@@ -460,7 +491,7 @@ class MusicJourneyTest {
         try {
             runBlocking { ListeningLibrary.register(c, listOf(song)) }
             ui.setContent { ChajianTheme { MusicDesk(SettingsState(), true) } }
-            waitFor("我喜欢的音乐")
+            waitFor("网易云收藏")
             ui.onNodeWithContentDescription("整理与任务").performClick()
             ui.onNodeWithText("入库任务").assertDoesNotExist()
             ui.onNodeWithText("编辑音乐首页").performClick()
