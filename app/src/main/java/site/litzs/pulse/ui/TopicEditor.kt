@@ -55,6 +55,7 @@ internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
                     draft.id.isNotEmpty() -> "站点选题"
                     else -> "新选题"
                 }).joinToString("  ·  "), Tide, lines = 3)
+            server?.takeIf { it.draft.id == draft.id }?.dateLabel()?.let { Small(it, Quiet) }
             TextButton({ visit(c, "https://github.com/${draft.repo}") }) { Text("查看 GitHub 仓库") }
             if (server != null) {
                 server.drafts.forEach { Small("相关草稿  ·  $it", Plum, lines = 3) }

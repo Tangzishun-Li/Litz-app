@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -309,6 +310,32 @@ class RepoTopicTest {
             assertTrue(TopicFields.parse(fields.copy(tried = false).forStudio().json()).tried)
         } finally {
             store.list(site).firstOrNull { it.local == prior.local }?.let { store.replace(it, null) }
+        }
+    }
+
+    @Test fun discoveryDateIsReadOnlyAndLegacyCreationTimeUsesTheDisplayZone() {
+        val utc = "2026-03-15T23:45:00.000Z"
+        val east = ZoneOffset.ofHours(8)
+        val west = ZoneOffset.ofHours(-7)
+        val entry = topic(1).put("createdAt", utc).put("discoveredOn", "2024-02-29")
+        val list = JSONObject().put("schema", 1).put("items", JSONArray().put(entry))
+        val row = RepoTopic.list(list, site).single()
+        assertEquals("发现 2024-02-29", row.dateLabel(east))
+        assertEquals(row.dateLabel(east), row.dateLabel(west))
+        val fresh = TopicDraft("Demo/Example", TopicSource.RADAR, fields, site)
+        assertEquals("发现 2024-02-29", RepoTopic.receipt(entry, fresh).dateLabel(east))
+        val legacy = topic(2).put("createdAt", utc)
+        val saved = RepoTopic.receipt(legacy, row.draft)
+        assertEquals("入库 2026-03-16", saved.dateLabel(east))
+        assertEquals("入库 2026-03-15", saved.dateLabel(west))
+        for (bad in listOf("", "2025-02-29", "2026-3-15", utc, JSONObject.NULL, 42)) {
+            assertEquals("入库 2026-03-16", RepoTopic.parse(legacy.put("discoveredOn", bad), site).dateLabel(east))
+        }
+        assertNull(RepoTopic.receipt(topic(1), fresh).dateLabel(east))
+        assertNull(RepoTopic.parse(topic(1).put("createdAt", "invalid").put("discoveredOn", ""), site).dateLabel(east))
+        for (obj in listOf(fresh.request(site), row.draft.request(site), row.draft.localCopy(), row.draft.fields.json())) {
+            assertFalse(obj.has("createdAt"))
+            assertFalse(obj.has("discoveredOn"))
         }
     }
 

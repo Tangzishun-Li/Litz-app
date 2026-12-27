@@ -182,6 +182,7 @@ private fun TopicLibrary(state: TopicDeskState, list: LazyListState) {
                     fields.score?.let { "$it 分" }, fields.tag.takeIf { it.isNotBlank() }?.let { "#$it" },
                     if (item.local in pendingIds) "待同步" else "站点第 ${item.version} 版",
                 ).joinToString("  ·  "), Tide, lines = 3)
+                server?.dateLabel()?.let { Small(it, Quiet) }
                 if (fields.summary.isNotBlank()) Small(fields.summary, Print, lines = 3)
                 if (server != null && (server.drafts.isNotEmpty() || server.publishedIn.isNotEmpty()))
                     Small("相关草稿 ${server.drafts.size} 篇  ·  已发 ${server.publishedIn.size} 篇", Plum)
