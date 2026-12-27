@@ -165,6 +165,57 @@ class GatewayStatusTest {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun prefetchedRelayBytesPinOnlyThatOccurrenceAndReopeningConfirmsDeliveryAfterReading() {
+        val ledger = DeliveryLedger { 42L }
+        val started = AtomicInteger()
+        val choices = mutableListOf<Boolean>()
+        val network = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            started.incrementAndGet()
+            val start = request.header("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
+            val bytes = ByteArray(128 - start) { 42 }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(if (start == 0) 200 else 206).header("Content-Length", bytes.size.toString())
+                .header("Content-Type", "audio/mpeg").header("X-Litz-Route", "north")
+                .apply { if (start > 0) header("Content-Range", "bytes " + start + "-127/128") }
+                .body(bytes.toResponseBody()).build()
+        }.build()
+        val source = MatchedAudioSource(DeliveryAudioSource(OkHttpDataSource.Factory(network).createDataSource()), network) {
+            DeliveryAudioSource(OkHttpDataSource.Factory(it).createDataSource())
+        }
+        fun request(active: Boolean, start: Long): DataSpec {
+            val ticket = ledger.begin(Transfer.AUDIO, "track", "2")
+            val receipt = ticket?.let { DeliveryStream(it, false, hold = true, ledger = ledger) }
+            val plan = MatchedPlan("2", active, null, {}, { online, _ ->
+                check(!online)
+                DataSpec.Builder().setUri("https://north.invalid/rest/stream.view").setPosition(start)
+                    .setHttpMethod(DataSpec.HTTP_METHOD_POST).setHttpBody(byteArrayOf(1))
+                    .setHttpRequestHeaders(mapOf("X-Litz-Gate" to "fixture")).setCustomData(receipt).build()
+            }, { online ->
+                choices.add(online)
+                receipt?.chooseRelay(!online)
+            })
+            return DataSpec.Builder().setUri("litz://station/track").setPosition(start).setCustomData(plan).build()
+        }
+        ledger.select("1", "track")
+        try {
+            source.open(request(false, 0))
+            assertTrue(source.read(ByteArray(8), 0, 8) > 0)
+            assertNull(ledger.actual(Transfer.AUDIO))
+            assertTrue(choices.isEmpty())
+        } finally { source.close() }
+        ledger.select("2", "track")
+        try {
+            source.open(request(true, 8))
+            assertEquals(listOf(false), choices)
+            assertNull(ledger.actual(Transfer.AUDIO))
+            assertTrue(source.read(ByteArray(8), 0, 8) > 0)
+            assertEquals("north", ledger.actual(Transfer.AUDIO))
+            assertEquals(2, started.get())
+        } finally { source.close() }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun actualPlayerBufferHitAndCoverHeaderCannotProvePlayback() {
         val bytes = ByteArray(NasReadBuffer.BLOCK) { 7 }
         val network = OkHttpClient.Builder().addInterceptor { chain ->

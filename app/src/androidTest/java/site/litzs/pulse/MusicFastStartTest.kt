@@ -339,6 +339,70 @@ class MusicFastStartTest {
         }
     }
 
+    @Test fun repeatedRecordingsKeepSeparateRoutesAndDeferOnlyTheNextComparison() {
+        val track = Track("nas-one", "样本", "合成", "测试", "飞牛", 210, "song", "", "", 0, "")
+        val queue = Deck(listOf(track, track))
+        val (first, second) = queue.ids.map { it.toString() }
+        val attempts = PlaybackAttempts()
+        attempts.record(first, NasRoute.HOME)
+        attempts.force(first, NasRoute.RELAY)
+        attempts.record(second, NasRoute.RELAY)
+        assertEquals(NasRoute.HOME, attempts[first])
+        assertEquals(NasRoute.RELAY, attempts.forced(first))
+        assertNull(attempts.forced(second))
+        attempts.record(second, null)
+        assertTrue(attempts.offline(second))
+        assertFalse(attempts.offline(first))
+        attempts.select(second)
+        assertNull(attempts.forced(first))
+        assertNull(attempts[second])
+        val ordered = PlaybackWindow(5, QueueMode.ORDERED, 0)
+        val start = ordered.frame(0) { it == 2 || it == 3 }
+        assertEquals(listOf(0, 1), start.visible)
+        assertEquals(2, start.continuation)
+        val middle = ordered.frame(2) { it == 2 || it == 3 }
+        assertEquals(listOf(0, 1, 2), middle.visible)
+        assertEquals(3, middle.continuation)
+        assertNull(ordered.frame(3) { it == 2 || it == 3 }.continuation)
+        assertEquals(0, PlaybackWindow(3, QueueMode.ALL, 0).frame(2) { it == 1 }.continuation)
+        assertEquals(1, PlaybackWindow(3, QueueMode.ONE, 1).frame(1) { it == 1 }.continuation)
+        val shuffled = PlaybackWindow(4, QueueMode.RANDOM, 3, listOf(3, 0, 2, 1))
+        assertEquals(listOf(3, 0), shuffled.frame(3) { it == 2 }.visible)
+        val long = PlaybackWindow(10000, QueueMode.ORDERED, 471)
+        val sliced = long.frame(471) { it == 472 }
+        assertEquals(471, sliced.visible.last())
+        assertFalse(long.shouldExtend(sliced.original, sliced.visible.lastIndex))
+        assertEquals(long.around(471), long.frame(471) { false }.visible)
+    }
+
+    @Test fun comparedRelayMustMatchTheOriginalEvenWhenTheSnapshotBridgesTwoDifferentRecordings(): Unit = runBlocking {
+        val relay = NasProfile(NasRoute.RELAY, "https://relay.invalid", "demo", "offline", "g".repeat(48), false)
+        val document = "litz-nas:" + relay.identity + ":sample"
+        val online = Track("a".repeat(24), "声道", "合成", "样本", "netease", 210, "song", "", "", 0, "")
+            .copy(pressing = Pressing(recordingId = "known"))
+        val snapshot = online.copy(key = "nas-" + digest(document), duration = 212, document = document,
+            source = "飞牛", pressing = Pressing.Empty)
+        val calls = CopyOnWriteArrayList<String>()
+        var duration = 211
+        var id = "known"
+        val client = NasMusic(relay, OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            calls.add(r.url.encodedPath)
+            val row = """{"id":"sample","title":"声道","artist":"合成","album":"样本","duration":$duration,"musicBrainzId":"$id"}"""
+            val reply = """{"subsonic-response":{"status":"ok","song":$row}}"""
+            Response.Builder().request(r).protocol(Protocol.HTTP_1_1).message("Synthetic metadata")
+                .code(200).body(reply.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        client.verifyRecording(snapshot, online)
+        duration = 214
+        assertTrue(runCatching { client.verifyRecording(snapshot, online) }.exceptionOrNull() is RecordingConflict)
+        duration = 211
+        id = "different"
+        assertTrue(runCatching { client.verifyRecording(snapshot, online) }.exceptionOrNull() is RecordingConflict)
+        client.verifyRecording(snapshot)
+        assertEquals(List(3) { "/rest/getSong.view" }, calls.toList())
+    }
+
     @Test fun matchedFirstAudioIgnoresLoginPagesAndNeverSplicesOrPrefetchesTwoStreams() {
         val opened = CopyOnWriteArrayList<String>()
         val relay = "ID3" + "n".repeat(61)
@@ -378,7 +442,8 @@ class MusicFastStartTest {
         assertEquals(listOf("relay.invalid"), opened.toList())
         opened.clear()
         checkBoth.set(true)
-        val player = source()
+        // An abandoned speculative open has not delivered bytes and cannot fix the route.
+        val player = prefetch
         val buffer = ByteArray(64)
         try {
             assertEquals(64L, player.open(spec(true)))
@@ -491,8 +556,20 @@ class MusicFastStartTest {
             assertEquals(nas.key, track.key)
             assertEquals(cloud.key, track.matched?.online?.key)
             assertNull(runBlocking { CloudCopies.read(c).match(cloud) }?.matched)
-            ui.runOnIdle { LitzPlayer.play(c, listOf(track)) }
-            ui.waitUntil(18000) { LitzPlayer.state.value.playing && LitzPlayer.format.value?.route == "网易云 · 原线路" }
+            // Same NAS ID twice. The first explicitly selected copy must finish before
+            // the next occurrence opens either competing stream.
+            ui.runOnIdle { LitzPlayer.play(c, listOf(nas, track)) }
+            ui.waitUntil(18000) {
+                LitzPlayer.state.value.let { it.playing && it.index == 0 && it.position > 0 && it.seekable }
+            }
+            assertEquals(NasRoute.RELAY, LitzPlayer.route.value)
+            assertTrue(cloudCalls.isEmpty())
+            assertEquals(1L, validating.count)
+            ui.runOnIdle { LitzPlayer.seek(c, 10_500L) }
+            ui.waitUntil(18000) {
+                LitzPlayer.state.value.let { it.playing && it.index == 1 } &&
+                    LitzPlayer.format.value?.route == "网易云 · 原线路"
+            }
             assertTrue(canceled.await(3, TimeUnit.SECONDS))
             assertTrue(cloudCalls.isNotEmpty())
             assertTrue(invalid.isEmpty())
