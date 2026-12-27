@@ -568,6 +568,25 @@ impl Books {
         );
         self.loading_page = Some(idx);
     }
+    fn book_tabs(&mut self, ui: &mut Ui) {
+        tabs(ui).corner_radius(10).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                for (tab, name) in [
+                    (Tab::Shelf, "我的书架"),
+                    (Tab::Journal, "足迹"),
+                    (Tab::Search, "找书"),
+                    (Tab::Sources, "书源"),
+                    (Tab::Lists, "订阅"),
+                    (Tab::Updates, "追更与缓存"),
+                    (Tab::Audio, "有声书"),
+                ] {
+                    ui.selectable_value(&mut self.tab, tab, name);
+                }
+            });
+        });
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         self.ui_with_music(ui, cx, None);
     }
@@ -666,42 +685,40 @@ impl Books {
             }
             return;
         }
+        let wide = ui.available_width() >= 1060.;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("书房").size(26.).strong());
-            ui.label(
-                RichText::new(format!("{} 本", self.shelf.books.len()))
-                    .color(accent(ui))
-                    .size(14.),
-            );
-            ui.add_space(10.);
-            tabs(ui).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.tab, Tab::Shelf, "我的书架");
-                    ui.selectable_value(&mut self.tab, Tab::Journal, "足迹");
-                    ui.selectable_value(&mut self.tab, Tab::Search, "找书");
-                    ui.selectable_value(&mut self.tab, Tab::Sources, "书源");
-                    ui.selectable_value(&mut self.tab, Tab::Lists, "订阅");
-                    ui.selectable_value(&mut self.tab, Tab::Updates, "追更与缓存");
-                    ui.selectable_value(&mut self.tab, Tab::Audio, "有声书");
-                });
-            });
-            if action(ui, "导入书籍").clicked() {
-                self.import_files(&ctx, cx, None);
+            ui.label(RichText::new("书房").size(24.).strong());
+            ui.colored_label(accent(ui), format!("{} 本", self.shelf.books.len()));
+            if wide {
+                self.book_tabs(ui);
             }
-            if ui
-                .selectable_label(self.tab == Tab::Imports, "更多导入")
-                .clicked()
-            {
-                self.tab = Tab::Imports;
-            }
-            if ui
-                .add_enabled(self.job.is_none(), egui::Button::new("接收手机原书"))
-                .clicked()
-            {
-                self.receiver.open = true;
+            let mut imports = |ui: &mut Ui| {
+                if action(ui, "导入书籍").clicked() {
+                    self.import_files(&ctx, cx, None);
+                }
+                if ui
+                    .selectable_label(self.tab == Tab::Imports, "更多导入")
+                    .clicked()
+                {
+                    self.tab = Tab::Imports;
+                }
+                if ui
+                    .add_enabled(self.job.is_none(), egui::Button::new("接收手机原书"))
+                    .clicked()
+                {
+                    self.receiver.open = true;
+                }
+            };
+            if wide && ui.available_size_before_wrap().x >= 335. {
+                ui.with_layout(Layout::right_to_left(Align::Center), imports);
+            } else {
+                imports(ui);
             }
         });
-        ui.add_space(12.);
+        if !wide {
+            self.book_tabs(ui);
+        }
+        ui.add_space(5.);
         match self.tab {
             Tab::Shelf => self.shelf_ui(ui, cx),
             Tab::Journal => self.journal_ui(ui, cx),

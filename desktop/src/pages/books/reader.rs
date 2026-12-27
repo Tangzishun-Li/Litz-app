@@ -294,12 +294,22 @@ impl Session {
                 if !illustrated::applies(book) {
                     self.chapter_actions(ui, book);
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.toc_filter)
-                        .hint_text("按章节名或序号查找")
-                        .char_limit(128)
-                        .desired_width(f32::INFINITY),
-                );
+                let width = ui.available_width();
+                let field = ui
+                    .push_id(("chapter-search", &book.id), |ui| {
+                        crate::desktop_ui::search_limited(
+                            ui,
+                            &mut self.toc_filter,
+                            "按章节名或序号查找",
+                            width,
+                            128,
+                        )
+                    })
+                    .inner;
+                if self.focus_find {
+                    field.request_focus();
+                    self.focus_find = false;
+                }
                 ui.add_space(6.);
                 let mut page = None;
                 let filter = self.toc_filter.trim().to_lowercase();
@@ -420,12 +430,18 @@ impl Session {
                 }
             }
             Panel::Search => {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("查找本书")
-                        .char_limit(128)
-                        .desired_width(f32::INFINITY),
-                );
+                let width = ui.available_width();
+                let field = ui
+                    .push_id(("reader-search", &book.id), |ui| {
+                        crate::desktop_ui::search_limited(
+                            ui,
+                            &mut self.query,
+                            "查找本书",
+                            width,
+                            128,
+                        )
+                    })
+                    .inner;
                 if self.focus_find {
                     field.request_focus();
                     self.focus_find = false;
@@ -559,8 +575,9 @@ impl Session {
                 leave = true;
             }
             if !self.focus {
+                let max_title = ((ui.available_width() - 684.) / 18.).clamp(9., 32.) as usize;
                 ui.label(
-                    RichText::new(trim_title(&book.title, 23))
+                    RichText::new(trim_title(&book.title, max_title))
                         .size(18.)
                         .strong(),
                 )
@@ -747,7 +764,7 @@ impl Session {
                 let width = if narrow {
                     ui.available_width()
                 } else {
-                    (ui.available_width() * 0.24).clamp(262., 330.)
+                    (ui.available_width() * 0.26).clamp(278., 376.)
                 };
                 ui.allocate_ui_with_layout(
                     Vec2::new(width, height),

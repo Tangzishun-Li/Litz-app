@@ -477,6 +477,11 @@ fn synthetic_views_cover_narrow_wide_and_dark_windows() {
         for shelf in [Shelf::Saved, Shelf::Discover, Shelf::News, Shelf::Time] {
             page.shelf = shelf;
             render(&mut page, &mut store);
+            if shelf == Shelf::Saved && width >= 840. {
+                page.cards = true;
+                render(&mut page, &mut store);
+                page.cards = false;
+            }
         }
         page.view = View::Sources;
         render(&mut page, &mut store);

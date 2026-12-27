@@ -310,54 +310,117 @@ fn list_of<'a>(values: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
 }
 
 impl Books {
-    fn toolbar(&mut self, ui: &mut Ui) -> Display {
+    fn group_panel(&mut self, ui: &mut Ui) {
         let rack = &mut self.rack;
         let f = &mut rack.filters;
-        let all = &self.shelf.books;
-        let labels = list_of(all.iter().flat_map(groups));
-        let mut open_folder = false;
-        ui.horizontal_wrapped(|ui| {
-            let input = ui.add(
-                egui::TextEdit::singleline(&mut f.text)
-                    .desired_width(208.)
-                    .hint_text("书名、作者、标签或系列")
-                    .char_limit(160),
-            );
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-                input.request_focus();
-            }
-            egui::ComboBox::from_id_salt("book_groups")
-                .width(110.)
-                .truncate()
-                .selected_text(if f.group.is_empty() {
-                    "全部分组"
+        let books = &self.shelf.books;
+        let labels = list_of(books.iter().flat_map(groups));
+        let mut counts = [0usize; 4];
+        for b in books.iter().filter(|b| b.archived == f.archive) {
+            counts[0] += 1;
+            counts[progress(b) as usize] += 1;
+        }
+        surface(ui)
+            .corner_radius(11)
+            .inner_margin(11)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.;
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut f.archive, false, "书架");
+                    ui.selectable_value(&mut f.archive, true, "归档");
+                });
+                ui.separator();
+                ui.weak(if f.archive {
+                    "归档进度"
                 } else {
-                    f.group.as_str()
-                })
-                .show_ui(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut rack.group_query)
-                            .hint_text("查找分组")
-                            .desired_width(153.),
-                    );
+                    "书架进度"
+                });
+                ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                    for (i, label) in PROGRESS.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut f.progress,
+                            i as u8,
+                            format!("{label}   {}", counts[i]),
+                        );
+                    }
+                });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("分组");
+                    ui.weak(labels.len().to_string());
+                });
+                if labels.len() > 5 || !rack.group_query.is_empty() {
+                    let width = ui.available_width();
+                    crate::desktop_ui::search(ui, &mut rack.group_query, "查找分组", width);
+                }
+                let query = rack.group_query.trim().to_lowercase();
+                ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     ui.selectable_value(&mut f.group, String::new(), "全部分组");
-                    for g in &labels {
-                        if g.to_lowercase().contains(&rack.group_query.to_lowercase()) {
-                            ui.selectable_value(&mut f.group, g.clone(), g);
+                    for name in labels {
+                        if query.is_empty() || name.to_lowercase().contains(&query) {
+                            ui.push_id(&name, |ui| {
+                                ui.selectable_value(&mut f.group, name.clone(), &name)
+                                    .on_hover_text(&name);
+                            });
                         }
                     }
                 });
+            });
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, sidebar: bool) -> Display {
+        let rack = &mut self.rack;
+        let f = &mut rack.filters;
+        let all = &self.shelf.books;
+        let mut open_folder = false;
+        let width = (ui.available_width() - if sidebar { 360. } else { 530. }).clamp(218., 510.);
+        ui.horizontal_wrapped(|ui| {
+            let input = crate::desktop_ui::search_limited(
+                ui,
+                &mut f.text,
+                "书名、作者、标签或系列",
+                width,
+                160,
+            );
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                input.request_focus();
+                input.scroll_to_me(Some(Align::Min));
+            }
+            if !sidebar {
+                if ui.available_size_before_wrap().x < 136. {
+                    ui.end_row();
+                }
+                let labels = list_of(all.iter().flat_map(groups));
+                egui::ComboBox::from_id_salt("book_groups")
+                    .width(126.)
+                    .truncate()
+                    .selected_text(if f.group.is_empty() {
+                        "全部分组"
+                    } else {
+                        f.group.as_str()
+                    })
+                    .show_ui(ui, |ui| {
+                        crate::desktop_ui::search(ui, &mut rack.group_query, "查找分组", 176.);
+                        ui.selectable_value(&mut f.group, String::new(), "全部分组");
+                        for g in &labels {
+                            if g.to_lowercase().contains(&rack.group_query.to_lowercase()) {
+                                ui.selectable_value(&mut f.group, g.clone(), g);
+                            }
+                        }
+                    });
+                ui.toggle_value(&mut f.archive, "归档");
+            }
             ui.toggle_value(&mut f.favorites, "收藏");
-            ui.toggle_value(&mut f.archive, "归档");
             ui.toggle_value(&mut rack.filtering, "筛选");
             if ui.selectable_label(rack.managing, "管理书架").clicked() {
-                if rack.managing {
-                    rack.managing = false;
+                rack.managing = !rack.managing;
+                if !rack.managing {
                     rack.anchor = None;
                     rack.picked.clear();
                     rack.confirm_move = false;
-                } else {
-                    rack.managing = true;
                 }
             }
             if ui.button("扫描文件夹").clicked() {
@@ -368,8 +431,10 @@ impl Books {
             surface(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    for (i, value) in PROGRESS.iter().enumerate() {
-                        ui.selectable_value(&mut f.progress, i as u8, *value);
+                    if !sidebar {
+                        for (i, value) in PROGRESS.iter().enumerate() {
+                            ui.selectable_value(&mut f.progress, i as u8, *value);
+                        }
                     }
                     ui.toggle_value(&mut f.pinned, "仅置顶");
                     ui.toggle_value(&mut f.notes, "有书签或笔记");
@@ -451,7 +516,12 @@ impl Books {
                     view = Display::default();
                 }
             });
+            if ui.available_size_before_wrap().x < 136. {
+                ui.end_row();
+            }
             egui::ComboBox::from_id_salt("book_order")
+                .width(126.)
+                .truncate()
                 .selected_text(*ORDERS.get(view.order as usize).unwrap_or(&ORDERS[0]))
                 .show_ui(ui, |ui| {
                     for (i, name) in ORDERS.iter().enumerate() {
@@ -967,6 +1037,38 @@ impl Books {
         let Some(dir) = self.cache.clone() else {
             return;
         };
+        let size = ui.available_size();
+        if size.x >= 920. && size.y >= 390. {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.;
+                let sidebar = (size.x * 0.19).clamp(192., 248.);
+                ui.allocate_ui_with_layout(
+                    vec2(sidebar, size.y),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(sidebar);
+                        crate::scroll::vertical()
+                            .id_salt("shelf-groups")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.group_panel(ui));
+                    },
+                );
+                let remaining = ui.available_size();
+                ui.allocate_ui_with_layout(remaining, Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(remaining.x);
+                    self.shelf_results(ui, cx, &dir, true);
+                });
+            });
+        } else {
+            self.shelf_results(ui, cx, &dir, false);
+        }
+    }
+
+    fn shelf_results(&mut self, ui: &mut Ui, cx: &mut Context<'_>, dir: &Cache, sidebar: bool) {
+        // Keep the controls in reach on a desktop. When height is limited,
+        // they scroll with the grid so the last row remains reachable.
+        let pinned = ui.available_width() >= 680. && ui.available_height() >= 470.;
+        let toolbar = pinned.then(|| self.toolbar(ui, sidebar));
         let mut next = None;
         let mut ids = Vec::new();
         let salt = (
@@ -979,7 +1081,7 @@ impl Books {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 9.;
-                let display = self.toolbar(ui);
+                let display = toolbar.unwrap_or_else(|| self.toolbar(ui, sidebar));
                 ids = self
                     .rack
                     .filters
@@ -1002,7 +1104,7 @@ impl Books {
                             && b.local()
                             && ids.iter().any(|&i| self.shelf.books[i].id == b.id)
                     }) {
-                        if resume(ui, book, &mut self.pictures, &dir) {
+                        if resume(ui, book, &mut self.pictures, dir) {
                             next = Some((book.id.clone(), Intent::Read));
                         }
                     }
@@ -1036,7 +1138,7 @@ impl Books {
                 let list = matches!(display.mode, 1 | 3);
                 let tight = matches!(display.mode, 2 | 3);
                 let gap = if tight { 11. } else { 18. };
-                let ideal = if tight { 120. } else { 165. };
+                let ideal = if tight { 116. } else { 150. };
                 let automatic = ((width + gap) / (ideal + gap)).floor().max(1.) as usize;
                 let cols = if list {
                     1
@@ -1081,7 +1183,7 @@ impl Books {
                                                 &b.title,
                                                 &b.author,
                                                 &mut self.pictures,
-                                                &dir,
+                                                dir,
                                                 cw,
                                                 height,
                                             );
@@ -1310,6 +1412,38 @@ fn details(
     intent: &mut Option<Intent>,
     activate: &mut bool,
 ) {
+    if matches!(view.mode, 1 | 3) && view.progress && ui.available_width() >= 490. {
+        let full = ui.available_width();
+        let meter = (full * 0.30).clamp(150., 280.);
+        let text = full - meter - ui.spacing().item_spacing.x;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(text, 1.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(text);
+                book_info(ui, b, rules, view, preview, intent, activate);
+            });
+            ui.allocate_ui_with_layout(vec2(meter, 1.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(meter);
+                ui.add_space(if view.mode == 3 { 6. } else { 18. });
+                reading_progress(ui, b);
+            });
+        });
+    } else {
+        book_info(ui, b, rules, view, preview, intent, activate);
+        if view.progress {
+            reading_progress(ui, b);
+        }
+    }
+}
+
+fn book_info(
+    ui: &mut Ui,
+    b: &Book,
+    rules: &[Source],
+    view: Display,
+    preview: bool,
+    intent: &mut Option<Intent>,
+    activate: &mut bool,
+) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.;
         let width = (ui.available_width() - 48.).max(20.);
@@ -1361,22 +1495,23 @@ fn details(
             .on_hover_text(title);
         }
     }
-    if view.progress {
-        let title = b
-            .web
-            .as_ref()
-            .and_then(|web| web.list.get(b.position.page))
-            .filter(|_| b.position.at > 0 && !b.position.finished)
-            .map(|(s, _)| format!("{}% · {s}", b.position.percent))
-            .unwrap_or_else(|| b.summary());
-        ui.add(egui::Label::new(RichText::new(&title).size(13.).color(accent(ui))).truncate())
-            .on_hover_text(title);
-        ui.add(
-            egui::ProgressBar::new(f32::from(b.position.percent) / 100.)
-                .desired_height(4.)
-                .fill(accent(ui)),
-        );
-    }
+}
+
+fn reading_progress(ui: &mut Ui, b: &Book) {
+    let title = b
+        .web
+        .as_ref()
+        .and_then(|web| web.list.get(b.position.page))
+        .filter(|_| b.position.at > 0 && !b.position.finished)
+        .map(|(s, _)| format!("{}% · {s}", b.position.percent))
+        .unwrap_or_else(|| b.summary());
+    ui.add(egui::Label::new(RichText::new(&title).size(13.).color(accent(ui))).truncate())
+        .on_hover_text(title);
+    ui.add(
+        egui::ProgressBar::new(f32::from(b.position.percent) / 100.)
+            .desired_height(4.)
+            .fill(accent(ui)),
+    );
 }
 
 fn resume(ui: &mut Ui, b: &Book, pics: &mut Pictures, dir: &Cache) -> bool {
@@ -1387,26 +1522,40 @@ fn resume(ui: &mut Ui, b: &Book, pics: &mut Pictures, dir: &Cache) -> bool {
         } else {
             Color32::from_rgb(220, 239, 233)
         })
-        .inner_margin(16)
-        .corner_radius(15)
+        .inner_margin(11)
+        .corner_radius(10)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            let wide = ui.available_width() >= 490.;
             ui.horizontal(|ui| {
-                open |= cover(ui, b, &b.extra, &b.title, &b.author, pics, dir, 66., 92.).clicked();
-                ui.add_space(9.);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("上次读到").color(accent(ui)).size(13.));
-                    let hit = ui.add(
-                        egui::Label::new(RichText::new(&b.title).size(21.).strong())
-                            .truncate()
-                            .sense(Sense::click()),
-                    );
+                open |= cover(ui, b, &b.extra, &b.title, &b.author, pics, dir, 43., 60.).clicked();
+                let width = (ui.available_width() - if wide { 118. } else { 0. }).max(80.);
+                ui.allocate_ui_with_layout(vec2(width, 1.), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    let hit = ui
+                        .add(
+                            egui::Label::new(RichText::new(&b.title).size(18.).strong())
+                                .truncate()
+                                .sense(Sense::click()),
+                        )
+                        .on_hover_text(&b.title);
                     open |= hit.clicked();
-                    ui.horizontal_wrapped(|ui| {
+                    let summary = format!("上次读到  {}  ·  {} 分钟", b.summary(), b.seconds / 60);
+                    ui.add(
+                        egui::Label::new(RichText::new(&summary).color(accent(ui)).size(13.))
+                            .truncate(),
+                    )
+                    .on_hover_text(summary);
+                    if !wide {
                         open |= action(ui, "继续阅读").clicked();
-                        ui.weak(format!("{}  ·  {} 分钟", b.summary(), b.seconds / 60));
-                    });
+                    }
                 });
+                if wide {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        open |= action(ui, "继续阅读").clicked();
+                    });
+                }
             });
         });
     open

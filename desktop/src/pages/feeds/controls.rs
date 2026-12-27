@@ -435,12 +435,17 @@ impl Feeds {
         }
         self.source_details(ui);
         ui.add_space(6.);
+        let search_width = (ui.available_width() - 380.).clamp(182., 480.);
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.source_filter)
-                    .hint_text("查找来源")
-                    .desired_width(160.),
+            let input = crate::desktop_ui::search(
+                ui,
+                &mut self.source_filter,
+                "查找来源或分组",
+                search_width,
             );
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                input.request_focus();
+            }
             let labels: BTreeSet<_> = self
                 .data
                 .sources
@@ -448,7 +453,12 @@ impl Feeds {
                 .map(|s| s.group.as_str())
                 .filter(|s| !s.is_empty())
                 .collect();
+            if ui.available_size_before_wrap().x < 160. {
+                ui.end_row();
+            }
             egui::ComboBox::from_id_salt("feed-groups")
+                .width(148.)
+                .truncate()
                 .selected_text(if self.source_group.is_empty() {
                     "全部分组"
                 } else {
@@ -494,7 +504,7 @@ impl Feeds {
                     ui.push_id(&s.id, |ui| {
                         ui.horizontal(|ui| {
                             let w =
-                                (ui.available_width() - if remote { 24. } else { 132. }).max(115.);
+                                (ui.available_width() - if remote { 20. } else { 160. }).max(88.);
                             ui.allocate_ui(Vec2::new(w, 60.), |ui| {
                                 ui.set_max_width(w);
                                 ui.vertical(|ui| {

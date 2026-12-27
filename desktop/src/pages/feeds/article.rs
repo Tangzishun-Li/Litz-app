@@ -44,6 +44,7 @@ struct Loaded {
 pub(super) struct Reader {
     pub id: String,
     queue: Vec<String>,
+    reveal_current: bool,
     body: Body,
     task: Option<Job<Loaded>>,
     full: bool,
@@ -76,6 +77,7 @@ impl Reader {
         let mut reader = Self {
             id: entry.key.clone(),
             queue,
+            reveal_current: true,
             body: Body::default(),
             task: None,
             full: false,
@@ -170,12 +172,8 @@ impl Reader {
         };
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
-            let input = ui.add(
-                egui::TextEdit::singleline(q)
-                    .hint_text("查找正文")
-                    .desired_width(190.)
-                    .char_limit(128),
-            );
+            let width = (ui.available_width() - 340.).clamp(178., 420.);
+            let input = crate::desktop_ui::search_limited(ui, q, "查找正文", width, 128);
             if self.focus_find {
                 input.request_focus();
                 self.focus_find = false;
@@ -286,6 +284,15 @@ fn thumb(
         );
     }
     response
+}
+
+fn navigation_row(ui: &mut Ui, selected: bool, text: RichText, height: f32) -> egui::Response {
+    let size = Vec2::new(ui.available_width(), height);
+    ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
+        ui.spacing_mut().interact_size.y = height;
+        ui.selectable_label(selected, text)
+    })
+    .inner
 }
 
 fn matching<'a>(feeds: &'a Feeds, q: &str) -> Vec<usize> {
@@ -417,9 +424,199 @@ impl Feeds {
         }
     }
 
-    pub(super) fn articles_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+    pub(super) fn article_workspace(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        let size = ui.available_size();
+        let reading = self.reader.is_some();
+        let can_show_queue = size.x >= 1020.
+            && size.y >= 360.
+            && self.reader.as_ref().is_some_and(|r| r.queue.len() > 1);
+        let sidebar = if reading {
+            can_show_queue && !self.hide_queue
+        } else {
+            size.x >= 890. && size.y >= 330. && !self.data.sources.is_empty()
+        };
+        if !sidebar {
+            if reading {
+                self.article_ui(ui, cx, can_show_queue);
+            } else {
+                self.articles_ui(ui, cx, false);
+            }
+            return;
+        }
+        let width = if reading {
+            (size.x * 0.27).clamp(278., 380.)
+        } else {
+            (size.x * 0.22).clamp(215., 290.)
+        };
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.;
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, size.y),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(width);
+                    surface(ui)
+                        .corner_radius(11)
+                        .inner_margin(10)
+                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 5.;
+                            if reading {
+                                self.queue_nav(ui, cx.store);
+                            } else {
+                                self.source_nav(ui);
+                            }
+                        });
+                },
+            );
+            let remaining = ui.available_size();
+            ui.allocate_ui_with_layout(remaining, Layout::top_down(Align::Min), |ui| {
+                ui.set_width(remaining.x);
+                if reading {
+                    self.article_ui(ui, cx, true);
+                } else {
+                    self.articles_ui(ui, cx, true);
+                }
+            });
+        });
+    }
+
+    fn source_nav(&mut self, ui: &mut Ui) {
+        let mut unread = HashMap::<&str, usize>::new();
+        for entry in self.data.entries.iter().filter(|e| !e.read) {
+            *unread.entry(entry.source.as_str()).or_default() += 1;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("订阅源");
+            ui.weak(self.data.sources.len().to_string());
+            if ui.link("管理").clicked() {
+                self.panel = Panel::Subscriptions;
+            }
+        });
+        let width = ui.available_width();
+        ui.push_id(("rss-nav-search", &self.accounts.current), |ui| {
+            crate::desktop_ui::search(ui, &mut self.nav_query, "筛选来源", width);
+        });
+        let query = self.nav_query.trim().to_lowercase();
+        let sources: Vec<_> = self
+            .data
+            .sources
+            .iter()
+            .filter(|s| self.group.is_empty() || s.group == self.group)
+            .filter(|s| {
+                query.is_empty()
+                    || s.title.to_lowercase().contains(&query)
+                    || s.group.to_lowercase().contains(&query)
+            })
+            .collect();
+        if ui
+            .selectable_label(self.from.is_empty(), "全部来源")
+            .clicked()
+        {
+            self.from.clear();
+            self.shown = 40;
+        }
+        ui.separator();
+        let row_height = ui.spacing().interact_size.y.max(34.);
+        crate::scroll::vertical()
+            .id_salt((
+                "rss-source-nav",
+                &self.accounts.current,
+                &self.group,
+                &self.nav_query,
+            ))
+            .auto_shrink([false, false])
+            .show_rows(ui, row_height, sources.len(), |ui, range| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                for i in range {
+                    let source = sources[i];
+                    let count = unread.get(source.id.as_str()).copied().unwrap_or(0);
+                    let label = if count > 0 {
+                        RichText::new(format!("{count}  ·  {}", source.title)).strong()
+                    } else {
+                        RichText::new(&source.title)
+                    };
+                    ui.push_id(&source.id, |ui| {
+                        let selected = self.from == source.id;
+                        if navigation_row(ui, selected, label, row_height)
+                            .on_hover_text(format!("{}  ·  未读 {count} 篇", source.title))
+                            .clicked()
+                        {
+                            self.from = if selected {
+                                String::new()
+                            } else {
+                                source.id.clone()
+                            };
+                            self.shown = 40;
+                        }
+                    });
+                }
+            });
+    }
+
+    fn queue_nav(&mut self, ui: &mut Ui, store: &mut Store) {
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        // The queue is a snapshot. Opening an unread item may mark it read,
+        // so repeating the live filter would lose our selection immediately.
+        let lookup: HashMap<_, _> = self.data.entries.iter().map(|e| (&e.key, e)).collect();
+        let rows: Vec<_> = reader
+            .queue
+            .iter()
+            .filter_map(|k| lookup.get(k).copied())
+            .collect();
+        let current = rows.iter().position(|e| e.key == reader.id);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("阅读列表");
+            ui.weak(format!("{} / {}", current.map_or(0, |n| n + 1), rows.len()));
+        });
+        ui.separator();
+        let mut jump = None;
+        let height = ui.spacing().interact_size.y.max(38.);
+        let mut scroll = crate::scroll::vertical()
+            .id_salt(("rss-queue", &self.accounts.current))
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut reader.reveal_current) {
+            if let Some(n) = current {
+                let top = n as f32 * (height + ui.spacing().item_spacing.y);
+                scroll =
+                    scroll.vertical_scroll_offset((top - ui.available_height() * 0.32).max(0.));
+            }
+        }
+        scroll.show_rows(ui, height, rows.len(), |ui, range| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            for i in range {
+                let e = rows[i];
+                ui.push_id(&e.key, |ui| {
+                    let text = if e.starred {
+                        format!("★  {}", e.title)
+                    } else {
+                        e.title.clone()
+                    };
+                    let label = if e.read {
+                        RichText::new(text)
+                    } else {
+                        RichText::new(text).strong()
+                    };
+                    let hit = navigation_row(ui, e.key == reader.id, label, height);
+                    if hit.on_hover_text(&e.title).clicked() && e.key != reader.id {
+                        jump = Some(e.key.clone());
+                    }
+                });
+            }
+        });
+        if let Some(id) = jump {
+            let queue = reader.queue.clone();
+            self.open_article(ui.ctx(), store, &id, queue);
+        }
+    }
+
+    fn articles_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>, sidebar: bool) {
         let mut open = None;
         let mut mark = None;
+        let search_width = (ui.available_width() - 420.).clamp(202., 490.);
         ui.horizontal_wrapped(|ui| {
             let unread = self.data.unread();
             for (target, label) in [
@@ -434,15 +631,24 @@ impl Feeds {
                     self.shown = 40;
                 }
             }
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .desired_width(160.)
-                        .hint_text("搜索标题、来源或摘要")
-                        .char_limit(120),
-                )
-                .changed()
-            {
+            if ui.available_size_before_wrap().x < search_width + 24. {
+                ui.end_row();
+            }
+            let field = ui
+                .push_id(("rss-article-query", &self.accounts.current), |ui| {
+                    crate::desktop_ui::search_limited(
+                        ui,
+                        &mut self.query,
+                        "搜索标题、来源或摘要",
+                        search_width,
+                        120,
+                    )
+                })
+                .inner;
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                field.request_focus();
+            }
+            if field.changed() {
                 self.shown = 40;
             }
             let labels: BTreeSet<_> = self
@@ -452,25 +658,45 @@ impl Feeds {
                 .map(|s| s.group.as_str())
                 .filter(|s| !s.is_empty())
                 .collect();
-            if !labels.is_empty() {
+            if !labels.is_empty() || !self.group.is_empty() {
+                if ui.available_size_before_wrap().x < 152. {
+                    ui.end_row();
+                }
                 egui::ComboBox::from_id_salt("feed-view")
+                    .width(138.)
+                    .truncate()
                     .selected_text(if self.group.is_empty() {
                         "全部分组"
                     } else {
                         self.group.as_str()
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.group, String::new(), "全部分组");
+                        if ui
+                            .selectable_value(&mut self.group, String::new(), "全部分组")
+                            .changed()
+                        {
+                            self.from.clear();
+                            self.shown = 40;
+                        }
                         for g in labels {
                             if ui
                                 .selectable_value(&mut self.group, g.to_owned(), g)
                                 .changed()
                             {
                                 self.from.clear();
+                                self.shown = 40;
                             }
                         }
                     });
             }
+        });
+        let matching = matching(self, cx.query);
+        ui.horizontal_wrapped(|ui| {
+            let unread = matching
+                .iter()
+                .filter(|i| !self.data.entries[**i].read)
+                .count();
+            ui.weak(format!("当前 {} 篇 · 未读 {} 篇", matching.len(), unread));
             if !self.from.is_empty() {
                 let name = self
                     .data
@@ -479,7 +705,10 @@ impl Feeds {
                     .find(|s| s.id == self.from)
                     .map_or("当前来源", |s| &s.title);
                 if ui
-                    .button(format!("{} ×", parser::clean(name, 22)))
+                    .button(format!(
+                        "{} ×",
+                        parser::clean(name, if sidebar { 14 } else { 18 })
+                    ))
                     .clicked()
                 {
                     self.from.clear();
@@ -501,15 +730,7 @@ impl Feeds {
                 self.pending = Some(direct::changes(&self.data));
             }
         });
-        ui.add_space(8.);
-        let matching = matching(self, cx.query);
-        ui.horizontal_wrapped(|ui| {
-            let unread = matching
-                .iter()
-                .filter(|i| !self.data.entries[**i].read)
-                .count();
-            ui.weak(format!("当前 {} 篇 · 未读 {} 篇", matching.len(), unread));
-        });
+        ui.add_space(3.);
         let lookup: HashMap<_, _> = self.data.sources.iter().map(|s| (&s.id, s)).collect();
         let pics = if self.data.prefs.images && !cx.store.is_preview() {
             self.cache.as_ref()
@@ -561,157 +782,176 @@ impl Feeds {
                         continue;
                     };
                     let mut clicked = false;
-                    surface(ui).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_top(|ui| {
-                            let preview = preview_size(ui.available_width())
-                                .filter(|_| pics.is_some() && !row.thumbnail.is_empty());
-                            let width = ui.available_width()
-                                - preview.map_or(0., |size| size.x + ui.spacing().item_spacing.x);
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(width, 22.),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_width(width);
-                                    ui.horizontal(|ui| {
-                                        if thumb(
+                    ui.push_id(&row.key, |ui| {
+                        surface(ui)
+                            .inner_margin(11)
+                            .corner_radius(10)
+                            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_top(|ui| {
+                                    let preview = preview_size(ui.available_width())
+                                        .filter(|_| pics.is_some() && !row.thumbnail.is_empty());
+                                    let width = ui.available_width()
+                                        - preview.map_or(0., |size| {
+                                            size.x + ui.spacing().item_spacing.x
+                                        });
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(width, 22.),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(width);
+                                            ui.horizontal(|ui| {
+                                                if thumb(
+                                                    ui,
+                                                    &mut self.pictures,
+                                                    pics,
+                                                    &source.icon,
+                                                    &source.title,
+                                                    Vec2::splat(28.),
+                                                )
+                                                .on_hover_text("仅看这个来源")
+                                                .clicked()
+                                                {
+                                                    self.from = source.id.clone();
+                                                    self.group.clear();
+                                                }
+                                                let title =
+                                                    RichText::new(parser::clean(&source.title, 19))
+                                                        .color(accent(ui))
+                                                        .size(14.)
+                                                        .strong();
+                                                let show_date =
+                                                    row.date > 0 && ui.available_width() >= 350.;
+                                                let reserve = if show_date { 255. } else { 108. };
+                                                if ui
+                                                    .scope(|ui| {
+                                                        ui.set_max_width(
+                                                            (ui.available_width() - reserve)
+                                                                .max(32.),
+                                                        );
+                                                        ui.add(
+                                                            egui::Label::new(title)
+                                                                .truncate()
+                                                                .sense(Sense::click()),
+                                                        )
+                                                        .on_hover_text(&source.title)
+                                                        .clicked()
+                                                    })
+                                                    .inner
+                                                {
+                                                    self.from = source.id.clone();
+                                                    self.group.clear();
+                                                }
+                                                if show_date {
+                                                    ui.weak(time_label(row.date));
+                                                }
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    if row.starred {
+                                                                        RichText::new("★").color(
+                                                                            Color32::from_rgb(
+                                                                                197, 136, 30,
+                                                                            ),
+                                                                        )
+                                                                    } else {
+                                                                        RichText::new("☆")
+                                                                    }
+                                                                    .size(19.),
+                                                                )
+                                                                .frame(false),
+                                                            )
+                                                            .on_hover_text(if row.starred {
+                                                                "移除星标"
+                                                            } else {
+                                                                "添加星标"
+                                                            })
+                                                            .clicked()
+                                                        {
+                                                            mark = Some((
+                                                                row.key.clone(),
+                                                                Flag::Star,
+                                                                !row.starred,
+                                                            ));
+                                                        }
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(if row.read {
+                                                                    "○"
+                                                                } else {
+                                                                    "●"
+                                                                })
+                                                                .frame(false),
+                                                            )
+                                                            .on_hover_text(if row.read {
+                                                                "标为未读"
+                                                            } else {
+                                                                "标为已读"
+                                                            })
+                                                            .clicked()
+                                                        {
+                                                            mark = Some((
+                                                                row.key.clone(),
+                                                                Flag::Read,
+                                                                !row.read,
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(2.);
+                                            let text = RichText::new(&row.title).size(17.);
+                                            let title =
+                                                if row.read { text.weak() } else { text.strong() };
+                                            clicked |= ui
+                                                .add(
+                                                    egui::Label::new(title)
+                                                        .wrap()
+                                                        .sense(Sense::click()),
+                                                )
+                                                .clicked();
+                                            if self.data.prefs.summaries && !row.summary.is_empty()
+                                            {
+                                                clicked |= ui
+                                                    .add(
+                                                        egui::Label::new(
+                                                            RichText::new(parser::clean(
+                                                                &row.summary,
+                                                                (width / 5.).clamp(72., 180.)
+                                                                    as usize,
+                                                            ))
+                                                            .weak()
+                                                            .size(15.),
+                                                        )
+                                                        .wrap()
+                                                        .sense(Sense::click()),
+                                                    )
+                                                    .clicked();
+                                            }
+                                        },
+                                    );
+                                    if let Some(size) = preview {
+                                        clicked |= thumb(
                                             ui,
                                             &mut self.pictures,
                                             pics,
-                                            &source.icon,
+                                            &row.thumbnail,
                                             &source.title,
-                                            Vec2::splat(28.),
+                                            size,
                                         )
-                                        .on_hover_text("仅看这个来源")
-                                        .clicked()
-                                        {
-                                            self.from = source.id.clone();
-                                            self.group.clear();
-                                        }
-                                        let title = RichText::new(parser::clean(&source.title, 19))
-                                            .color(accent(ui))
-                                            .size(14.)
-                                            .strong();
-                                        let show_date =
-                                            row.date > 0 && ui.available_width() >= 328.;
-                                        let reserve = if show_date { 202. } else { 90. };
-                                        if ui
-                                            .scope(|ui| {
-                                                ui.set_max_width(
-                                                    (ui.available_width() - reserve).max(32.),
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(title)
-                                                        .truncate()
-                                                        .sense(Sense::click()),
-                                                )
-                                                .on_hover_text(&source.title)
-                                                .clicked()
-                                            })
-                                            .inner
-                                        {
-                                            self.from = source.id.clone();
-                                            self.group.clear();
-                                        }
-                                        if show_date {
-                                            ui.weak(time_label(row.date));
-                                        }
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            if row.starred {
-                                                                RichText::new("★").color(
-                                                                    Color32::from_rgb(197, 136, 30),
-                                                                )
-                                                            } else {
-                                                                RichText::new("☆")
-                                                            }
-                                                            .size(19.),
-                                                        )
-                                                        .frame(false),
-                                                    )
-                                                    .on_hover_text(if row.starred {
-                                                        "移除星标"
-                                                    } else {
-                                                        "添加星标"
-                                                    })
-                                                    .clicked()
-                                                {
-                                                    mark = Some((
-                                                        row.key.clone(),
-                                                        Flag::Star,
-                                                        !row.starred,
-                                                    ));
-                                                }
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(if row.read {
-                                                            "○"
-                                                        } else {
-                                                            "●"
-                                                        })
-                                                        .frame(false),
-                                                    )
-                                                    .on_hover_text(if row.read {
-                                                        "标为未读"
-                                                    } else {
-                                                        "标为已读"
-                                                    })
-                                                    .clicked()
-                                                {
-                                                    mark = Some((
-                                                        row.key.clone(),
-                                                        Flag::Read,
-                                                        !row.read,
-                                                    ));
-                                                }
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(2.);
-                                    let text = RichText::new(&row.title).size(19.);
-                                    let title = if row.read { text.weak() } else { text.strong() };
-                                    clicked |= ui
-                                        .add(egui::Label::new(title).wrap().sense(Sense::click()))
                                         .clicked();
-                                    if self.data.prefs.summaries && !row.summary.is_empty() {
-                                        clicked |= ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(parser::clean(
-                                                        &row.summary,
-                                                        (width / 5.).clamp(72., 180.) as usize,
-                                                    ))
-                                                    .weak()
-                                                    .size(15.),
-                                                )
-                                                .wrap()
-                                                .sense(Sense::click()),
-                                            )
-                                            .clicked();
                                     }
-                                },
-                            );
-                            if let Some(size) = preview {
-                                clicked |= thumb(
-                                    ui,
-                                    &mut self.pictures,
-                                    pics,
-                                    &row.thumbnail,
-                                    &source.title,
-                                    size,
-                                )
-                                .clicked();
-                            }
-                        });
+                                });
+                            });
                     });
                     if clicked {
                         open = Some(row.key.clone());
                     }
-                    ui.add_space(8.);
+                    ui.add_space(3.);
                 }
                 if visible < matching.len() {
                     if ui
@@ -751,7 +991,7 @@ impl Feeds {
 }
 
 impl Feeds {
-    pub(super) fn article_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+    fn article_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>, can_show_queue: bool) {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -772,6 +1012,10 @@ impl Feeds {
         let preview = cx.store.is_preview();
         ui.horizontal_wrapped(|ui| {
             close = ui.button("‹  返回").clicked();
+            if can_show_queue && ui.selectable_label(!self.hide_queue, "阅读列表").clicked() {
+                self.hide_queue = !self.hide_queue;
+                r.reveal_current = !self.hide_queue;
+            }
             if let Some(s) =
                 source.filter(|_| prefs.images && !preview && ui.available_width() > 650.)
             {
@@ -797,6 +1041,9 @@ impl Feeds {
             }
             if r.task.is_none() {
                 r.speech.toolbar(ui, &r.body.lines, r.visible_line, preview);
+            }
+            if ui.available_size_before_wrap().x < 274. {
+                ui.end_row();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("•••", |ui| {
@@ -861,20 +1108,30 @@ impl Feeds {
                 }
                 if ui
                     .add_enabled(r.next(1).is_some(), egui::Button::new("↓"))
-                    .on_hover_text("下一篇")
+                    .on_hover_text("下一篇  ·  Alt + ↓")
                     .clicked()
                 {
                     jump = r.next(1);
                 }
                 if ui
                     .add_enabled(r.next(-1).is_some(), egui::Button::new("↑"))
-                    .on_hover_text("上一篇")
+                    .on_hover_text("上一篇  ·  Alt + ↑")
                     .clicked()
                 {
                     jump = r.next(-1);
                 }
             });
         });
+        if !ui.ctx().wants_keyboard_input()
+            && !ui.ctx().memory(|m| m.any_popup_open())
+            && r.focus.is_none()
+        {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown)) {
+                jump = r.next(1);
+            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp)) {
+                jump = r.next(-1);
+            }
+        }
         r.speech.feedback(ui);
         if request_full {
             r.speech.stop();
@@ -1120,6 +1377,68 @@ impl Feeds {
 #[cfg(test)]
 mod width_tests {
     use super::*;
+
+    #[test]
+    fn queue_follows_the_open_snapshot_only_when_there_is_room() {
+        let ctx = egui::Context::default();
+        let mut store = Store::memory();
+        let mut cx = Context {
+            store: &mut store,
+            query: "",
+            navigate: None,
+            notice: None,
+        };
+        let mut feeds = Feeds::default();
+        feeds.tick(&ctx, &mut cx);
+        let account = &feeds.accounts.current;
+        let source = Source::local(account, "https://example.org/rss", "Example", "");
+        let body = Body::default()
+            .cache(feeds.cache.as_ref().unwrap(), &Cancel::default())
+            .unwrap();
+        let mut queue = vec![];
+        for title in ["First", "QueueSibling"] {
+            let key = state::article_key(account, title);
+            feeds.data.entries.push(Entry {
+                key: key.clone(),
+                id: title.into(),
+                title: title.into(),
+                source: source.id.clone(),
+                body: body.clone(),
+                ..Default::default()
+            });
+            queue.push(key);
+        }
+        feeds.data.sources.push(source);
+        feeds.filter = Filter::Unread;
+        feeds.data.prefs.mark = true;
+        let first = queue[0].clone();
+        feeds.open_article(&ctx, cx.store, &first, queue);
+        assert_eq!(matching(&feeds, ""), [1]);
+        for (width, hidden, visible) in [
+            (1280., false, true),
+            (620., false, false),
+            (1280., true, false),
+            (1280., false, true),
+        ] {
+            feeds.hide_queue = hidden;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 720.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| feeds.ui(ui, &mut cx));
+                },
+            );
+            let sibling = out.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "QueueSibling"),
+            );
+            assert_eq!(sibling, visible, "width={width} hidden={hidden}");
+            let reader = feeds.reader.as_ref().unwrap();
+            assert_eq!(reader.id, first);
+            assert_eq!(reader.queue.len(), 2);
+        }
+    }
 
     #[test]
     fn existing_width_survives_window_changes_and_fit_toggle() {

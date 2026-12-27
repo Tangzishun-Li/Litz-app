@@ -308,13 +308,8 @@ impl Desk {
             ui.colored_label(accent(ui), "缺少作者信息，请先核对正文是否为同一本书。");
         }
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut c.filter)
-                    .hint_text("搜章名或序号")
-                    .char_limit(100)
-                    .margin(egui::vec2(10., 8.))
-                    .desired_width((ui.available_width() - 28.).clamp(114., 260.)),
-            );
+            let width = (ui.available_width() - 112.).clamp(128., 380.);
+            crate::desktop_ui::search_limited(ui, &mut c.filter, "搜章名或序号", width, 100);
             if ui.button("定位已选").clicked() {
                 c.filter.clear();
                 c.align = true;

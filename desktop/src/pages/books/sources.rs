@@ -202,14 +202,10 @@ impl Books {
     }
     pub(super) fn source_ui(&mut self, ui: &mut Ui, preview: bool) {
         ui.horizontal_wrapped(|ui| {
-            let typed = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.source_query)
-                        .desired_width(187.)
-                        .margin(egui::Margin::symmetric(9, 7))
-                        .hint_text("搜索书源或站点"),
-                )
-                .changed();
+            let width = (ui.available_width() - 675.).clamp(188., 450.);
+            let typed =
+                crate::desktop_ui::search(ui, &mut self.source_query, "搜索书源或站点", width)
+                    .changed();
             if self
                 .organizer
                 .filters(ui, &self.shelf.rules, &mut self.source_group)

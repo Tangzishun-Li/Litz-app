@@ -261,6 +261,7 @@ pub struct Interests {
     detail: Option<Detail>,
     filter: Filter,
     advanced: bool,
+    cards: bool,
     page: usize,
     query: String,
     recent: bool,
@@ -626,7 +627,60 @@ impl Interests {
         Ok(())
     }
 
+    fn shelf_tabs(&mut self, ui: &mut Ui) {
+        egui::Frame::new()
+            .fill(ui.visuals().window_fill())
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .inner_margin(4)
+            .corner_radius(10)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                ui.horizontal_wrapped(|ui| {
+                    for (shelf, label) in [
+                        (Shelf::Saved, "收藏"),
+                        (Shelf::Discover, "发现"),
+                        (Shelf::News, "动态"),
+                        (Shelf::Time, "时光"),
+                    ] {
+                        if ui.selectable_value(&mut self.shelf, shelf, label).changed() {
+                            self.message.clear();
+                        }
+                    }
+                });
+            });
+    }
+
+    fn saved_columns(&mut self, ui: &mut Ui, cx: &mut Context<'_>) -> Result<(), String> {
+        let size = ui.available_size();
+        let width = (size.x * 0.40).clamp(396., 630.);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.;
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(egui::vec2(width, size.y), layout, |ui| {
+                ui.set_width(width);
+                crate::scroll::vertical()
+                    .id_salt(("interest-github", &self.atlas.current))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.github_panel(ui, cx.store))
+                    .inner
+            })
+            .inner?;
+            let remaining = ui.available_size();
+            ui.allocate_ui_with_layout(remaining, layout, |ui| {
+                ui.set_width(remaining.x);
+                crate::scroll::vertical()
+                    .id_salt(("interest", self.shelf, self.view))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.saved(ui, cx.query, cx.store))
+                    .inner
+            })
+            .inner
+        })
+        .inner
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        let wide = ui.available_width() >= 835.;
         ui.horizontal_wrapped(|ui| {
             if self.view != View::Main && ui.button("返回").clicked() {
                 self.back();
@@ -638,11 +692,14 @@ impl Interests {
                 View::Preview => "预览清单",
                 View::Edit => "收藏详情",
             };
-            ui.label(RichText::new(title).size(26.0).strong());
+            ui.label(RichText::new(title).size(24.).strong());
+            if wide && !self.blocked && self.view == View::Main {
+                ui.add_enabled_ui(self.job.is_none(), |ui| self.shelf_tabs(ui));
+            }
             if !self.blocked && self.view == View::Main && self.job.is_none() {
                 ui.add_space(8.0);
                 if (self.shelf != Shelf::Saved || !self.atlas.active().rows.is_empty())
-                    && ui.button("＋ 添加收藏").clicked()
+                    && views::action(ui, "＋ 添加收藏", true)
                 {
                     self.open_add(Source::Local);
                 }
@@ -708,49 +765,21 @@ impl Interests {
         }
         let busy = self.job.is_some();
         ui.add_enabled_ui(!busy, |ui| {
-            if self.view == View::Main {
-                egui::Frame::new()
-                    .fill(ui.visuals().window_fill())
-                    .inner_margin(5)
-                    .corner_radius(19)
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(460.));
-                        ui.spacing_mut().item_spacing.x = 4.;
-                        let width = ((ui.available_width() - 12.) / 4.).clamp(52., 112.);
-                        ui.horizontal_wrapped(|ui| {
-                            for (shelf, label) in [
-                                (Shelf::Saved, "收藏"),
-                                (Shelf::Discover, "发现"),
-                                (Shelf::News, "动态"),
-                                (Shelf::Time, "时光"),
-                            ] {
-                                let selected = self.shelf == shelf;
-                                let navy = egui::Color32::from_rgb(24, 40, 60);
-                                let mint = egui::Color32::from_rgb(133, 222, 198);
-                                let (bg, fg) = match (selected, ui.visuals().dark_mode) {
-                                    (true, true) => (mint, navy),
-                                    (true, false) => (navy, egui::Color32::WHITE),
-                                    _ => (egui::Color32::TRANSPARENT, ui.visuals().text_color()),
-                                };
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(label).strong().color(fg))
-                                            .selected(selected)
-                                            .fill(bg)
-                                            .stroke(egui::Stroke::NONE)
-                                            .min_size(egui::vec2(width, 32.))
-                                            .corner_radius(15),
-                                    )
-                                    .clicked()
-                                {
-                                    self.shelf = shelf;
-                                    self.message.clear();
-                                }
-                            }
-                        });
-                    });
+            if !wide && self.view == View::Main {
+                self.shelf_tabs(ui);
+                ui.add_space(5.);
             }
-            ui.add_space(10.0);
+            if self.view == View::Main
+                && self.shelf == Shelf::Saved
+                && self.board.expanded()
+                && ui.available_width() >= 1010.
+                && !self.atlas.active().rows.is_empty()
+            {
+                if let Err(error) = self.saved_columns(ui, cx) {
+                    self.message = error;
+                }
+                return;
+            }
             crate::scroll::vertical()
                 .auto_shrink([false, false])
                 .id_salt(("interest", self.shelf, self.view))

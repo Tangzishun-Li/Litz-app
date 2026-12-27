@@ -195,6 +195,44 @@ fn blog_layout_fits_narrow_wide_and_dark_with_long_synthetic_text() {
 }
 
 #[test]
+fn live_preview_reflows_without_modifying_the_draft_or_contacting_a_site() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut blog = Blog::default();
+    blog.tick(&ctx, &mut cx(&mut store));
+    blog.create("post");
+    let body = "## LiveHeading\nA local draft";
+    blog.editor.as_mut().unwrap().draft.body = body.to_owned();
+    for (width, enabled, visible) in [
+        (1280., true, true),
+        (560., true, false),
+        (1280., false, false),
+    ] {
+        blog.editor.as_mut().unwrap().live_preview = enabled;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 720.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| blog.ui(ui, &mut cx(&mut store)));
+            },
+        );
+        let rendered = output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "LiveHeading"));
+        assert_eq!(rendered, visible);
+        let draft = blog.editor.as_ref().unwrap();
+        assert_eq!(draft.draft.body, body);
+        assert!(draft.dirty.is_none() && blog.pending.is_none());
+    }
+}
+
+#[test]
 fn oversized_draft_prevents_shutdown_and_disable_until_it_is_safely_saved() {
     let mut blog = Blog::default();
     let mut store = Store::memory();

@@ -17,8 +17,9 @@ fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     };
     Frame::new()
         .fill(bg)
-        .inner_margin(14)
-        .corner_radius(16)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .inner_margin(12)
+        .corner_radius(11)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             body(ui)
@@ -40,7 +41,7 @@ fn chip(ui: &mut Ui, label: &str) {
         });
 }
 
-fn action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
+pub(super) fn action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
     ui.add_enabled(
         enabled,
         Button::new(RichText::new(text).color(Color32::WHITE).strong())
@@ -157,6 +158,85 @@ fn tiles_with(
         });
     }
     clicked
+}
+
+fn saved_list(
+    ui: &mut Ui,
+    rows: &[&Item],
+    date: impl Fn(&Item) -> String,
+    mut subscribe: impl FnMut(&mut Ui, &Item),
+) -> Option<Item> {
+    let mut picked = None;
+    if rows.is_empty() {
+        return None;
+    }
+    card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.;
+        for (i, &item) in rows.iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
+            ui.push_id(&item.key, |ui| {
+                ui.horizontal(|ui| {
+                    source_icon(ui, item.origin, 32.);
+                    let w = (ui.available_width() - 99.).max(100.);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(w, 1.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(w);
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            let label =
+                                egui::Label::new(RichText::new(item.name()).size(16.).strong())
+                                    .truncate()
+                                    .sense(egui::Sense::click());
+                            if ui.add(label).on_hover_text(item.name()).clicked() {
+                                picked = Some(item.clone());
+                            }
+                            let mut info = vec![item.origin.label().to_string(), date(item)];
+                            if item.missing {
+                                info.push("失效或不可见".into());
+                            }
+                            if item.fresh() {
+                                info.push("有新版本".into());
+                            }
+                            for text in [&item.language, &item.by] {
+                                if !text.is_empty() {
+                                    info.push(limit(text, 32));
+                                }
+                            }
+                            if let Some(n) = item.stars {
+                                info.push(format!("{n} Stars"));
+                            }
+                            info.extend(item.topics.iter().chain(&item.folders).take(3).cloned());
+                            let detail = info.join("  ·  ");
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&detail).size(13.).color(secondary_ink(ui)),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(detail);
+                            if !item.caption.is_empty() {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&item.caption).size(14.))
+                                        .truncate(),
+                                )
+                                .on_hover_text(limit(&item.caption, 240));
+                            }
+                        },
+                    );
+                    ui.vertical(|ui| {
+                        if ui.link("查看详情").clicked() {
+                            picked = Some(item.clone());
+                        }
+                        subscribe(ui, item);
+                    });
+                });
+            });
+        }
+    });
+    picked
 }
 
 fn secondary_ink(ui: &Ui) -> Color32 {
@@ -418,12 +498,11 @@ impl Interests {
                 ));
             }
             if ui
-                .add(
-                    TextEdit::singleline(&mut review.search)
-                        .id_salt(("interest-preview-search", &self.atlas.current))
-                        .hint_text("筛选预览清单")
-                        .desired_width(f32::INFINITY),
-                )
+                .push_id(("interest-preview-search", &self.atlas.current), |ui| {
+                    let width = ui.available_width();
+                    crate::desktop_ui::search(ui, &mut review.search, "筛选预览清单", width)
+                })
+                .inner
                 .changed()
             {
                 review.page = 0;
@@ -574,14 +653,32 @@ impl Interests {
             return Ok(());
         }
         let previous = self.filter.clone();
+        let list_available = ui.available_width() >= 470.;
+        ui.horizontal_wrapped(|ui| {
+            title(ui, "我的收藏");
+            if list_available {
+                ui.selectable_value(&mut self.cards, false, "列表");
+                ui.selectable_value(&mut self.cards, true, "卡片");
+            }
+        });
         card(ui, |ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.filter.query)
-                    .id_salt(("interest-filter", &self.atlas.current))
-                    .margin(egui::Margin::symmetric(12, 9))
-                    .hint_text("搜索标题、作者、仓库、语言、专题或备注")
-                    .desired_width(f32::INFINITY),
-            );
+            let input = ui
+                .push_id(("interest-filter", &self.atlas.current), |ui| {
+                    let width = ui.available_width();
+                    crate::desktop_ui::search(
+                        ui,
+                        &mut self.filter.query,
+                        "搜索标题、作者、仓库、语言、专题或备注",
+                        width,
+                    )
+                })
+                .inner;
+            if ui.is_enabled()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+            {
+                input.request_focus();
+                input.scroll_to_me(Some(egui::Align::Min));
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.filter.origin, None, "全部");
                 for source in [Origin::Github, Origin::Bili, Origin::Red] {
@@ -594,7 +691,7 @@ impl Interests {
             });
             if self.advanced {
                 filters(ui, &mut self.filter, space, &self.history);
-            } else {
+            } else if !self.history.profiles.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for p in self.history.profiles.iter().take(6) {
                         let mut selected = self.filter.topic == p.name;
@@ -643,30 +740,29 @@ impl Interests {
         }
         let range = page_range(ui, &mut self.page, rows.len(), 24);
         let mut toggle = None;
-        let picked = tiles_with(
-            ui,
-            &rows[range],
-            |i| {
-                if self.filter.imported {
-                    format!("导入 {}", day(i.stamp(true)))
-                } else {
-                    day(i.saved)
-                }
-            },
-            |ui, item| {
-                if item.origin == Origin::Github
-                    && (item.watch || !item.missing && import::repo_valid(&item.title))
-                    && ui
-                        .selectable_label(item.watch, if item.watch { "已订阅" } else { "订阅" })
-                        .on_hover_text(
-                            "在 GitHub 动态中跟踪该仓库的开放 PR 和正式版本，仅影响本机。",
-                        )
-                        .clicked()
-                {
-                    toggle = Some(item.key.clone());
-                }
-            },
-        );
+        let date = |i: &Item| {
+            if self.filter.imported {
+                format!("导入 {}", day(i.stamp(true)))
+            } else {
+                day(i.saved)
+            }
+        };
+        let subscription = |ui: &mut Ui, item: &Item| {
+            if item.origin == Origin::Github
+                && (item.watch || !item.missing && import::repo_valid(&item.title))
+                && ui
+                    .selectable_label(item.watch, if item.watch { "已订阅" } else { "订阅" })
+                    .on_hover_text("在 GitHub 动态中跟踪该仓库的开放 PR 和正式版本，仅影响本机。")
+                    .clicked()
+            {
+                toggle = Some(item.key.clone());
+            }
+        };
+        let picked = if list_available && !self.cards {
+            saved_list(ui, &rows[range], date, subscription)
+        } else {
+            tiles_with(ui, &rows[range], date, subscription)
+        };
         if let Some(key) = toggle {
             self.toggle_subscription(store, &key)?;
         } else if let Some(item) = picked {
@@ -678,13 +774,23 @@ impl Interests {
     pub(super) fn discover(&mut self, ui: &mut Ui) -> Result<(), String> {
         card(ui, |ui| {
             title(ui, "探索 GitHub 公开项目");
-            ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .id_salt(("interest-discover", &self.atlas.current))
-                    .desired_width(f32::INFINITY)
-                    .char_limit(100)
-                    .hint_text("项目关键词"),
-            );
+            let width = (ui.available_width() - 322.).clamp(200., 620.);
+            ui.horizontal_wrapped(|ui| {
+                ui.push_id(("interest-discover", &self.atlas.current), |ui| {
+                    crate::desktop_ui::search_limited(
+                        ui,
+                        &mut self.query,
+                        "项目关键词",
+                        width,
+                        100,
+                    );
+                });
+                ui.selectable_value(&mut self.recent, false, "星标最多");
+                ui.selectable_value(&mut self.recent, true, "最近推送");
+                if action(ui, "搜索 GitHub", !self.query.trim().is_empty()) {
+                    self.start(Task::Discover(self.query.clone(), self.recent));
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 for (name, term) in [
                     ("家庭影音", "media server"),
@@ -696,13 +802,6 @@ impl Interests {
                     if ui.selectable_label(self.query == term, name).clicked() {
                         self.query = term.to_string();
                     }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.recent, false, "星标最多");
-                ui.selectable_value(&mut self.recent, true, "最近推送");
-                if action(ui, "搜索 GitHub", !self.query.trim().is_empty()) {
-                    self.start(Task::Discover(self.query.clone(), self.recent));
                 }
             });
             ui.small("仅在点击搜索时发送关键词。保存到本机不会改变 GitHub 上的 Star。");
@@ -1153,7 +1252,8 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
                 }
             });
         ComboBox::from_id_salt("interest-topic")
-            .width(98.)
+            .width(148.)
+            .truncate()
             .selected_text(if f.topic.is_empty() {
                 "全部主题".into()
             } else {

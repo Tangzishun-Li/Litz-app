@@ -265,11 +265,7 @@ impl Organizer {
             .width(135.)
             .height(285.)
             .show_ui(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(group_search)
-                        .hint_text("查找分组")
-                        .desired_width(180.),
-                );
+                crate::desktop_ui::search(ui, group_search, "查找分组", 198.);
                 if ui
                     .selectable_label(self.groups.is_empty(), "全部分组")
                     .clicked()

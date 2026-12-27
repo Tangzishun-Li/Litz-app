@@ -110,9 +110,9 @@ fn metric(ui: &mut Ui, section: Section, label: &str, count: &str, selected: boo
     let width = ui.available_width();
     let response = ui.add(
         Button::new("")
-            .min_size(vec2(width, 88.))
+            .min_size(vec2(width, 72.))
             .fill(bg)
-            .corner_radius(14),
+            .corner_radius(10),
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -124,17 +124,17 @@ fn metric(ui: &mut Ui, section: Section, label: &str, count: &str, selected: boo
     let r = response.rect;
     let draw = ui.painter_at(r);
     draw.text(
-        r.left_top() + vec2(15., 15.),
+        r.left_top() + vec2(12., 9.),
         egui::Align2::LEFT_TOP,
         label,
         FontId::proportional(16.),
         fg,
     );
     draw.text(
-        r.left_bottom() + vec2(15., -11.),
+        r.left_bottom() + vec2(12., -6.),
         egui::Align2::LEFT_BOTTOM,
         count,
-        FontId::proportional(if count.len() >= 7 { 22. } else { 29. }),
+        FontId::proportional(if count.len() >= 7 { 20. } else { 25. }),
         fg,
     );
     if width >= 136. {
@@ -325,6 +325,10 @@ enum Action {
 }
 
 impl Board {
+    pub(in crate::pages::interests) fn expanded(&self) -> bool {
+        !self.collapsed
+    }
+
     fn metrics(&mut self, ui: &mut Ui, space: &Space) {
         let updates = self
             .repos
@@ -457,15 +461,8 @@ impl Board {
     }
 
     fn search(&mut self, ui: &mut Ui, hint: &str) {
-        if ui
-            .add(
-                TextEdit::singleline(&mut self.filter)
-                    .hint_text(hint)
-                    .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(12, 9)),
-            )
-            .changed()
-        {
+        let width = ui.available_width();
+        if crate::desktop_ui::search(ui, &mut self.filter, hint, width).changed() {
             self.page = 0;
         }
     }
@@ -865,8 +862,9 @@ impl Interests {
         let compact = ui.available_width() < 560.;
         let action = Frame::new()
             .fill(ui.visuals().window_fill())
-            .corner_radius(18)
-            .inner_margin(if compact { 14 } else { 22 })
+            .corner_radius(11)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .inner_margin(if compact { 11 } else { 15 })
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 self.board
@@ -896,9 +894,6 @@ impl Interests {
             None => {}
         }
         ui.add_space(6.);
-        if !self.atlas.active().rows.is_empty() {
-            ui.label(RichText::new("我的收藏").size(19.).strong());
-        }
         Ok(())
     }
 }
