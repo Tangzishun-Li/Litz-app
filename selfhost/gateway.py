@@ -31,6 +31,7 @@ import gateway_delivery
 import update_cache
 import library_store
 import ops
+import radar_feedback
 from music_stream import AudioStream
 from manage import state_dir, digest
 from sampler import samples, http
@@ -418,6 +419,16 @@ class Gateway:
             return result(start,200,codex(self.root))
         if path.startswith("/quota/") and body is not None:
             return result(start,200,quota(path[7:],body))
+        if path == "/rss/radar":
+            check(method == "POST", 405)
+            def current():
+                return self.feeds.settings()[1]
+            try:
+                owner = current()
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, Problem):
+                return result(start, 404, {"code": "radar_unavailable"})
+            status, reply = radar_feedback.handle(self.root / "radar", owner, body, current=current)
+            return result(start, status, reply)
         if path=="/rss" or path.startswith("/rss/"):
             status,reply=self.feeds.route(path,body)
             return result(start,status,reply)

@@ -708,6 +708,83 @@ class ServerTest(unittest.TestCase):
             switch = True
             self.assertEqual(409, self.api("/rss/inbox", body)[0])
 
+    def test_rss_digest_inline_images_opt_in_only_preserves_headings_and_last_item(self):
+        sections, n = [], 0
+        for heading, count in (("🔥 最近在升温", 5), ("值得早发现", 8), ("中国大陆实用项目", 2), ("往年精选", 2)):
+            sections.append(f"<h2>{heading}</h2>")
+            for _ in range(count):
+                n += 1
+                sections.append(f'<p><strong><a href="https://github.com/example/demo-{n}">example/demo-{n}</a>'
+                                f' · 标题 {n}</strong><br>简介 {n}<br><img src="https://images.invalid/{n}.jpg"'
+                                f' alt="图注 {n}"><br><em>图注 {n}</em><br>场景<br>说明<br>结尾 {n}</p>')
+        raw = "".join(sections)
+
+        def inbox(body, summary="短摘要", **options):
+            entry = dict(id="digest", origin={"streamId": "feed/41"}, summary={"content": summary},
+                         content={"content": body})
+            page = feeds.preview(lambda _: json.dumps({"items": [entry]}), dict(includeMedia=True, **options),
+                                 [{"id": 41}], "a" * 64, inbox=True)
+            return page["items"][0]
+
+        self.assertNotIn("images", inbox(raw, inlineImageLimit=32))
+        for option in ({}, {"inlineImageLimit": "32"}, {"inlineImageLimit": 32.0}, {"inlineImageLimit": True},
+                       {"inlineImageLimit": 999}):
+            legacy = inbox(raw, inlineImages=True, **option)
+            self.assertEqual(16, len(legacy["images"]))
+            self.assertEqual(16, legacy["content"].count(feeds.ArticleBody.marker))
+            self.assertIn("结尾 17", legacy["content"])
+        current = inbox(raw, inlineImages=True, inlineImageLimit=32)
+        self.assertFalse(current["truncated"])
+        self.assertEqual(4, current["content"].count("<h2>"))
+        self.assertEqual(17, current["content"].count(feeds.ArticleBody.marker))
+        self.assertEqual([f"图注 {i}" for i in range(1, 18)], [ref["alt"] for ref in current["images"]])
+        without_images = raw.replace("<img ", "<hr ")
+        for original, summary in ((raw, without_images), (without_images, raw)):
+            matched = inbox(original, summary, inlineImages=True, inlineImageLimit=32)
+            self.assertEqual(current["images"], matched["images"])
+            self.assertEqual(current["content"], matched["content"])
+        self.assertIn("<strong>example/demo-17 · 标题 17</strong><br>简介 17<br><figure></figure>"
+                      "<br><em>图注 17</em><br>场景<br>说明<br>结尾 17</p>", current["content"])
+        capped = inbox(raw + '<img src="https://images.invalid/safe.jpg">' * 17, inlineImages=True, inlineImageLimit=32)
+        self.assertEqual(32, len(capped["images"]))
+        self.assertEqual(32, capped["content"].count(feeds.ArticleBody.marker))
+        nearly_full = '<img src="https://images.invalid/safe.jpg">' * 32 + '文' * 47600 + "结尾"
+        fitted = inbox(nearly_full, inlineImages=True, inlineImageLimit=32)
+        self.assertFalse(fitted["truncated"])
+        self.assertTrue(fitted["content"].endswith("结尾"))
+        self.assertTrue(17 <= len(fitted["images"]) < 32)
+        self.assertEqual(len(fitted["images"]), fitted["content"].count(feeds.ArticleBody.marker))
+
+    def test_rss_expanded_image_budget_keeps_large_batches_within_phone_response_limit(self):
+        # Worst-case UTF-8 image paths can exceed the phone's 3 MiB budget with only twelve entries.
+        gallery = "".join(f'<img src="https://images.invalid/{i}/{"图" * 1400}.jpg" alt="图注 {i}">'
+                          for i in range(32))
+        content = gallery + "<p>" + "文" * 46000 + "结尾</p>"
+        entries = [dict(id=f"row-{i}", origin={"streamId": "feed/41"}, content={"content": content})
+                   for i in range(12)]
+        wire = json.dumps({"items": entries}, ensure_ascii=False).encode()
+        self.assertLess(len(wire), 8 * 1024 * 1024)
+        page = feeds.preview(lambda _: wire, dict(inlineImages=True, inlineImageLimit=32),
+                             [{"id": 41}], "a" * 64, inbox=True)
+        self.assertLessEqual(len(json.dumps(page, ensure_ascii=False).encode()), 3 * 1024 * 1024)
+        self.assertEqual(12, len(page["items"]))
+        for row in page["items"]:
+            self.assertTrue(row["content"].endswith("结尾</p>"))
+            self.assertFalse(row["truncated"])
+            kept = len(row["images"])
+            self.assertTrue(17 <= kept < 32)
+            self.assertEqual(kept, row["content"].count(feeds.ArticleBody.marker))
+            self.assertEqual([f"图注 {i}" for i in range(kept)], [ref["alt"] for ref in row["images"]])
+
+        # A control character uses six bytes in the serialized JSON even with UTF-8 enabled.
+        for entry in entries:
+            entry["content"]["content"] = "\x01" * 48000
+        escaped = feeds.preview(lambda _: json.dumps({"items": entries}), dict(inlineImages=True, inlineImageLimit=32),
+                                [{"id": 41}], "a" * 64, inbox=True)
+        self.assertEqual(12, len(escaped["items"]))
+        self.assertTrue(all(row["truncated"] and row["content"] for row in escaped["items"]))
+        self.assertLessEqual(len(json.dumps(escaped, ensure_ascii=False).encode()), 3 * 1024 * 1024)
+
     def test_rss_flags_verify_every_origin_and_set_only_the_requested_field(self):
         path = self.root / "rss.json"
         config = dict(base="https://rss.invalid", user="first", password="fixture")

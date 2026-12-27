@@ -37,9 +37,18 @@ internal data class BriefState(
     val feedback: List<BriefFeedback> = emptyList(),
     val history: List<BriefUndo> = emptyList(),
     val seq: Long = 0L,
+    val scores: Map<String, Int> = emptyMap(),
 ) {
     val isEmpty: Boolean
-        get() = saved.isEmpty() && ignored.isEmpty() && feedback.isEmpty() && history.isEmpty() && seq == 0L
+        get() = saved.isEmpty() && ignored.isEmpty() && feedback.isEmpty() && history.isEmpty() && seq == 0L && scores.isEmpty()
+
+    // A project score is independent of save/ignore, undo, and remote topic preferences.
+    fun rate(repo: String, score: Int?): BriefState {
+        val key = repoBriefKey(requireNotNull(TopicSources.repo(repo)))
+        if (score == null) return copy(scores = scores - key)
+        require(score in 1..10 && (scores.size < 6000 || key in scores))
+        return copy(scores = scores + (key to score))
+    }
 
     fun disposition(key: String): BriefDisposition = when {
         key in saved -> BriefDisposition.SAVED
@@ -270,6 +279,15 @@ private fun latestDay(a: java.time.LocalDate?, b: java.time.LocalDate?): java.ti
     else -> a
 }
 
+internal fun originalBrief(candidates: List<BriefItem>): List<BriefItem> {
+    val result = linkedMapOf<String, BriefItem>()
+    for (row in candidates) {
+        val key = normalizeBriefKey(row.key)
+        result[key] = result[key]?.withMissingFields(row) ?: row
+    }
+    return result.values.toList()
+}
+
 private fun mergeBriefCandidates(old: BriefItem, incoming: BriefItem): BriefItem {
     val oldDay = old.day?.toEpochDay() ?: Long.MIN_VALUE
     val newDay = incoming.day?.toEpochDay() ?: Long.MIN_VALUE
@@ -281,6 +299,11 @@ private fun mergeBriefCandidates(old: BriefItem, incoming: BriefItem): BriefItem
     }
     val winner = if (incomingBetter) incoming else old
     val loser = if (incomingBetter) old else incoming
+    return winner.withMissingFields(loser)
+}
+
+private fun BriefItem.withMissingFields(loser: BriefItem): BriefItem {
+    val winner = this
     return winner.copy(
         tagline = winner.tagline.ifBlank { loser.tagline },
         summary = winner.summary.ifBlank { loser.summary },

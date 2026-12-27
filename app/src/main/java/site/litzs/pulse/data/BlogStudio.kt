@@ -3,10 +3,15 @@ package site.litzs.pulse.data
 import android.content.Context
 import android.util.AtomicFile
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.*
@@ -64,19 +69,25 @@ internal object Drafts {
     }}
 }
 
-internal class StudioError(message:String):Exception(message)
+internal class StudioError(message:String, val status: Int? = null):Exception(message)
+internal class TopicPermission(val denied: Boolean)
 
 /** Per-origin, memory-only session. Never send a password or session through the monitoring service. */
 internal class BlogStudio private constructor(val site:String,private val client:OkHttpClient){
+    private val permission = MutableStateFlow(TopicPermission(false))
+    val topicPermission = permission.asStateFlow()
+    private fun forbidden() = StudioError("当前会话没有选题权限。请检查站点授权后重新读取。", 403)
     @Volatile private var signed=false
     val usingPhone get()=signed
     companion object{
-        @Volatile var active: BlogStudio?=null
-            private set
+        private val sessions = MutableStateFlow<BlogStudio?>(null)
+        val session = sessions.asStateFlow()
+        val active get() = sessions.value
         fun create(raw:String,client: OkHttpClient = OkHttpClient()):BlogStudio{
             val url=ServiceRoutes.endpoint(raw).toHttpUrl()
             require(url.encodedPath=="/"){"只需填网站首页的 HTTPS 地址"}
             return BlogStudio(url.toString().trimEnd('/'),client.newBuilder().retryOnConnectionFailure(false)
+                .dispatcher(Dispatcher())
                 .followRedirects(false).followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES)
                 .callTimeout(22,TimeUnit.SECONDS).build())
         }
@@ -86,33 +97,54 @@ internal class BlogStudio private constructor(val site:String,private val client
             val origin=routes.hub.toHttpUrl().newBuilder().encodedPath("/").build().toString().trimEnd('/')
             return ServiceProfile.previous("blog").trimEnd('/').takeIf { it==origin }
         }
-        suspend fun connectPhone(c:Context, client:OkHttpClient=OkHttpClient()):List<Article> = withContext(Dispatchers.IO) {
+        suspend fun connectPhone(c:Context, client:OkHttpClient=OkHttpClient()):List<Article> =
+            connectPhoneDocuments(c, client).second
+
+        // Keep the response tied to its originating session if another window signs in before UI dispatch.
+        suspend fun connectPhoneDocuments(c:Context, client:OkHttpClient=OkHttpClient()):
+            Pair<BlogStudio, List<Article>> = withContext(Dispatchers.IO) {
             val repo=SettingsRepository(c)
             check(Part.BLOG.enabled(c) && repo.registered() && repo.current().pairing?.url==PhoneIdentity.HUB)
             val studio=create(phoneSite() ?: throw StudioError("原服务器没有提供博客地址"),client)
             studio.signed=true
             val result=studio.articles()
             currentCoroutineContext().ensureActive()
-            if(!Part.BLOG.enabled(c) || !repo.registered()) throw StudioError("手机连接已更改")
-            forget()
-            active=studio
-            result
+            if(!Part.BLOG.enabled(c) || !repo.registered() || studio.site != phoneSite())
+                throw StudioError("手机连接已更改")
+            activate(studio)
+            studio to result
         }
-        fun forget(){
-            active?.let{it.cookie=null;it.signed=false;it.client.dispatcher.cancelAll()}
-            active=null
+        @Synchronized private fun activate(next: BlogStudio?) {
+            active?.takeIf { it !== next }?.let {
+                it.cookie = null
+                it.signed = false
+                it.client.dispatcher.cancelAll()
+            }
+            sessions.value = next
         }
+        fun forget() = activate(null)
     }
     @Volatile private var cookie:String?=null
-    private suspend fun call(path:String,method:String="GET",payload:JSONObject?=null):JSONObject=withContext(Dispatchers.IO){
+    private fun expire(): Unit = synchronized(Companion) {
+        cookie = null
+        signed = false
+        if (active === this) forget()
+    }
+
+    private suspend fun call(path:String,method:String="GET",payload:JSONObject?=null,
+                             topicContext: Context? = null):JSONObject=withContext(Dispatchers.IO){
         val base=site+"/api/studio"
         val login=path=="/login"
         val device=signed
+        if (topicContext != null) {
+            require(topicRoute(method, path))
+            checkTopicSession(topicContext)
+        }
         val request=Request.Builder().url(base+if(device)"/device-documents" else path)
             .header("Origin",site).header("X-Studio","1").header("Accept","application/json")
             .header("Cache-Control","no-store")
         if(device) {
-            check(site==phoneSite() && !login && path.startsWith("/documents"))
+            check(site==phoneSite() && !login && (path.startsWith("/documents") || topicContext != null))
             val envelope=JSONObject().put("method",method).put("path",path).put("payload",payload).toString()
             val bytes=envelope.toByteArray()
             require(bytes.size<=4*1024*1024)
@@ -127,10 +159,15 @@ internal class BlogStudio private constructor(val site:String,private val client
             if(payload!=null)request.method(method,payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         }
         val req=request.build()
+        if (topicContext != null) {
+            val body = readTopic(topicContext, client.newCall(req))
+            checkTopicSession(topicContext)
+            return@withContext body
+        }
         client.newCall(req).execute().use{ res->
             currentCoroutineContext().ensureActive()
             when(res.code){
-                401 -> {cookie=null;signed=false;if(active===this@BlogStudio)active=null;throw StudioError(if(device)"站点未授权这台手机，原草稿仍在本机" else if(login)"密码或动态码不正确" else "登录已过期，草稿保留在手机")}
+                401 -> {expire();throw StudioError(if(device)"站点未授权这台手机，原草稿仍在本机" else if(login)"密码或动态码不正确" else "登录已过期，草稿保留在手机")}
                 403 -> throw StudioError("网站不接受此来源，请核对站点和登录设置")
                 409 -> throw StudioError("服务器已有新版本或链接名冲突。本机草稿已保留，请对照后再保存。")
                 400 -> throw StudioError("请检查标题、文件名和目录。已发布的文章不能更改链接。")
@@ -150,10 +187,93 @@ internal class BlogStudio private constructor(val site:String,private val client
     }
     suspend fun login(password:String,code:String){
         call("/login","POST",JSONObject().put("password",password).put("code",code))
-        active?.takeIf{it!==this}?.let{it.cookie=null}
-        active=this
+        activate(this)
     }
-    suspend fun logout(){try{if(!signed)call("/logout","POST",JSONObject())}finally{cookie=null;signed=false;if(active===this)active=null}}
+    suspend fun logout() {
+        synchronized(Companion) {
+            if (active === this) sessions.value = null
+            client.dispatcher.cancelAll()
+        }
+        try { if (!signed) call("/logout","POST",JSONObject()) } finally { expire() }
+    }
+
+    private suspend fun checkTopicSession(c: Context) {
+        currentCoroutineContext().ensureActive()
+        if (signed) {
+            val repo = SettingsRepository(c)
+            if (site != phoneSite() || !repo.registered() || repo.current().pairing?.url != PhoneIdentity.HUB) {
+                expire()
+                throw StudioError("手机连接已更改，请重新连接博客工作室。")
+            }
+        }
+        if (active !== this || !Part.BLOG.enabled(c)) throw StudioError("博客工作室会话已更改。")
+    }
+
+    private suspend fun readTopic(c: Context, call: Call): JSONObject = suspendCancellableCoroutine { wait ->
+        wait.invokeOnCancellation { call.cancel() }
+        synchronized(Companion) {
+            if (active !== this || !Part.BLOG.enabled(c) || (signed && site != phoneSite())) {
+                wait.resumeWithException(StudioError("博客工作室会话已更改。"))
+                return@synchronized
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = wait.resumeWithException(e)
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val result = response.use {
+                            when (it.code) {
+                                401 -> {
+                                    expire()
+                                    throw StudioError("登录已过期，请重新连接博客工作室。", 401)
+                                }
+                                403 -> {
+                                    permission.value = TopicPermission(true)
+                                    throw forbidden()
+                                }
+                                404, 405 -> throw StudioError("站点未提供此选题接口，请更新站点或重新读取。", it.code)
+                                409 -> throw StudioError("仓库已存在或选题有新版本。本机副本已保留，请刷新后对照。", 409)
+                                400, 422 -> throw StudioError("站点不接受此选题，请核对仓库、字段和站点版本。", it.code)
+                                429 -> throw StudioError("操作过于频繁，请稍后再试。", 429)
+                            }
+                            if (!it.isSuccessful) throw StudioError("选题暂时不可用（HTTP ${it.code}）。", it.code)
+                            val source = it.body.source()
+                            require(!source.request(16_000_001))
+                            JSONObject(source.readUtf8())
+                        }
+                        wait.resume(result)
+                    } catch (e: Exception) {
+                        wait.resumeWithException(e)
+                    }
+                }
+            })
+        }
+    }
+
+    suspend fun topics(c: Context): List<RepoTopic> = withContext(Dispatchers.IO) {
+        val access = permission.value
+        val list = RepoTopic.list(call(TOPIC_PATH, topicContext = c), site)
+        checkTopicSession(c)
+        // A late read cannot clear a more recent denial from another window.
+        if (!permission.compareAndSet(access, if (access.denied) TopicPermission(false) else access))
+            throw forbidden()
+        list
+    }
+
+    suspend fun saveTopic(c: Context, draft: TopicDraft): RepoTopic = withContext(Dispatchers.IO) {
+        val access = permission.value
+        if (access.denied) throw forbidden()
+        val body = draft.request(site)
+        val result = try {
+            if (draft.id.isEmpty()) call(TOPIC_PATH, "POST", body, c)
+            else call("$TOPIC_PATH/${draft.id}", "PUT", body, c)
+        } catch (_: JSONException) {
+            throw StudioError("站点回执不完整，本机副本已保留。请重新读取站点。")
+        }
+        val saved = RepoTopic.receipt(result, draft)
+        checkTopicSession(c)
+        if (permission.value !== access) throw forbidden()
+        saved
+    }
     suspend fun articles():List<Article>{
         val a=call("/documents").getJSONArray("items")
         return List(a.length()){a.getJSONObject(it)}.filter{it.optInt("deleted")==0 && !it.optBoolean("deleted")}.map{ Article.parse(it,site) }

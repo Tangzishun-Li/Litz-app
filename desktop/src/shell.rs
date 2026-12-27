@@ -207,6 +207,21 @@ impl Shell {
             self.notify(msg);
         }
         if let Some(page) = request.as_deref().and_then(Page::parse) {
+            if self.current == Page::Interests && page == Page::Blog {
+                // Pass only the explicitly chosen name in memory, never via search or history.
+                if let Some(entry) = self
+                    .sessions
+                    .interests
+                    .as_mut()
+                    .and_then(|p| p.take_topic_entry())
+                {
+                    if let Some(blog) = self.sessions.blog.as_mut() {
+                        if let Err(error) = blog.open_topics(entry) {
+                            self.notify(error);
+                        }
+                    }
+                }
+            }
             self.go(page);
         }
     }

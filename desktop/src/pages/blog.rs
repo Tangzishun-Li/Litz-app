@@ -2,6 +2,7 @@
 mod studio;
 #[cfg(test)]
 mod tests;
+mod topics;
 mod views;
 
 use crate::shared::{now_ms, Context, Store};
@@ -12,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 use studio::{Article, Failure, Revisions, Session};
+pub(crate) use topics::TopicEntry;
+use topics::{Submission, Topic, Workbench};
 use zeroize::Zeroizing;
 
 const KEY: &str = "blog.drafts.v1";
@@ -63,6 +66,8 @@ enum Job {
     Save(Session, Article, bool),
     Versions(Session, Article),
     Restore(Session, Article, u64),
+    Topics(Session),
+    SaveTopic(Session, Submission),
 }
 
 enum Done {
@@ -73,6 +78,8 @@ enum Done {
     Saved(Article, bool),
     Versions(Revisions),
     Restored(Article),
+    Topics(Vec<Topic>),
+    SavedTopic(Box<Topic>),
 }
 
 impl Job {
@@ -90,6 +97,11 @@ impl Job {
                 .map(|saved| Done::Saved(saved, publish)),
             Job::Versions(session, row) => session.history(&row).await.map(Done::Versions),
             Job::Restore(session, row, id) => session.revision(&row, id).await.map(Done::Restored),
+            Job::Topics(session) => session.topics().await.map(Done::Topics),
+            Job::SaveTopic(session, change) => session
+                .save_topic(change)
+                .await
+                .map(|row| Done::SavedTopic(Box::new(row))),
         }
     }
 }
@@ -113,8 +125,10 @@ pub struct Blog {
     password: Zeroizing<String>,
     otp: Zeroizing<String>,
     remote: Vec<Article>,
+    documents_loaded: bool,
     query: String,
     pending: Option<Pending>,
+    topics: Workbench,
     message: String,
 }
 
@@ -196,7 +210,7 @@ impl Blog {
         if self.pending.is_some() {
             return Err("上一个站点操作仍在进行".into());
         }
-        let write = matches!(job, Job::Save(..));
+        let write = matches!(job, Job::Save(..) | Job::SaveTopic(..));
         let (tx, rx) = mpsc::channel();
         let (cancel, listener) = tokio::sync::oneshot::channel();
         self.pending = Some(Pending {
@@ -235,8 +249,13 @@ impl Blog {
     }
 
     fn logout(&mut self) -> Result<(), String> {
+        if self.pending.is_some() || self.topics.open && self.topics.unsaved() {
+            return Err("请先完成当前请求并保存或放弃选题修改。".into());
+        }
         let session = self.session.take().ok_or("请先登录工作室")?;
+        self.topics = Workbench::default();
         self.remote.clear();
+        self.documents_loaded = false;
         self.begin(Job::Logout(session))
     }
 
@@ -265,15 +284,29 @@ impl Blog {
     fn finish(&mut self, store: &mut Store, done: Done) -> Result<(), String> {
         match done {
             Done::Login(session) => {
+                self.topics.check_site(&session.site);
                 self.site = session.site.clone();
                 self.session = Some(session.clone());
                 self.remote.clear();
+                self.documents_loaded = false;
                 self.login = false;
                 store.put(SITE, &self.site)?;
-                self.begin(Job::List(session))?;
+                if self.topics.open {
+                    self.begin(Job::Topics(session))?;
+                } else {
+                    self.begin(Job::List(session))?;
+                }
+            }
+            Done::Topics(rows) => self.topics.loaded(rows),
+            Done::SavedTopic(row) => {
+                self.message = format!("已保存 {} · 第 {} 版", row.repo, row.version);
+                self.topics.saved(*row);
             }
             Done::Logout => self.message = "已退出工作室".into(),
-            Done::List(rows) => self.remote = rows,
+            Done::List(rows) => {
+                self.remote = rows;
+                self.documents_loaded = true;
+            }
             Done::Edit(remote) => {
                 // Avoid overwriting local edits when opening a new copy from the site.
                 let draft = self
@@ -328,6 +361,7 @@ impl Blog {
                 }
             };
             if let Some(reply) = reply {
+                let write = job.write;
                 self.pending = None;
                 match reply {
                     Ok(done) => {
@@ -336,8 +370,18 @@ impl Blog {
                         }
                     }
                     Err(error) => {
+                        if error.topics_denied {
+                            if let Some(session) = &self.session {
+                                self.topics.restrict(&session.site);
+                            } else {
+                                self.topics = Workbench::default();
+                            }
+                        } else if write {
+                            self.topics.interrupted();
+                        }
                         if error.expired {
                             self.remote.clear();
+                            self.documents_loaded = false;
                             self.session = None;
                         }
                         self.message = error.message;
@@ -373,6 +417,9 @@ impl Blog {
 
     pub fn back(&mut self) -> bool {
         if let Some(job) = self.pending.take() {
+            if job.write {
+                self.topics.interrupted();
+            }
             self.message = if job.write {
                 "已停止等待，操作可能已到达站点。请先刷新核对再提交"
             } else {
@@ -386,6 +433,17 @@ impl Blog {
             self.login = false;
             self.password = Zeroizing::default();
             self.otp = Zeroizing::default();
+            return true;
+        }
+        if self.topics.open {
+            self.topics.back();
+            if !self.topics.open && self.editor.is_none() && !self.documents_loaded {
+                if let Some(session) = self.session.clone() {
+                    if let Err(error) = self.begin(Job::List(session)) {
+                        self.message = error;
+                    }
+                }
+            }
             return true;
         }
         if let Some(editor) = self.editor.as_mut() {
@@ -404,6 +462,11 @@ impl Blog {
 
     /// The host calls this before removing a session from its slot, including on exit.
     pub(crate) fn prepare_close(&mut self, store: &mut Store) -> Result<(), String> {
+        if self.topics.unsaved()
+            || self.topics.open && self.pending.as_ref().is_some_and(|j| j.write)
+        {
+            return Err("选题有未保存的更改。请返回博客工作室保存或放弃修改。".into());
+        }
         if self.editor.as_ref().is_some_and(|e| e.dirty.is_some()) {
             if let Err(error) = self.save_local(store) {
                 if let Some(editor) = self.editor.as_mut() {
@@ -419,6 +482,7 @@ impl Blog {
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
         self.pending = None;
         self.session = None;
+        self.topics = Workbench::default();
         self.remote.clear();
         self.password = Zeroizing::default();
         self.otp = Zeroizing::default();
@@ -431,11 +495,15 @@ impl Blog {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         ui.horizontal_wrapped(|ui| {
-            if (self.editor.is_some() || self.login) && ui.button("返回").clicked() {
+            if (self.editor.is_some() || self.login || self.topics.open)
+                && ui.button("返回").clicked()
+            {
                 self.back();
             }
             ui.label(
-                egui::RichText::new(if self.editor.is_some() {
+                egui::RichText::new(if self.topics.open && !self.login {
+                    "选题工作台"
+                } else if self.editor.is_some() {
                     "编辑文档"
                 } else {
                     "博客工作室"
@@ -447,6 +515,7 @@ impl Blog {
                 && self.pending.is_none()
                 && self.editor.is_none()
                 && !self.login
+                && !self.topics.open
                 && (!self.local.is_empty() || self.session.is_some())
             {
                 if ui.button("＋ 写文章").clicked() {
@@ -454,6 +523,23 @@ impl Blog {
                 }
                 if ui.button("＋ 知识库").clicked() {
                     self.create("wiki");
+                }
+            }
+            if !self.blocked
+                && self.pending.is_none()
+                && self.editor.is_none()
+                && !self.login
+                && !self.topics.open
+                && ui
+                    .button(if self.topics.recovery_site().is_some() {
+                        "选题工作台 · 待核对"
+                    } else {
+                        "选题工作台"
+                    })
+                    .clicked()
+            {
+                if let Err(error) = self.open_topics(TopicEntry::Board) {
+                    self.message = error;
                 }
             }
         });
@@ -480,6 +566,8 @@ impl Blog {
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
             let result = if self.login {
                 self.login_form(ui)
+            } else if self.topics.open {
+                self.topics_ui(ui)
             } else if self.editor.is_some() {
                 self.edit(ui, cx.store)
             } else {

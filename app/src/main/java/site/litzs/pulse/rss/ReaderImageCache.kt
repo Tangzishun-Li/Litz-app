@@ -24,31 +24,28 @@ internal class ReaderImageCache(cache: File, private val account: String) {
     }
     private val failures = LruCache<String, Long>(64)
 
-    private fun decode(bytes: ByteArray, edge: Int): Bitmap? {
+    private fun decode(bytes: ByteArray, size: ReaderImageSize): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         if (options.outWidth !in 3..50000 || options.outHeight !in 3..50000) return null
         options.inJustDecodeBounds = false
-        val size = maxOf(options.outWidth, options.outHeight)
-        options.inSampleSize = 1
-        while (size / options.inSampleSize > edge) options.inSampleSize *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        return size.decode(bytes, options)
     }
 
-    private fun cached(file: File, edge: Int): Bitmap? = try {
+    private fun cached(file: File, size: ReaderImageSize): Bitmap? = try {
         if (file.length() in 1L..(5L * 1024 * 1024) &&
-            System.currentTimeMillis() - file.lastModified() in 0L..MAX_AGE) decode(file.readBytes(), edge)
+            System.currentTimeMillis() - file.lastModified() in 0L..MAX_AGE) decode(file.readBytes(), size)
         else null
     } catch (_: IOException) { null }
 
     /** Read-only cache probe for surfaces without network permission, using the same key as get(). */
     fun peek(url: String, edge: Int): Bitmap? {
         if (url.isBlank()) return null
-        require(edge in 32..2048)
+        val size = ReaderImageSize.Edge(edge)
         val hash = readerScope("image", account, url)
         val key = hash + "-" + edge
         pictures.get(key)?.let { return it }
-        return cached(File(folder, hash), edge)?.also { pictures.put(key, it) }
+        return cached(File(folder, hash), size)?.also { pictures.put(key, it) }
     }
 
     private fun trim() {
@@ -64,10 +61,28 @@ internal class ReaderImageCache(cache: File, private val account: String) {
     suspend fun get(
         url: String, edge: Int, automatic: Boolean, fetch: suspend () -> ByteArray,
         commit: (() -> Unit) -> Unit,
+    ): Bitmap = get(url, ReaderImageSize.Edge(edge), automatic, fetch, commit)
+
+    // Avoid concurrent high-resolution intermediates, including across both brief entry points.
+    private suspend fun decodeOne(size: ReaderImageSize, block: () -> Bitmap?): Bitmap? {
+        if (size !is ReaderImageSize.Brief) return block()
+        return briefDecodes.withPermit {
+            try {
+                block()
+            } catch (_: OutOfMemoryError) {
+                // A larger variant may not fit under memory pressure. Keep the displayed
+                // preview and the original on disk for an explicit retry.
+                throw PulseServiceError("图片暂时无法解码")
+            }
+        }
+    }
+
+    suspend fun get(
+        url: String, size: ReaderImageSize, automatic: Boolean, fetch: suspend () -> ByteArray,
+        commit: (() -> Unit) -> Unit,
     ): Bitmap {
-        require(edge in 32..2048)
         val hash = readerScope("image", account, url)
-        val key = hash + "-" + edge
+        val key = hash + "-" + size.key
         return locks[hash.take(2).toInt(16) % locks.size].withLock {
             pictures.get(key)?.let { return@withLock it }
             val last = failures.get(hash)
@@ -75,8 +90,9 @@ internal class ReaderImageCache(cache: File, private val account: String) {
                 throw PulseServiceError("图片暂时不可用")
             slots.withPermit {
                 val file = File(folder, hash)
-                val existing = cached(file, edge)
+                val existing = decodeOne(size) { cached(file, size) }
                 if (existing != null) {
+                    currentCoroutineContext().ensureActive()
                     commit { pictures.put(key, existing) }
                     return@withPermit existing
                 }
@@ -85,7 +101,8 @@ internal class ReaderImageCache(cache: File, private val account: String) {
                 try {
                     bytes = fetch()
                     currentCoroutineContext().ensureActive()
-                    picture = decode(bytes, edge) ?: throw PulseServiceError("图片格式不支持")
+                    picture = decodeOne(size) { decode(bytes, size) } ?: throw PulseServiceError("图片格式不支持")
+                    currentCoroutineContext().ensureActive()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -124,5 +141,6 @@ internal class ReaderImageCache(cache: File, private val account: String) {
 
     private companion object {
         const val MAX_AGE = 7L * 24 * 60 * 60 * 1000
+        val briefDecodes = Semaphore(1)
     }
 }

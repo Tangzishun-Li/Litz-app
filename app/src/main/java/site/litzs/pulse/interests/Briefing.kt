@@ -53,6 +53,7 @@ internal data class BriefDigest(
 private const val MAX_BRIEF_INPUT = 2 * 1024 * 1024
 private const val MAX_BRIEF_ITEMS = 600
 private const val MAX_SECTIONS = 80
+private const val MAX_BRIEF_SUMMARY = 48_000 // Same ceiling as the cached RSS article.
 
 internal fun briefSectionKind(title: String): BriefSectionKind {
     val normal = cleanBriefText(title, 120).lowercase(Locale.ROOT)
@@ -117,6 +118,7 @@ private data class RepoHit(val repo: String, val start: Int, val end: Int)
 private val htmlLike = Regex("""<\s*/?\s*(?:html|body|h2|p|strong|br|img|a|div|table|figure|figcaption)\b""", RegexOption.IGNORE_CASE)
 private val numberedLine = Regex("""^(\d{1,3})(?:\s*[.、,，:：\-–—]\s*|\s+)(.+)$""")
 private val parenthesizedNumber = Regex("""^[（(](\d{1,3})[)）]\s*(.+)$""")
+private val serialPrefix = Regex("""^(?:\d{1,3}|\(\d{1,3}\))\s*[.、,:–—-]?$""")
 private val rawUrl = Regex("""(?i)\b[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'，。；：、）】]+""")
 private val bareGithubUrl = Regex(
     """(?i)(?<![A-Za-z0-9._/@?&#=%:+-])(?:www\.)?github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/([A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_./?#:%&=-])""",
@@ -136,6 +138,14 @@ private fun cleanBriefText(raw: String, max: Int): String {
         .replace("\u200B", "").replace("\u200C", "").replace("\u200D", "").replace("\uFEFF", "")
     return normalized.trim().replace(Regex("""\s+"""), " ").take(max)
 }
+
+// Keep the publisher's punctuation and line boundaries in content. Header matching
+// deliberately applies stronger normalization for full-width numbers and repo names.
+private val bodySpace = Regex("""[\s\u00a0\u3000]+""")
+private fun briefBody(raw: String): String = GatewayImages.visible(raw)
+    .replace("\u200B", "").replace("\uFEFF", "")
+    .lineSequence().map { it.trim().replace(bodySpace, " ") }
+    .filter(String::isNotEmpty).joinToString("\n").take(MAX_BRIEF_SUMMARY)
 
 private fun sha256(text: String): String =
     MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
@@ -264,6 +274,14 @@ private fun parseHeader(rawText: String, anchorHrefs: List<String>): Header? {
     return Header(split.serial, null, title, tagline)
 }
 
+private fun Node.adjacentContent(before: Boolean, skipBreaks: Boolean = false): Node? {
+    var node = if (before) previousSibling() else nextSibling()
+    while ((node is TextNode && node.isBlank) || (skipBreaks && node is Element && node.tagName() == "br")) {
+        node = if (before) node.previousSibling() else node.nextSibling()
+    }
+    return node
+}
+
 private fun extractExtra(element: Element, stripHeader: Boolean = false): Extra {
     val image = element.selectFirst("img")
     val figure = element.select("figure").firstOrNull {
@@ -272,29 +290,31 @@ private fun extractExtra(element: Element, stripHeader: Boolean = false): Extra 
     val rawImage = image?.let { it.attr("src").ifBlank { it.attr("data-src") } }
         ?.takeIf { it.isNotBlank() } ?: figure?.attr("data-url").orEmpty()
     val alt = image?.attr("alt").orEmpty()
+    // An italic phrase inside a sentence belongs to the story. Older digests
+    // sometimes kept a standalone caption line even when the image was stripped.
+    val media = figure ?: image
     val em = element.select("em, i").firstOrNull { node ->
-        node.parents().none { it.tagName() in setOf("strong", "b") }
+        val before = node.adjacentContent(before = true, skipBreaks = media != null)
+        val after = node.adjacentContent(before = false)
+        (if (media != null) before === media else before == null || before.nodeName() == "br") &&
+            (after == null || after.nodeName() == "br") && node.parent() === element
     }
     val figureLabel = figure?.attr("data-label").orEmpty()
         .ifBlank { figure?.selectFirst("figcaption")?.text().orEmpty() }
-    val caption = cleanBriefText(
-        em?.text().orEmpty().ifBlank { figureLabel }.ifBlank { alt }, 240,
-    )
-    val copy = element.clone()
-    copy.select("strong, b, img, em, i, figure, figcaption, script, style, noscript").remove()
+    val caption = briefBody(em?.text().orEmpty().ifBlank { figureLabel }.ifBlank { alt }).take(240)
+    // The header and its anchors have already been read. Drop its first line
+    // without deleting bold or italic text from subsequent lines.
+    em?.remove()
+    element.select("img, figure, figcaption").remove()
     if (stripHeader) {
-        val firstBreak = copy.selectFirst("br")
-        if (firstBreak != null) {
-            var previous = firstBreak.previousSibling()
-            while (previous != null) {
-                val before = previous.previousSibling()
-                previous.remove()
-                previous = before
-            }
-            firstBreak.remove()
+        var start: Node = element.selectFirst("br")
+            ?: return Extra(safeImageUrl(rawImage, alt), caption, "")
+        while (start !== element) {
+            while (start.previousSibling() != null) start.previousSibling()?.remove()
+            start = start.parent() ?: break
         }
     }
-    return Extra(safeImageUrl(rawImage, alt), caption, cleanBriefText(copy.text(), 2000))
+    return Extra(safeImageUrl(rawImage, alt), caption, briefBody(element.wholeText()))
 }
 
 /** Header text before the first line break; some legacy rows put the tagline after the strong element. */
@@ -324,16 +344,29 @@ private fun headerText(element: Element): String {
     return copy.text()
 }
 
+/** A bold phrase in a continuation paragraph is not a new row. */
+private fun rowHeader(paragraph: Element): Element? {
+    val strong = paragraph.selectFirst("strong, b") ?: return null
+    var node: Node = strong
+    while (node !== paragraph) {
+        val previous = node.adjacentContent(before = true)
+        if (previous != null && (previous !is TextNode || !serialPrefix.matches(cleanBriefText(previous.text(), 20))))
+            return null
+        node = node.parent() ?: return null
+    }
+    return strong
+}
+
 /**
  * HTML parsing closes an open paragraph before a gateway <figure>, leaving its
  * caption and description as siblings. Reattach those continuation nodes to the
  * strong row paragraph so the existing row extractor sees the complete item.
  */
 private fun mergeGatewayRowSiblings(doc: Document) {
-    val inlineContinuation = setOf("figure", "figcaption", "em", "i", "br", "img", "span")
+    val inlineContinuation = setOf("figure", "figcaption", "em", "i", "br", "img", "span", "strong", "b", "a", "code")
     val stop = setOf("h1", "h2", "h3", "h4", "h5", "h6", "div", "section", "article", "table", "ul", "ol")
     for (paragraph in doc.select("p").toList()) {
-        if (paragraph.selectFirst("strong, b") == null) continue
+        if (rowHeader(paragraph) == null) continue
         var next = paragraph.nextSibling()
         var detail = false
         while (next != null) {
@@ -341,10 +374,10 @@ private fun mergeGatewayRowSiblings(doc: Document) {
             next = node.nextSibling()
             when (node) {
                 is TextNode -> {
-                    if (node.text().isBlank()) {
-                        node.remove()
-                    } else if (detail) {
+                    if (detail) {
                         paragraph.appendChild(node)
+                    } else if (node.text().isBlank()) {
+                        node.remove()
                     } else {
                         break
                     }
@@ -353,7 +386,8 @@ private fun mergeGatewayRowSiblings(doc: Document) {
                     val tag = node.tagName()
                     if (tag in stop) break
                     if (tag == "p") {
-                        if (node.selectFirst("strong, b") != null) break
+                        if (rowHeader(node) != null) break
+                        paragraph.appendElement("br")
                         while (node.childNodes().isNotEmpty()) paragraph.appendChild(node.childNodes().first())
                         node.remove()
                         detail = true
@@ -379,7 +413,7 @@ private fun buildItem(
         BriefItem(
             key = repoBriefKey(repo), kind = BriefItemKind.REPOSITORY,
             section = section.title, sectionKind = section.kind, order = order, serial = header.serial,
-            title = header.title, repo = repo, tagline = header.tagline, summary = summary.take(2000),
+            title = header.title, repo = repo, tagline = header.tagline, summary = summary,
             image = imageUrl, caption = caption.take(240), url = "https://github.com/$repo",
         )
     } else {
@@ -387,7 +421,7 @@ private fun buildItem(
         BriefItem(
             key = articleBriefKey(header.title), kind = BriefItemKind.ARTICLE,
             section = section.title, sectionKind = section.kind, order = order, serial = header.serial,
-            title = header.title, tagline = header.tagline, summary = summary.take(2000),
+            title = header.title, tagline = header.tagline, summary = summary,
             image = imageUrl, caption = caption.take(240), url = "",
         )
     }
@@ -421,14 +455,15 @@ private fun parseHtml(raw: String): Parsed {
             }
             continue
         }
-        val strong = element.selectFirst("strong") ?: element.selectFirst("b")
+        val strong = rowHeader(element)
         if (strong == null) {
             val lastSection = current ?: sections.lastOrNull()
             val last = lastSection?.items?.lastOrNull()
             if (last != null) {
                 val extra = extractExtra(element)
                 if (extra.image.isNotEmpty() || extra.caption.isNotEmpty() || extra.summary.isNotEmpty()) {
-                    val summary = listOf(last.summary, extra.summary).filter(String::isNotBlank).joinToString(" ").take(2000)
+                    val summary = listOf(last.summary, extra.summary).filter(String::isNotBlank)
+                        .joinToString("\n").take(MAX_BRIEF_SUMMARY)
                     lastSection.items[lastSection.items.lastIndex] = last.copy(
                         image = last.image.ifBlank { extra.image },
                         caption = last.caption.ifBlank { extra.caption },
@@ -488,11 +523,9 @@ private fun parseTextItem(
     if (imageMatches.isNotEmpty()) {
         val first = imageMatches.first()
         image = safeImageUrl(first.groupValues[2])
-        caption = cleanBriefText(first.groupValues[1], 240)
+        caption = briefBody(first.groupValues[1]).take(240)
     }
-    val summary = cleanBriefText(
-        if (imageMatches.isEmpty()) body else markdownImage.replace(body, " "), 2000,
-    )
+    val summary = briefBody(if (imageMatches.isEmpty()) body else markdownImage.replace(body, " "))
     return buildItem(header, Extra(image, caption, summary), section, order)
 }
 
@@ -556,7 +589,7 @@ private fun parseText(raw: String): List<BriefSection> {
     if (plain.isEmpty()) return emptyList()
     val first = cleanBriefText(plain.first(), 1600)
     val fallbackHeader = parseHeader(first, emptyList()) ?: return emptyList()
-    val summary = cleanBriefText(plain.drop(1).joinToString("\n"), 2000)
+    val summary = briefBody(plain.drop(1).joinToString("\n"))
     val fallbackSection = DraftSection("简报", BriefSectionKind.OTHER)
     return listOf(BriefSection(
         fallbackSection.title, fallbackSection.kind,

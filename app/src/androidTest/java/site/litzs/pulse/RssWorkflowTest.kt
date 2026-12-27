@@ -1110,6 +1110,16 @@ class RssWorkflowTest {
         assertFalse(illustrated.content.orEmpty().contains("hidden"))
         assertFalse(illustrated.content.orEmpty().contains("unmatched"))
         assertTrue(runCatching { decodeInbox(json, owner, query.copy(feed = null)) }.isFailure)
+        val many = org.json.JSONArray()
+        for (n in 1..34) many.put(JSONObject().put("src",
+            if (n == 2) "https://user@media.invalid/bad" else "https://media.invalid/$n.jpg"))
+        item.put("images", many).put("content", "<figure></figure>".repeat(34) + "<p>结尾</p>")
+        val cached = decodeInbox(json, owner, query).items.single().content.orEmpty()
+        assertEquals(31, Regex("<figure ").findAll(cached).count())
+        assertTrue("/17.jpg" in cached && "/32.jpg" in cached && "/33.jpg" !in cached && "结尾" in cached)
+        item.put("content", "<figure></figure>".repeat(34) + "文".repeat(95350) + "<p>结尾</p>")
+        val large = decodeInbox(json, owner, query).items.single().content.orEmpty()
+        assertTrue(large.length <= 96000 && large.endsWith("<p>结尾</p>"))
         assertTrue(runCatching { decodeInbox(json, "other", query) }.isFailure)
         item.put("feed", 82L)
         assertTrue(runCatching { decodeInbox(json, owner, query) }.isFailure)
@@ -2408,7 +2418,8 @@ class RssWorkflowTest {
                     val body = when {
                         req.url.encodedPath.endsWith("/rss/inbox") -> inbox.toResponseBody("application/json".toMediaType())
                         id == '6' -> png.toResponseBody("image/svg+xml".toMediaType())
-                        id == '7' -> (png + ByteArray(2 * 1024 * 1024)).toResponseBody("image/png".toMediaType())
+                        id == '1' -> (png + ByteArray(2 * 1024 * 1024)).toResponseBody("image/png".toMediaType())
+                        id == '7' -> (png + ByteArray(5 * 1024 * 1024)).toResponseBody("image/png".toMediaType())
                         id == '8' || id == '9' -> "".toResponseBody()
                         else -> png.toResponseBody("image/png".toMediaType())
                     }
@@ -2431,6 +2442,7 @@ class RssWorkflowTest {
                         assertTrue(runCatching { RssRequests.articleResource(c, ticket, unsafe, false, unsigned) }.isFailure)
                     }
                     assertTrue(payload(signed.single()).getBoolean("includePrivateImages"))
+                    assertEquals(32, payload(signed.single()).getInt("inlineImageLimit"))
                     android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, remote.account), null).use {
                         val store = site.litzs.pulse.rss.ReaderStore(it, remote.account, gateway = true)
                         store.saveSources(directory)
@@ -3457,13 +3469,13 @@ class RssWorkflowTest {
                     ui.onAllNodesWithContentDescription("合成插图", useUnmergedTree = true)
                         .fetchSemanticsNodes().isNotEmpty() &&
                     ui.onAllNodesWithText("图注  ·  合成插图").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithTag("brief-reason-0").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-rate-0").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithText("🔥 最近在升温").assertExists()
             assertTrue("first brief picture goes through the reader media cache",
                 pictureCalls.any { it.url.encodedPath.endsWith("/brief.png") })
             ui.onNodeWithText("图注  ·  合成插图").assertExists()
-            ui.onNodeWithTag("brief-reason-0").assertExists()
+            ui.onNodeWithTag("brief-reason-0").assertDoesNotExist()
 
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-save-0").fetchSemanticsNodes().isNotEmpty() }
@@ -3471,7 +3483,7 @@ class RssWorkflowTest {
                 ui.onAllNodesWithContentDescription("查看仓库 example/brief-widgets", useUnmergedTree = true)
                     .fetchSemanticsNodes().isNotEmpty()
             }
-            ui.onNodeWithTag("brief-save-0").performClick()
+            ui.onNodeWithTag("brief-save-0").performScrollTo().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             val saved = runBlocking { InterestVault(c).load().active.brief.saved }
             assertTrue(saved.contains("g:example/brief-widgets"))
@@ -3485,7 +3497,7 @@ class RssWorkflowTest {
                 ui.onAllNodesWithContentDescription("合成阅读器插图", useUnmergedTree = true)
                     .fetchSemanticsNodes().isNotEmpty()
             }
-            ui.onNodeWithTag("brief-ignore-1").performClick()
+            ui.onNodeWithTag("brief-ignore-1").performScrollTo().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.contains("g:example/brief-reader"))
             ui.onNodeWithTag("brief-undo").assertIsDisplayed().assertIsEnabled().performClick()
@@ -3564,6 +3576,165 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun briefRadarShowsWholeIssueAndSeparatesLocalScoresFromConfirmedVotes() {
+        withTwoAccounts { _, owner, _ ->
+            val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+            val account = readerScope("gateway", SourceSchedule.scope(), owner)
+            val vault = VaultSnapshot(c)
+            val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
+            val calls = CopyOnWriteArrayList<JSONObject>()
+            val prepared = "a".repeat(64)
+            val accepted = "b".repeat(64)
+            val repo = "example/LeafPress"
+            val category = "阅读与写作"
+            val transport = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val buffer = okio.Buffer()
+                checkNotNull(request.body).writeTo(buffer)
+                val body = JSONObject(buffer.readUtf8())
+                calls.add(body)
+                val write = body.getString("action") == "rate"
+                check(request.method == "POST" && request.url.toString() == ServiceProfile.routes.edge + "/rss/radar")
+                check(!request.header("X-Pulse-Sig").isNullOrBlank())
+                check(body.getString("account") == owner && body.getString("repo") == repo)
+                val answer = JSONObject().put("schema", 1).put("account", owner).put("repo", repo)
+                    .put("version", if (write) accepted else prepared).put("suggested", category)
+                    .put("levels", JSONObject().put(category, if (write) 7 else 6).put("旅行工具", 5))
+                if (write) {
+                    answer.put("eventId", body.getString("eventId")).put("topic", category)
+                        .put("previous", 6).put("rating", 7)
+                }
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("Fixture").body(answer.toString().toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            val image = "https://images.invalid/dawn.png"
+            val day = java.time.LocalDate.of(2026, 12, 27)
+            val html = buildString {
+                append("<h2>🔥 最近在升温</h2>")
+                append("<p><strong>01 <a href='https://github.com/$repo'>$repo</a> · 把收藏的长文排成一本晨读小刊</strong><br>")
+                append("<img src='$image'><em>清晨的湖面 · 阅读页主题预览</em><br>")
+                append("周末积下的文章，按主题排好。出门前在手机上存一份，路上没有信号也能读。</p>")
+                for (n in 2..17) {
+                    if (n == 6) append("<h2>🔭 值得早发现</h2>")
+                    if (n == 14) append("<h2>🇨🇳 中国大陆实用项目</h2>")
+                    if (n == 16) append("<h2>探索</h2>")
+                    append("<p><strong>${n.toString().padStart(2, '0')} example/Field-$n · 离线地图 $n</strong><br>记录步道与途经地点。</p>")
+                }
+            }
+            val digest = BriefParser.parse(html, day, "fixture-complete")
+            assertEquals(17, digest.items.size)
+            val first = digest.items.first()
+            val combined = originalBrief(listOf(first.copy(image = "", caption = "", summary = ""),
+                first.copy(serial = 42)))
+            assertEquals(listOf(first), combined)
+            val document = BriefDocument(account, 91L, BRIEF_FEED_TITLE, "fixture-complete", "午间版", day, digest)
+            val visible = mutableStateOf(true)
+            fun waitFor(tag: String) {
+                ui.waitUntil(12_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            }
+            fun tapTag(tag: String) {
+                waitFor(tag)
+                ui.onNodeWithTag(tag).performScrollTo().performClick()
+            }
+            try {
+                vault.clear()
+                SourceSchedule.bind(c, owner)
+                ReaderSchedule.changed(c, account)
+                libraries.add(account)
+                val directory = java.io.File(c.cacheDir, "rss-media/$account").apply { mkdirs() }
+                java.io.File(directory, readerScope("image", account, image)).writeBytes(lake(false, true))
+                runBlocking { InterestVault(c).load() }
+                ui.setContent {
+                    ChajianTheme {
+                        if (visible.value) BriefDesk(document, close = { visible.value = false },
+                            accountCurrent = { BriefSource.isCurrentAccount(c, account) },
+                            style = ReadingStyle(showImage = true, autoImages = true),
+                            radar = { RadarFeedback(c, account, it, phone, transport) })
+                    }
+                }
+                waitFor("brief-all-head")
+                ui.onNodeWithText("全部原刊 17 项", substring = true).assertExists()
+                waitFor("brief-image-0")
+                gallery("rss-radar")
+                tapTag("brief-image-0")
+                waitFor("brief-zoom-0")
+                gallery("rss-radar-image")
+                ui.onNodeWithTag("brief-close-0").performClick()
+                ui.onNodeWithTag("brief-directory").performClick()
+                waitFor("brief-index")
+                ui.onNodeWithTag("brief-index").performScrollToIndex(16)
+                tapTag("brief-index-16")
+                waitFor("brief-title-16")
+                ui.onNodeWithTag("brief-title-16").assertTextEquals("example/Field-17")
+                ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+                tapTag("brief-rate-0")
+                tapTag("brief-score-9")
+                gallery("rss-radar-score")
+                tapTag("brief-score-save")
+                ui.waitUntil(12_000) { ui.onAllNodesWithText("已评 9 分").fetchSemanticsNodes().isNotEmpty() }
+                val saved = runBlocking { InterestVault(c).load().active.brief }
+                assertEquals(9, saved.scores[repoBriefKey(repo)])
+                assertTrue(saved.saved.isEmpty() && saved.feedback.isEmpty() && calls.isEmpty())
+                tapTag("brief-feedback-0")
+                waitFor("brief-more")
+                assertEquals(1, calls.size)
+                assertEquals(setOf("action", "repo", "account"), calls[0].keys().asSequence().toSet())
+                tapTag("brief-more")
+                ui.onNodeWithTag("brief-send").performScrollTo().assertIsEnabled()
+                assertEquals(1, calls.size)
+                gallery("rss-radar-feedback")
+                tapTag("brief-send")
+                waitFor("brief-confirmed")
+                assertEquals(2, calls.size)
+                assertEquals(setOf("action", "repo", "account", "topic", "eventId", "version", "signal"),
+                    calls[1].keys().asSequence().toSet())
+                assertEquals("like", calls[1].getString("signal"))
+                assertEquals(prepared, calls[1].getString("version"))
+                assertEquals(category, calls[1].getString("topic"))
+                ui.onNodeWithText("完成").performClick()
+                tapTag("brief-plan-0")
+                waitFor("topic-form")
+                ui.onNodeWithText("我的评分  ·  9 / 10").performScrollTo().assertIsDisplayed()
+                ui.onNodeWithContentDescription("已选 9 分").assertExists()
+                ui.onNodeWithTag("brief-score-10").performScrollTo().assertIsDisplayed()
+                gallery("rss-radar-topic")
+                assertEquals(2, calls.size)
+                assertEquals(saved, runBlocking { InterestVault(c).load().active.brief })
+            } finally {
+                ui.runOnIdle { visible.value = false }
+                ui.waitForIdle()
+                ReaderSchedule.changed(c, previous)
+                vault.restore()
+                runBlocking { runCatching { InterestVault(c).load() } }
+            }
+        }
+    }
+
+    @Test fun radarValidatesOwnerVersionAndExactReceiptBeforeReportingSuccess() {
+        val repo = "example/Daylight"
+        val owner = "f".repeat(64)
+        val topic = "日程"
+        val base = RadarProfile("a".repeat(64), mapOf(topic to 6), topic)
+        val vote = RadarVote(base, topic, rating = 3)
+        fun answer() = JSONObject().put("schema", 1).put("account", owner).put("repo", repo)
+            .put("version", "b".repeat(64)).put("suggested", topic).put("levels", JSONObject().put(topic, 3))
+            .put("eventId", vote.id).put("topic", topic).put("rating", 3).put("previous", 6)
+        assertEquals(3, decodeRadarProfile(answer(), owner, repo, vote).levels[topic])
+        for ((name, value) in mapOf("version" to base.version, "eventId" to "old", "rating" to 2,
+            "topic" to "changed", "previous" to 4, "account" to "b".repeat(64), "repo" to "example/Other",
+            "levels" to JSONObject().put(topic, "3"), "suggested" to "missing")) {
+            assertTrue(name, runCatching { decodeRadarProfile(answer().put(name, value), owner, repo, vote) }.isFailure)
+        }
+        assertTrue(runCatching { decodeRadarProfile(answer(), owner, repo, null) }.isFailure)
+        assertTrue(runCatching { RadarVote(base, topic, rating = 11) }.isFailure)
+        assertTrue(runCatching { RadarVote(base, topic, rating = 7, signal = "like") }.isFailure)
+        val local = BriefState().rate(repo, 10)
+        assertFalse(local.isEmpty)
+        assertEquals(10, local.scores[repoBriefKey("example/daylight")])
+        assertTrue(local.rate(repo, null).isEmpty)
+        assertTrue(runCatching { local.rate(repo, 0) }.isFailure)
+    }
+
     @Test fun briefDeskUsesPicksOrderRefillUndoOriginalAndCachedMediaOnNarrowLargeText() {
         val account = "e".repeat(64)
         libraries.add(account)
@@ -3639,6 +3810,13 @@ class RssWorkflowTest {
             )
             assertTrue("first screen keeps explanatory copy behind on-demand help",
                 ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithTag("brief-all-head").assertExists()
+            ui.onNodeWithText("全部原刊 12 项", substring = true).assertExists()
+            ui.onNodeWithTag("brief-list").performScrollToIndex(12)
+            awaitTitle(11, "example/china-4")
+            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
+            ui.onNodeWithTag("brief-all-back").performScrollTo().performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-quota").fetchSemanticsNodes().isNotEmpty() }
             initial.picks.forEachIndexed { index, pick ->
                 ui.onNodeWithTag("brief-list").performScrollToIndex(1 + index)
                 awaitTitle(index, display(pick.item))
@@ -3657,7 +3835,8 @@ class RssWorkflowTest {
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
-            ui.onNodeWithTag("brief-ignore-0").performClick()
+            ui.onNodeWithTag("brief-reason-0").assertExists()
+            ui.onNodeWithTag("brief-ignore-0").performScrollTo().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             assertEquals(
                 setOf(ignored.item.key),
@@ -3680,11 +3859,12 @@ class RssWorkflowTest {
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
-            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
-            ui.onNodeWithTag("brief-list").performScrollToIndex(3)
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
             awaitTitle(1, "example/hot-2")
-            ui.onNodeWithContentDescription("返回推荐").performClick()
+            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
+            ui.onNodeWithTag("brief-all-back").performScrollTo().performClick()
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
             }

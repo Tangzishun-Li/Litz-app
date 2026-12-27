@@ -351,17 +351,26 @@ internal class ReaderSession(
         RssRequests.publisher(c, ticket, url).toString(Charsets.UTF_8)
     }
 
-    suspend fun image(url: String, edge: Int, automatic: Boolean, source: String? = null) = perform {
+    suspend fun image(url: String, edge: Int, automatic: Boolean, source: String? = null) =
+        loadImage(url, ReaderImageSize.Edge(edge), automatic, source) {}
+
+    suspend fun briefImage(url: String, size: ReaderImageSize.Brief, automatic: Boolean, checkBrief: () -> Unit) =
+        loadImage(url, size, automatic, null, checkBrief)
+
+    private suspend fun loadImage(
+        url: String, size: ReaderImageSize, automatic: Boolean, source: String?, checkBrief: () -> Unit,
+    ) = perform {
         val target = GatewayImages.image(url, gateway) ?: throw PulseServiceError("图片地址无效")
         val job = currentCoroutineContext().job
         fun checkImage() {
             job.ensureActive()
             checkSession(account)
+            checkBrief()
             val style = state.value.style
             if (!style.showImage || automatic && !style.autoImages) throw CancellationException("自动图片已关闭")
         }
         checkImage()
-        pictures.get(target, edge, automatic, {
+        pictures.get(target, size, automatic, {
             checkImage()
             if (GatewayImages.id(target) != null) {
                 check(remote is GatewayReader)

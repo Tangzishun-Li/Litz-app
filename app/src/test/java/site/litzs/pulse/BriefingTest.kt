@@ -95,6 +95,94 @@ class BriefingTest {
         assertEquals(BriefSectionKind.CHINA, photo.sectionKind)
     }
 
+    @Test fun fullRadarSurvivesFreshRssAndGatewayFiguresWithoutReorderingOrFlattening() {
+        val groups = listOf("🔥 最近在升温" to 5, "🔭 值得早发现" to 8, "中国大陆实用项目" to 2, "往年精选" to 2)
+        fun image(n: Int) = "https://images.example.invalid/project-$n.png"
+        fun gatewayRef(n: Int) = "litz-rss:" + n.toString(16).padStart(64, '0')
+        for (gateway in listOf(false, true)) {
+            val missing = if (gateway) setOf(3, 13) else emptySet()
+            val source = buildString {
+                var n = 0
+                for ((heading, count) in groups) {
+                    append("<h2>$heading</h2>")
+                    repeat(count) {
+                        n++
+                        val repo = "example/demo-$n"
+                        val name = if (gateway) repo else """<a href="https://github.com/$repo">$repo</a>"""
+                        append("<p><strong>$name · 标题 $n</strong><br>简介 $n：甲 &amp; 乙。<br>")
+                        if (n !in missing) {
+                            if (gateway) append("""<figure data-media="image" data-url="${gatewayRef(n)}" data-label="备选 $n"></figure>""")
+                            else append("""<img src="${image(n)}" alt="备选 $n">""")
+                            append("<br><em>图注：$n</em><br>")
+                        }
+                        append("场景 $n<br>说明 <strong>$n</strong>，含<em>强调</em>。<br>结尾 $n</p>")
+                    }
+                }
+            }
+            val cached = if (gateway) source else readerContent(source, "https://news.invalid/issue").html
+            val digest = BriefParser.parse(cached, day, "rss:4:issue")
+            assertEquals(groups, digest.sections.map { it.title to it.items.size })
+            assertEquals(17, digest.items.size)
+            digest.items.forEachIndexed { index, item ->
+                val n = index + 1
+                assertEquals(n, item.order)
+                assertNull(item.serial)
+                assertEquals("example/demo-$n", item.repo)
+                assertEquals("https://github.com/example/demo-$n", item.url)
+                assertEquals("标题 $n", item.tagline)
+                assertEquals("简介 $n：甲 & 乙。\n场景 $n\n说明 $n，含强调。\n结尾 $n", item.summary)
+                assertEquals(if (n in missing) "" else "图注：$n", item.caption)
+                assertEquals(if (n in missing) "" else if (gateway) gatewayRef(n) else image(n), item.image)
+            }
+        }
+    }
+
+    @Test fun paragraphAndPlainTextContinuationsKeepEmphasisAndLongEndings() {
+        val last = "合成文字".repeat(530) + "。"
+        val row = BriefParser.parse("""
+            <h2>最近在升温</h2>
+            <p><strong>example/one · 合成文章</strong></p>
+            <p>独立段落，含<b>重点</b>。</p><p>前半句<em>斜体</em>后半句。</p><p>$last</p>
+            <p><strong>example/two</strong><br>下一项。</p>
+        """.trimIndent()).items
+        assertEquals(2, row.size)
+        assertEquals("独立段落，含重点。\n前半句斜体后半句。\n$last", row.first().summary)
+        assertEquals("", row.first().caption)
+        assertEquals("下一项。", row.last().summary)
+        val plain = BriefParser.parse("01. example/one\n第一行。\r\n第二行。\n$last")
+        assertEquals("第一行。\n第二行。\n$last", plain.items.single().summary)
+    }
+
+    @Test fun directReaderRetainsAtMostThirtyTwoValidatedReferencesPerFeedArticle() {
+        val source = buildString {
+            append("""<img src="https://images.invalid/pixel.gif" width="1">""")
+            for (n in 1..34) {
+                if (n == 17) append("""<video src="https://images.invalid/extra.mp4"></video>""")
+                append("""<img src="https://images.invalid/$n.jpg">""")
+            }
+            append("<p>最后一段。</p>")
+        }
+        val article = readerContent(source, "https://example.invalid/issue")
+        assertEquals((1..32).map { "https://images.invalid/$it.jpg" }, article.images)
+        assertEquals(32, Regex("<figure ").findAll(article.html).count())
+        assertTrue("最后一段。" in article.html)
+        assertEquals(16, readerContent(source, "https://example.invalid/issue", fullPage = true).images.size)
+    }
+
+    @Test fun additionalInlineReferencesCannotDisplaceTheEndOfACachedIssue() {
+        val path = "p".repeat(1560)
+        val source = buildString {
+            for (n in 1..32) append("""<img src="https://images.invalid/$n/$path.jpg">""")
+            append("<p>最后一段。</p>")
+        }
+        val article = readerContent(source, "https://example.invalid/issue")
+        assertFalse(article.truncated)
+        assertTrue(article.images.size in 17..31)
+        assertEquals(article.images.size, Regex("<figure ").findAll(article.html).count())
+        assertTrue(article.html.endsWith("<p>最后一段。</p>"))
+        assertTrue(article.html.length <= 48_000)
+    }
+
     @Test fun serialVariantsHreflessAnchorsAndUnknownCategoryNamesStaySupported() {
         val input = """
             <h2>📈 近期升温</h2>

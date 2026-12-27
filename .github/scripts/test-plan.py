@@ -40,6 +40,8 @@ groups["transport17"] += " SyncMappingTest"
 groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit"
 # Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
+groups["feeds"] += " BriefFiguresTest"
+groups["screens"] += " RssWorkflowTest#briefRadarShowsWholeIssueAndSeparatesLocalScoresFromConfirmedVotes"
 groups["feeds17"] = groups["feeds"]
 groups["music17"] += " CloudPlaylistTest"
 groups["music17"] += " DesktopActionsTest RealtimeSyncTest"
@@ -52,6 +54,8 @@ groups["transport17"] += " ReadingPerformanceTest#previewOnTheRealPageThenResetC
 groups["transport17"] += " ReadingPerformanceTest#keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter"
 groups["transport17"] += " ReadingPerformanceTest#compactEditionPickerKeepsMatchAndActionsAtReducedHeight"
 groups["transport17"] += " LanExchangeTest"
+groups["transport17"] += " RepoTopicTest"
+groups["tools"] += " RepoTopicTest"
 
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.

@@ -30,6 +30,8 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import site.litzs.pulse.data.LocalParts
+import site.litzs.pulse.data.Part
 import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.ui.*
 
@@ -41,6 +43,10 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val model = remember(scope) { InterestDeskState(context, scope) }
+    var topics by remember { mutableStateOf(false) }
+    val canPlan = Part.BLOG in LocalParts.current
+    if (active && canPlan && topics) TopicDesk { topics = false }
+    LaunchedEffect(canPlan) { if (!canPlan) topics = false }
     LaunchedEffect(active) {
         if (active && model.gallery == null) model.load()
     }
@@ -97,7 +103,7 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
         val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         holder.SaveableStateProvider(gallery.atlas.current.toString() + "-" + model.shelf.name) {
             when (model.shelf) {
-                Shelf.SAVED -> SavedShelf(model, gallery)
+                Shelf.SAVED -> SavedShelf(model, gallery, if (canPlan) ({ topics = true }) else null)
                 Shelf.EXPLORE -> DiscoverShelf(model, gallery.index, openRss)
                 Shelf.NEWS -> NewsShelf(model, gallery.atlas.active)
                 Shelf.TIME -> YearsShelf(model, gallery)
@@ -132,7 +138,7 @@ internal fun OperationLine(state: InterestDeskState) {
 }
 
 @Composable
-private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
+private fun SavedShelf(model: InterestDeskState, gallery: Gallery, plan: (() -> Unit)?) {
     val cabinet = gallery.atlas.active
     val filter = model.filter
     val focus = LocalFocusManager.current
@@ -144,6 +150,9 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
     LaunchedEffect(filter) { if (filter != Browse()) list.scrollToItem(0) }
     LazyColumn(Modifier.fillMaxSize().testTag("interest-list"), state = list,
         contentPadding = PaddingValues(bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (plan != null && filter == Browse()) item {
+            Shortcut(Mark.EDIT, "选题工作台", "从 GitHub 星标和项目雷达挑选下期内容", Tide, SoftSea, click = plan)
+        }
         if (cabinet.entries.isEmpty()) {
             item {
                 AtlasCover("从一条收藏开始", "把项目、视频和笔记放进同一段记忆", "开始导入") { model.openAdd() }

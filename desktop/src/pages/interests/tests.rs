@@ -241,6 +241,27 @@ fn cx(store: &mut Store) -> Context<'_> {
 }
 
 #[test]
+fn topics_pass_one_name_in_memory_and_respect_disabled_blog() {
+    let mut store = Store::memory();
+    let mut host = Interests::default();
+    let mut context = cx(&mut store);
+    host.open_topics(&mut context, TopicEntry::Star("Demo/Example".into()));
+    assert_eq!(context.navigate.take().as_deref(), Some("blog"));
+    assert!(
+        matches!(host.take_topic_entry(), Some(TopicEntry::Star(repo)) if repo=="Demo/Example")
+    );
+    assert!(host.take_topic_entry().is_none());
+    assert!(context.store.pending().is_empty());
+    context
+        .store
+        .put("shell.disabled.v1", &vec!["blog"])
+        .unwrap();
+    host.open_topics(&mut context, TopicEntry::Board);
+    assert!(context.navigate.is_none() && host.take_topic_entry().is_none());
+    assert!(host.message.contains("开启博客"));
+}
+
+#[test]
 fn scope_deletion_and_duplicate_imports_never_leak_local_fields_or_echo() {
     let mut store = Store::memory();
     let ctx = egui::Context::default();
