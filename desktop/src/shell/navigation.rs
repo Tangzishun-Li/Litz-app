@@ -462,6 +462,20 @@ impl Shell {
                 }
             }
         });
+        // egui normally blurs a single-line editor on Enter, and closes a modal on Esc.
+        // Keep the IME events (including an empty preedit) but do not act twice on those keys.
+        if ime {
+            let cancel = ctx.input_mut(|i| {
+                i.consume_key(Modifiers::NONE, Key::Enter);
+                i.consume_key(Modifiers::NONE, Key::Escape)
+            });
+            if cancel {
+                panel.composing = false;
+                if let Some(id) = panel.input_id {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            }
+        }
         let opening = panel.input_id.is_none();
         let typing = panel
             .input_id
@@ -520,7 +534,12 @@ impl Shell {
                         );
                         if !compact {
                             let (r, hit) = button(ui, 42., 32., "关闭搜索");
-                            keycap(ui, r.shrink2(vec2(2., 4.)), "Esc", hit.hovered());
+                            keycap(
+                                ui,
+                                r.shrink2(vec2(2., 4.)),
+                                "Esc",
+                                hit.hovered() || hit.has_focus(),
+                            );
                             close = hit.on_hover_text("关闭搜索").clicked();
                         }
                         input
@@ -566,13 +585,17 @@ impl Shell {
                 if enter {
                     chosen = Some(rows[panel.cursor]);
                 }
-                let height = (screen.height() * 0.84 - 169.).clamp(62., 372.);
+                const ENTRY: f32 = 46.;
+                const GAP: f32 = 3.;
+                let available = screen.height() * 0.84 - 169.;
+                let count = ((available + GAP) / (ENTRY + GAP)).floor().clamp(1., 8.);
+                let height = count * (ENTRY + GAP) - GAP;
                 crate::scroll::vertical()
                     .id_salt("jump-results")
                     .auto_shrink([false, true])
                     .max_height(height)
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.;
+                        ui.spacing_mut().item_spacing.y = GAP;
                         for (index, (page, filter)) in rows.into_iter().enumerate() {
                             let title = if filter {
                                 format!("在{}中查找", page.title())
@@ -580,14 +603,19 @@ impl Shell {
                                 page.title().to_owned()
                             };
                             let (r, response) =
-                                button(ui, (ui.available_width() - 7.).max(1.), 46., &title);
+                                button(ui, (ui.available_width() - 7.).max(1.), ENTRY, &title);
+                            if response.gained_focus() {
+                                panel.cursor = index;
+                            }
                             let selected = index == panel.cursor;
                             if opening && index == 0 {
                                 response.scroll_to_me_animation(
                                     Some(Align::Min),
                                     egui::style::ScrollAnimation::none(),
                                 );
-                            } else if selected && (up || down || input.changed()) {
+                            } else if response.gained_focus()
+                                || (selected && (up || down || input.changed()))
+                            {
                                 response.scroll_to_me(None);
                             }
                             if ui.is_rect_visible(r) {

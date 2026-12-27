@@ -533,12 +533,29 @@ fn palette_ime_commit_and_button_enter_keep_the_input_and_result_separate() {
     assert_eq!(app.current, previous, "candidate commit cannot open a page");
     assert!(app.search.is_some());
     render(&mut app, vec![Event::Ime(egui::ImeEvent::Disabled)]);
-    let q = app.search.as_mut().unwrap();
-    q.draft = "音乐".to_owned();
+    assert_eq!(app.search.as_ref().unwrap().draft, "音乐");
+    assert!(ctx.memory(|m| m.has_focus(input)));
     render(&mut app, vec![]);
     ctx.memory_mut(|m| m.request_focus(input.with("clear")));
     render(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
     assert_eq!(app.current, previous);
+    assert!(app.search.as_ref().is_some_and(|s| s.draft.is_empty()));
+    assert!(ctx.memory(|m| m.has_focus(input)));
+    render(
+        &mut app,
+        vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("shu".into())),
+        ],
+    );
+    render(
+        &mut app,
+        vec![
+            key(Key::Escape, Modifiers::NONE),
+            Event::Ime(egui::ImeEvent::Preedit(String::new())),
+            Event::Ime(egui::ImeEvent::Disabled),
+        ],
+    );
     assert!(app.search.as_ref().is_some_and(|s| s.draft.is_empty()));
     assert!(ctx.memory(|m| m.has_focus(input)));
     render(&mut app, vec![Event::Text("音乐".to_owned())]);
