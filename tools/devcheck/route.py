@@ -33,7 +33,7 @@ Authentication, shared/public data, workflow files, and anything that cannot
 be classified safely always route to full verification (all suites).
 
 ``areas`` is an additional descriptive field (docs, swift-mac, rust-dual-end,
-python-service, fnos, rss, music, widgets, reader, home, android, auth, public-data,
+python-service, fnos, rss, music, widgets, reader, android, auth, public-data,
 workflow, uncertain) used to distinguish the feature families requested by
 the development workflow. Only ``full``, ``suites`` and ``reasons`` are the
 required output contract.
@@ -80,7 +80,6 @@ ALL_AREAS: tuple[str, ...] = (
     "rss",
     "music",
     "widgets",
-    "home",
     "reader",
     "android",
     "auth",
@@ -422,27 +421,6 @@ def _classify_android_java(low: str) -> _Rule | None:
         return None
     if _is_widget_path(low):
         return _widget_rule(low, set(), set())
-    if low.startswith("app/src/main/java/site/litzs/pulse/ui/"):
-        # In Litz the Reader* Compose views host RSS. The book shelf is Reading*.
-        view = low.rsplit("/", 1)[1]
-        if view in {
-            "homefeed.kt", "homefeedorder.kt", "homemedia.kt", "homereminders.kt",
-            "homeupdates.kt", "homeupdatescache.kt", "orbitdock.kt", "pagemotion.kt",
-            "workspace.kt", "modules.kt",
-        }:
-            return _target({"android", "home"}, {"build", "workspace"}, "home/navigation")
-        if view in {
-            "readeralerts.kt", "readercontrols.kt", "readerdiscovery.kt", "readerflow.kt",
-            "readerhub.kt", "readerintervals.kt", "readermedia.kt", "readerpreferences.kt", "readersegments.kt",
-            "readersheets.kt", "readerstream.kt", "readertransfer.kt", "articleswipe.kt",
-        }:
-            return _rss_rule(set(), set())
-        if view == "readingmusic.kt":
-            return _target({"android", "music", "reader"}, {"build", "reader", "music17"}, "reading audio")
-        if view in {"shelfheader.kt", "shelffilters.kt", "shelfgrid.kt", "shelfoptions.kt"}:
-            return _reader_rule(set(), set())
-        if view in {"preferencesdesk.kt", "topicdesk.kt", "topicdeskstate.kt", "topiceditor.kt"}:
-            return _target({"android"}, {"build", "workspace"}, "tools/settings")
     allowed_roots = (
         "app/src/main/java/site/litzs/pulse/rss/",
         "app/src/main/java/site/litzs/pulse/reader/",

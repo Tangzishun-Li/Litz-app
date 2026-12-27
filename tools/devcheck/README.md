@@ -11,7 +11,7 @@ python -B -m unittest discover -s tools/devcheck -p "test_*.py"
 预检使用本地已有的基线。确认它和计划集成的主线一致，必要时先更新远程跟踪引用。预检包含基线差异、仓库已有 preflight、Android 资源名称及常用图片头、测试范围建议和 Kotlin 静态检查。提交前先暂存自己的新增文件，再核对 `git diff --cached --check`。暂存前，原 preflight 的文档、冲突标记和脚本检查只覆盖已跟踪文件。
 
 - Kotlin 检查对比基线和工作树。发现新增的同名类型通配导入歧义会返回 1，输入或扫描失败返回 2。参数、调用方、可见性提示供交叉审查，实际编译仍以 Gradle 为准。图片头通过也不保证能正常解码。
-- `python -B tools/devcheck/route.py --base origin/main` 单独输出 JSON。关注 `full` 和 `reasons`，程序正常退出只说明已生成建议。主线不明、未知路径、认证或工作流变动走完整验证。[托管工作流](../../docs/testing.md#按改动验证)按已提交的完整差异细分调试专项、版本登记与正式候选。实际范围以运行摘要和逐项结果为准。
+- `python -B tools/devcheck/route.py --base origin/main` 单独输出 JSON。关注 `full` 和 `reasons`，程序正常退出只说明已生成建议。静态工具给出的 `full` 表示需人工复核影响范围。普通 PR 自动做[快速预检](../../docs/testing.md#开发与交付)，按风险补足直接相关的检查。
 - 需要查某个历史工作树时，执行 `python -B tools/devcheck/kotlin_check.py --root ../candidate --base origin/main`。只处理经过确认的本地仓库。不要执行来源不明的脚本或 Gradle 构建。
 
 ## Windows 上的 Android 反馈

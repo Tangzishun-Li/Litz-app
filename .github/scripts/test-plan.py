@@ -1,5 +1,4 @@
 """Match the Kotlin tests to the methods the Android runner actually executed."""
-import json
 from pathlib import Path
 import re
 import sys
@@ -111,90 +110,8 @@ hosted = set().union(*(selected(group) for group in groups))
 if found != hosted | manual or hosted & manual:
     raise SystemExit(f"Unregistered or conflicting tests: {sorted((found ^ (hosted | manual)) | (hosted & manual))}")
 
-# Keep all smaller plans downstream of full coverage. A focus or preview
-# selector cannot register a method or replace a missing full-suite group.
-full_suites = set(suites) - {"previews"}
-focus = {
-    "focus_home": """
-        NavigationTest
-        FeatureJourneyTest#activityCardAndCollection
-        FeatureJourneyTest#settingsAndDiagnosticsAreReachable
-        ReadingPerformanceTest#homeBookContinuesOnlyTheDisplayedPublicBookAndKeepsShelfAccess
-    """,
-    "focus_reader": """
-        LegadoPagesTest
-        TypesetterTest#epubCrossingContinuity
-        ReaderUiTest#pdfToolbarSearchVisitSecondPageAndExtract
-        FeatureJourneyTest#shelfDetailsManagementAndSectionSelection
-        RuleSubscriptionTest#subscribedBookThroughSearchShelfOfflineAndRecheck
-        ReadingPerformanceTest#physicalPageKeysRespectFocusDirectionLongPressAndBoundaries
-        ReadingPerformanceTest#previewOnTheRealPageThenResetCancelAndSaveOnlyThisBook
-        ReadingPerformanceTest#realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled
-        ReadingPerformanceTest#compactEditionPickerKeepsMatchAndActionsAtReducedHeight
-    """,
-    "focus_rss": """
-        BriefFiguresTest
-        RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit
-        RssWorkflowTest#readYouOfflineEditsSurviveReopenAndNeverLeakIntoAnotherAccount
-        RssWorkflowTest#readYouReadStarChainPersistsRetriesReversesAndIgnoresStaleResponses
-        RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch
-        RssWorkflowTest#disablingRssStopsPeriodicWorkAndKeepsTheChosenTab
-        RssWorkflowTest#briefRadarShowsWholeIssueAndSeparatesLocalScoresFromConfirmedVotes
-        RssWorkflowTest#homeVideoOpensExactReaderEntryAndRejectsMismatchedTargets
-        RssWorkflowTest#articleWidgetRealHostCollectionClicksRowsReordersSwitchesAndStops
-    """,
-    "focus_music": """
-        MusicJourneyTest#unpairedHomeReachesNasWithoutMediaPermissionAndKeepsImportsInManagement
-        MusicJourneyTest#homeSearchUsesTheFixedThreeSourcesAndShowsSingleSourceFailure
-        CloudPlaylistTest#refreshKeepsLastCompletePlaylistAcrossAPartialFailureAndCoalescesRequests
-        MusicShelfUiTest#restoredQueueSeeksBeforePlaybackWithoutStartingAService
-        PlayerJourneyTest#homeMiniPlayerControlsTheLiveOccurrenceAndHidesSongDetails
-        PlayerJourneyTest#queueSearchPlaysTheSecondOccurrenceWithoutReplacingTheOtherSongs
-        PlayerJourneyTest#pullingTheQueueFromLyricsPreservesManualBrowsingWhenCancelledAndOnReturn
-        PlayerJourneyTest#sixRealFormatsReachTheDecoderAndSeekWithoutReusingPreviousMetadata
-    """,
-    "focus_workspace": """
-        RepoTopicTest
-        InterestJourneyTest
-        BeeNavigationTest
-        BeeCountTest#previewIsReadOnlyDoubleConfirmSubmitsOnce
-        DesktopActionsTest#selectedActionsNeverToggleBlindlyOrReplayAfterFailure
-        OpsUiTest#overviewShowsHealthAndUnknownsThenTrendHistoryAndRefresh
-        QuotaStorageTest#deviceFacesRenderActionHeaderCompactAt250x110WithoutOverlap
-        InteractionRegressionTest#anotherCardCanBeStartedWithoutEditingTheFirstOne
-        VisualChecks#ownedCardsBindAndConfigureIndependently
-    """,
-}
-for name, selectors in focus.items():
-    if name in suites or name in groups or not selectors.strip():
-        raise SystemExit(f"Empty or conflicting focus group: {name}")
-    groups[name] = selectors
-    if not selected(name) <= hosted:
-        raise SystemExit(f"{name} can select only registered hosted methods")
-    suites[name] = {"identity", name}
-
-
-def owners():
-    # Report every full suite touching a test class, including partial coverage.
-    # A focus is interchangeable only if its own group covers the whole class.
-    # The common identity seed alone never qualifies a focus as an owner.
-    by_class = {}
-    for method in hosted:
-        by_class.setdefault(method.split("#", 1)[0], set()).add(method)
-    result = {name: [] for name in by_class}
-    for suite in sorted(full_suites):
-        methods = set().union(*(selected(group) for group in suites[suite]))
-        for name, tests in by_class.items():
-            if tests & methods:
-                result[name].append(suite)
-    for suite in sorted(focus):
-        methods = selected(suite)
-        for name, tests in by_class.items():
-            if tests <= methods:
-                result[name].append(suite)
-    return result
-
-
+# Development-only selectors are deliberately defined AFTER full-suite coverage
+# checks. They cannot register new methods or satisfy a missing Verify Litz group.
 if sys.argv[1:2] == ["preview"]:
     sys.argv.pop(1)
     groups = {
@@ -223,7 +140,29 @@ def verify_switches(reports):
     print("Four previews, all 12 directed switches verified in place.")
 
 
-def verify_log(group, log):
+if len(sys.argv) == 1:
+    print(f"Hosted device methods: {len(hosted)}. Historical-only methods: {len(manual)}.")
+elif sys.argv[1] == "groups":
+    print(" ".join(groups))
+elif sys.argv[1] == "verify-switches":
+    verify_switches(Path(sys.argv[2]))
+elif sys.argv[1] == "complete":
+    suite, path = sys.argv[2:]
+    reports = Path(path)
+    planned = suites[suite]
+    actual = {p.stem for p in reports.glob("*.log") if p.stat().st_size}
+    if actual != planned:
+        raise SystemExit(f"{suite}: missing or unexpected logs: {sorted(planned ^ actual)}")
+    if suite == "previews":
+        verify_switches(reports)
+    if suite == "startup":
+        launches = (reports/"launches.txt").read_text(encoding="utf-8").splitlines()
+        if len(launches) != 32 or sum(".OPEN_READING" in s for s in launches) != 2:
+            raise SystemExit("Expected 32 launches including two direct reading launches")
+    verified = set().union(*(selected(name) for name in planned))
+    print(f"{suite} verified {len(verified)} distinct test methods in {len(planned)} groups.")
+elif sys.argv[1] == "verify":
+    group, log = sys.argv[2:]
     expected = selected(group)
     results = []
     data = Path(log).read_text(encoding="utf-8", errors="replace")
@@ -243,35 +182,5 @@ def verify_log(group, log):
             fields.clear()
     if sorted(results) != sorted(expected):
         raise SystemExit(f"{group}: expected {len(expected)}, ran {len(results)}, differences {sorted(expected ^ set(results))}")
-
-
-if len(sys.argv) == 1:
-    print(f"Hosted device methods: {len(hosted)}. Historical-only methods: {len(manual)}.")
-elif sys.argv[1] == "groups":
-    print(" ".join(groups))
-elif sys.argv[1] == "owners":
-    print(json.dumps(owners(), sort_keys=True))
-elif sys.argv[1] == "verify-switches":
-    verify_switches(Path(sys.argv[2]))
-elif sys.argv[1] == "complete":
-    suite, path = sys.argv[2:]
-    reports = Path(path)
-    planned = suites[suite]
-    actual = {p.stem for p in reports.glob("*.log") if p.stat().st_size}
-    if actual != planned:
-        raise SystemExit(f"{suite}: missing or unexpected logs: {sorted(planned ^ actual)}")
-    if suite in focus:
-        for group in planned:
-            verify_log(group, reports / f"{group}.log")
-    if suite == "previews":
-        verify_switches(reports)
-    if suite == "startup":
-        launches = (reports/"launches.txt").read_text(encoding="utf-8").splitlines()
-        if len(launches) != 32 or sum(".OPEN_READING" in s for s in launches) != 2:
-            raise SystemExit("Expected 32 launches including two direct reading launches")
-    verified = set().union(*(selected(name) for name in planned))
-    print(f"{suite} verified {len(verified)} distinct test methods in {len(planned)} groups.")
-elif sys.argv[1] == "verify":
-    verify_log(*sys.argv[2:])
 else:
     print(",".join(packages[name.split("#", 1)[0]]+"."+name for name in groups[sys.argv[1]].split()))

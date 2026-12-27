@@ -1,58 +1,52 @@
 name: Verify Litz
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('Verify Litz · {0} · {1}', inputs.mode || 'full', github.ref_name) || github.event.pull_request.title || github.event.head_commit.message }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Verify Litz · {0} · {1}', inputs.mode, github.ref_name) || github.event.pull_request.title || github.event.head_commit.message }}
 on:
   push:
     branches: [main]
+    # A normal merge never starts a second build. Confirm a real version
+    # change below, since build.gradle.kts also contains ordinary dependencies.
+    paths: ['app/build.gradle.kts']
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
       mode:
-        description: Full verification or debug-only Android focus
+        description: Quick checks, release candidate or full regression
         type: choice
-        default: full
-        options: [full, focus_home, focus_reader, focus_workspace, focus_rss, focus_music, focus_all]
+        default: quick
+        options: [quick, candidate, full]
 permissions:
   contents: read
 concurrency:
   group: litz-verify-${{ github.ref }}-${{ inputs.mode || 'automatic' }}
   cancel-in-progress: true
 jobs:
-  plan:
+  scope:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Scope and offline checks
+    name: Quick checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
+    timeout-minutes: 5
     outputs:
-      tree: ${{ steps.route.outputs.tree }}
-      jobs: ${{ steps.route.outputs.jobs }}
-      build: ${{ steps.route.outputs.build }}
-      suites: ${{ steps.route.outputs.suites }}
+      mode: ${{ steps.select.outputs.mode }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          # The PR checkout is a merge commit. Only main needs all release tags.
-          fetch-depth: ${{ github.event_name == 'push' && '0' || github.event_name == 'pull_request' && '2' || '1' }}
+          fetch-depth: ${{ github.event_name == 'push' && 2 || 1 }}
           persist-credentials: false
-      - name: Check source, release history, selectors and routing
+      - name: Check source, privacy rules, test registry and upgrade history
         run: |
           python3 -B .github/scripts/preflight.py
           python3 -B .github/scripts/test_baseline.py -v
           bash .github/scripts/test-installed-identity.sh
-      - name: Select checks for this exact tree
-        id: route
+      - name: Select verification scope
+        id: select
         env:
-          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          MODE: ${{ inputs.mode }}
-        run: python3 -B tools/devcheck/ci.py
+          BEFORE_SHA: ${{ github.event.before }}
+          REQUESTED_MODE: ${{ inputs.mode }}
+        run: python3 -B .github/scripts/verify_mode.py
   gateway:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'gateway')
+    needs: scope
+    if: needs.scope.outputs.mode == 'candidate' || needs.scope.outputs.mode == 'full'
     name: Self-hosted service
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -94,8 +88,8 @@ jobs:
         if: always()
         run: docker compose down -v
   playback:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'playback')
+    needs: scope
+    if: needs.scope.outputs.mode == 'candidate' || needs.scope.outputs.mode == 'full'
     name: fnOS playback and relay
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -129,11 +123,9 @@ jobs:
           retention-days: 3
           overwrite: true
   build:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'build')
-    name: Android · ${{ needs.plan.outputs.build }} · compile once
-    env:
-      BUILD_KIND: ${{ needs.plan.outputs.build }}
+    needs: scope
+    if: needs.scope.outputs.mode == 'candidate' || needs.scope.outputs.mode == 'full'
+    name: Android · compile once, unit tests and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -141,7 +133,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Isolate Docker and pull the public codec fixture image
-        if: env.BUILD_KIND != 'jvm'
         run: python3 -B .github/scripts/docker_ci.py navidrome/navidrome:0.65.0
       - name: Install the Android toolchain
         run: |
@@ -175,16 +166,15 @@ jobs:
           key: litz-gradle-v1-linux-x64-jdk21-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', '**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
             litz-gradle-v1-linux-x64-jdk21-
-      - name: Compile once and run unit tests
-        run: bash .github/scripts/compile.sh
-      - name: Validate the selected device inputs
-        if: env.BUILD_KIND != 'jvm'
-        run: bash .github/scripts/package-build.sh
+      - name: Build the test pair and the unsigned public app
+        run: |
+          bash .github/scripts/compile.sh
+          bash .github/scripts/package-build.sh
       - name: Summarize JVM tests and lint
         if: always()
         run: python3 .github/scripts/build-report.py >> "$GITHUB_STEP_SUMMARY"
       - name: Publish the unsigned release for offline signing
-        if: github.event_name != 'pull_request' && env.BUILD_KIND == 'release'
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: litz-unsigned
@@ -194,7 +184,6 @@ jobs:
           retention-days: 3
           overwrite: true
       - name: Share disposable test packages with the emulator jobs
-        if: env.BUILD_KIND != 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: litz-test-input
@@ -215,13 +204,12 @@ jobs:
           retention-days: 5
           overwrite: true
   emulator:
-    needs: [plan, build]
-    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'emulator')
-    name: Android ${{ (matrix.suite == 'music17' || matrix.suite == 'focus_music' || matrix.suite == 'focus_rss') && '17' || '15' }} · ${{ matrix.suite }}
+    name: Android ${{ matrix.suite == 'music17' && '17' || '15' }} · ${{ matrix.suite }}
+    needs: [scope, build]
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.plan.outputs.suites || '[]') }}
+        suite: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '["reader","workspace","upgrade","startup","music17"]' || '["upgrade","startup"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.suite == 'music17' && 30 || 24 }}
     env:
@@ -253,32 +241,3 @@ jobs:
           if-no-files-found: warn
           retention-days: 5
           overwrite: true
-
-  result:
-    name: ${{ github.event_name == 'pull_request' && format('Litz proof v1 PR-{0} base-{1} tree-{2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.plan.outputs.tree) || 'Verify selected checks' }}
-    needs: [plan, gateway, playback, build, emulator]
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    runs-on: ubuntu-24.04
-    permissions: {}
-    timeout-minutes: 3
-    steps:
-      - name: Confirm selected checks
-        env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          results = json.loads(os.environ["RESULTS"])
-          scope = results.pop("plan")
-          if scope["result"] != "success":
-              raise SystemExit("Missing or failed plan")
-          plan = scope["outputs"]
-          selected = set(json.loads(plan["jobs"]))
-          if not selected <= results.keys() or not plan["tree"]:
-              raise SystemExit("Unrecognized plan")
-          for job, data in results.items():
-              expected = "success" if job in selected else "skipped"
-              print(job, data["result"], "expected", expected)
-              if data["result"] != expected:
-                  raise SystemExit(f"Unexpected status for {job}")
-          PY
