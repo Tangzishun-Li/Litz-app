@@ -423,6 +423,47 @@ fn rejects_wrong_schema_duplicate_names_invalid_versions_links_and_limits() {
 }
 
 #[test]
+fn discovery_dates_are_optional_read_only_calendar_dates_on_list_create_and_update() {
+    let mut value = item(1);
+    value["createdAt"] = json!("2025-12-31T23:54:00Z");
+    let local = chrono::DateTime::parse_from_rfc3339("2025-12-31T23:54:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let fallback = format!("入库 {local}");
+    assert_eq!(rows(value.clone())[0].date_label(), fallback);
+    for invalid in [
+        json!(""),
+        json!("2025-02-29"),
+        json!("2024-2-29"),
+        json!("0000-02-28"),
+        json!("2024-02-29T00:00:00Z"),
+        json!(42),
+        json!({}),
+        Value::Null,
+    ] {
+        value["discoveredOn"] = invalid;
+        assert_eq!(rows(value.clone())[0].date_label(), fallback);
+    }
+    value["discoveredOn"] = json!("2024-02-29");
+    let row = rows(value.clone()).remove(0);
+    assert_eq!(row.date_label(), "发现 2024-02-29");
+    let put = select(row);
+    assert_eq!(put.body, json!({"version":1,"selected":true}));
+    value["version"] = json!(2);
+    value["selected"] = json!(true);
+    assert_eq!(put.accepted(value).unwrap().date_label(), "发现 2024-02-29");
+    let post = create();
+    assert_eq!(post.body, json!({"repo":"Demo/Example","source":"stars"}));
+    let mut reply = created();
+    reply["discoveredOn"] = json!("2024-02-29");
+    assert_eq!(
+        post.accepted(reply).unwrap().date_label(),
+        "发现 2024-02-29"
+    );
+}
+
+#[test]
 fn narrow_wide_and_dark_layout_fit_with_long_text_and_version_comparison() {
     let ctx = egui::Context::default();
     let mut fonts = egui::FontDefinitions::default();
@@ -474,10 +515,23 @@ fn narrow_wide_and_dark_layout_fit_with_long_text_and_version_comparison() {
                 },
             );
             assert!(!out.shapes.is_empty());
+            out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "发现 2024-02-29"))
         };
         let mut board = board();
+        let mut dated = item(1);
+        dated["discoveredOn"] = json!("2024-02-29");
+        board.loaded(rows(dated));
         board.edit.as_mut().unwrap().fields.note = "合成笔记".repeat(120);
-        render(&mut board);
+        assert!(
+            render(&mut board),
+            "missing discovery date in detail at {width}"
+        );
+        let edit = board.edit.take();
+        assert!(
+            render(&mut board),
+            "missing discovery date in list at {width}"
+        );
+        board.edit = edit;
         board.loaded(rows(item(2)));
         render(&mut board);
         board.edit = None;

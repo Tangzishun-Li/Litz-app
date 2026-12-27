@@ -1,5 +1,5 @@
 use super::input;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -178,6 +178,22 @@ pub(super) struct Draft {
     pub title: String,
 }
 
+// A source's calendar date has no time zone. An optional malformed value
+// must not block access to the rest of a valid schema-1 collection.
+fn discovery_date<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> Result<Option<NaiveDate>, D::Error> {
+    let value = Value::deserialize(data)?;
+    Ok(value.as_str().and_then(|raw| {
+        if raw.len() != 10 || raw.starts_with("0000") {
+            return None;
+        }
+        NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+            .ok()
+            .filter(|day| day.to_string() == raw)
+    }))
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::pages::blog) struct Topic {
@@ -186,8 +202,9 @@ pub(in crate::pages::blog) struct Topic {
     pub repo: String,
     url: String,
     pub(super) source: Source,
-    #[serde(rename = "createdAt")]
-    _created_at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
+    #[serde(default, deserialize_with = "discovery_date")]
+    discovered_on: Option<NaiveDate>,
     pub updated_at: DateTime<Utc>,
     #[serde(flatten)]
     pub(super) fields: Fields,
@@ -196,6 +213,16 @@ pub(in crate::pages::blog) struct Topic {
 }
 
 impl Topic {
+    pub(super) fn date_label(&self) -> String {
+        match self.discovered_on {
+            Some(day) => format!("发现 {day}"),
+            None => format!(
+                "入库 {}",
+                self.created_at.with_timezone(&Local).date_naive()
+            ),
+        }
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         if self.id.get_version_num() != 4
             || self.id.get_variant() != uuid::Variant::RFC4122
