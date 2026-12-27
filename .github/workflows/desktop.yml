@@ -5,7 +5,17 @@ on:
     paths:
       - 'desktop/**'
       - 'selfhost/sync/**'
+      - 'selfhost/qa/monitor-sample.fixture'
+      - 'app/src/androidTest/assets/monitor-sample.json'
+      - 'app/src/androidTest/assets/ops-sample.json'
+      - 'app/src/androidTest/assets/release-v1.json'
       - '.github/workflows/desktop.yml'
+      - 'tools/devcheck/desktop_plan.py'
+      - 'tools/devcheck/test_desktop_plan.py'
+      - '.cargo/**'
+      - 'Cargo.*'
+      - 'rust-toolchain*'
+      - '.gitattributes'
       - 'docs/brand/Litz.png'
       - 'macos/Tools/Icon.swift'
       - 'app/src/main/res/font/lxgw_wenkai_regular.ttf'
@@ -23,28 +33,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.plan.outputs.scope }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          sparse-checkout: tools/devcheck
+          persist-credentials: false
+      - name: Check desktop inputs against the PR merge base
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B tools/devcheck/desktop_plan.py
+
   native:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: plan
+    # Manual verification always builds both targets at the selected revision.
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch' ||
+          (needs.plan.result == 'success' && needs.plan.outputs.scope != 'none')) }}
     name: ${{ matrix.label }} · Rust tests, bundle, launch and navigation
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: Windows-x64
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            python: python
-          - label: macOS-arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            python: python3
-    runs-on: ${{ matrix.runner }}
+        label: ${{ fromJSON(needs.plan.outputs.scope == 'windows' && '["Windows-x64"]' || '["Windows-x64","macOS-arm64"]') }}
+    runs-on: ${{ matrix.label == 'Windows-x64' && 'windows-2025' || 'macos-15' }}
     timeout-minutes: 50
     defaults:
       run:
         shell: bash
         working-directory: desktop
     env:
+      DESKTOP_TARGET: ${{ matrix.label == 'Windows-x64' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}
+      DESKTOP_PYTHON: ${{ matrix.label == 'Windows-x64' && 'python' || 'python3' }}
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: never
       CARGO_NET_RETRY: '5'
@@ -63,17 +90,17 @@ jobs:
         run: |
           rustc -vV
           cargo -V
-          ${{ matrix.python }} -V
-          cargo fetch --locked --target ${{ matrix.target }}
+          "$DESKTOP_PYTHON" -V
+          cargo fetch --locked --target "$DESKTOP_TARGET"
           cargo fmt --check
       - name: Exercise native modules and the isolated sync relay
         run: |
-          ${{ matrix.python }} -B -m unittest discover -s ../selfhost/sync -p test_relay.py
+          "$DESKTOP_PYTHON" -B -m unittest discover -s ../selfhost/sync -p test_relay.py
           cargo test --release --locked --offline
       - name: Package and launch both standard and compact workspaces
         run: |
           cargo build --release --locked --offline
-          ${{ matrix.python }} -B tools/package.py --target ${{ matrix.target }}
+          "$DESKTOP_PYTHON" -B tools/package.py --target "$DESKTOP_TARGET"
       - name: Retain synthetic window captures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
