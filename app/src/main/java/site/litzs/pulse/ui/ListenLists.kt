@@ -307,10 +307,10 @@ internal fun PhoneMixes(close:()->Unit,play:(List<Track>,Track?)->Unit) {
                 Row(Modifier.fillMaxWidth().clickable{target=m}.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
                     Badge(Mark.LIBRARY,Tide,SoftSea,42.dp)
                     Column(Modifier.weight(1f).padding(start=9.dp)) {
-                        Strong(m.title,17);Small((if(m.pinned)"已收藏 · " else "")+m.size+" 项")
+                        Strong(m.title,17);Small((if(m.pinned)"已置顶 · " else "")+m.size+" 项")
                     }
                     IconButton({scope.launch {try {ListeningLibrary.pin(c,m)}catch(e:MixConflict){error=issueText(e)}}}){
-                        Glyph(Mark.HEART,if(m.pinned)Copper else Quiet,19.dp,if(m.pinned)"取消收藏歌单" else "收藏歌单")
+                        Glyph(Mark.PIN,if(m.pinned)Copper else Quiet,19.dp,if(m.pinned)"取消置顶歌单" else "置顶歌单")
                     }
                     IconButton({deleting=m}){Glyph(Mark.CLOSE,Quiet,17.dp,"移除歌单")}
                 }
@@ -369,12 +369,7 @@ internal fun TrackSheet(original:Track,close:()->Unit,artistPlay:PlaySelection?=
             finally {copying=false}
         }
     }
-    LibrarySheet("歌曲详情",close,when {
-        available->"手机已保存离线副本"
-        t.onNas->"飞牛曲库 · 需要连接"
-        t.phoneAudio->"手机文件 · 使用系统授权"
-        else->"在线版本 · 需要网络"
-    }) {
+    LibrarySheet("歌曲详情",close) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Cover(t,68.dp)
@@ -385,14 +380,7 @@ internal fun TrackSheet(original:Track,close:()->Unit,artistPlay:PlaySelection?=
                     if(meta.isNotBlank())Small(meta,lines=3)
                     Small(listOf(t.length,if(t.bytes>0)audioBytes(t.bytes) else "").filter {it.isNotBlank()}.joinToString(" · "),Tide)
                 }
-                IconButton(favorite::toggle, Modifier.semantics {
-                    stateDescription = favorite.description
-                    if (favorite.readOnly) contentDescription = favorite.action
-                }, enabled = favorite.enabled) {
-                    if (favorite.readOnly) CloudHeart(23.dp)
-                    else Glyph(Mark.HEART, if (favorite.liked) Copper else Quiet, 21.dp,
-                        if (favorite.liked) "取消喜欢" else "喜欢")
-                }
+                PlayerFavoriteButton(favorite)
             }
             PlayActions(t,{close();play()},close)
             val playingFormat by LitzPlayer.format.collectAsState()
@@ -412,15 +400,12 @@ internal fun TrackSheet(original:Track,close:()->Unit,artistPlay:PlaySelection?=
                 t.pressing.number.takeIf { it.isNotBlank() }?.let { "第 "+it+" 首" })
             if(credits.isNotEmpty())Small(credits.joinToString("  ·  "),lines=3)
             CollectionButtons(t)
-            if (favorite.readOnly && favorite.local) {
-                Shortcut(Mark.BOOKMARK, "移出本机收藏", "保留网易云红心", click = favorite.changeLocal)
-            }
-            Shortcut(Mark.EDIT,"整理歌曲资料","校对歌名、专辑和封面，保留原文件"){editingLabels=true}
+            Shortcut(Mark.EDIT,"整理歌曲资料"){editingLabels=true}
             if(issue.isNotBlank())Small(issue,Tide,lines=3)
-            Shortcut(Mark.LIBRARY,"加入手机歌单","保留来源，移动设备上的歌曲不会上传"){save=true}
+            Shortcut(Mark.LIBRARY,"加入手机歌单"){save=true}
             if(t.onNas || t.phoneAudio) {
-                if(available)Shortcut(Mark.CLOSE,"清除手机副本","保留原文件、喜欢与歌单",Copper,SoftOrange){delete=true}
-                else if(!copying)Shortcut(Mark.FOLDER,"保存到手机","仅保存有权使用的个人音频，优先离线播放"){
+                if(available)Shortcut(Mark.CLOSE,"清除手机副本",tint=Copper,fill=SoftOrange){delete=true}
+                else if(!copying)Shortcut(Mark.FOLDER,"保存到手机"){
                     work { PhoneAudio.save(c,t){issue="已保存 "+audioBytes(it)};issue="已可离线播放" }
                 }
                 if(copying)TextButton({job?.cancel()}){Text("停止")}
@@ -439,7 +424,7 @@ internal fun TrackSheet(original:Track,close:()->Unit,artistPlay:PlaySelection?=
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                         listOf("0 时","6 时","12 时","18 时","24 时").forEach {Small(it)}
                     }
-                    Small("今天 "+heardText(h.hours.sum())+"  ·  仅记录实际播放时间")
+                    Small("今天 "+heardText(h.hours.sum()))
                 }
             }
         }
@@ -738,7 +723,7 @@ internal fun ListeningShelf(initial:MusicView,close:()->Unit,play:(List<Track>,T
     LaunchedEffect(view,term){state.scrollToItem(0)}
     LibrarySheet("我的音乐",close,"手机资料库 · "+songs.size+" 首") {
         LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            items(MusicView.entries,key={it.name}) {option->
+            items(MusicView.entries.filter { it != MusicView.FAVORITES || initial == it },key={it.name}) {option->
                 FilterChip(view==option,{view=option;term=""},label={Text(option.title)})
             }
         }
@@ -753,7 +738,7 @@ internal fun ListeningShelf(initial:MusicView,close:()->Unit,play:(List<Track>,T
         if(songs.isEmpty())Notice(when(view){
             MusicView.COPIED->"打开手机或飞牛的歌曲详情，点「保存到手机」后会出现在这里。"
             MusicView.LOCAL->"在「文件夹与空间」授权文件夹。原件始终由你保管。"
-            MusicView.FAVORITES->"点播放页或详情里的心形按钮，收藏喜欢的歌曲。"
+            MusicView.FAVORITES->"没有旧版记录"
             else->"这里暂时没有匹配曲目。"
         })
         LazyColumn(Modifier.weight(1f),state=state) {

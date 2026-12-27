@@ -51,7 +51,7 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
         val compact = scale > 1.3f || maxWidth < (185 * scale + 124).dp
         val brief = maxWidth < (152 * scale + 119).dp
         val tiny = maxWidth < (143 * scale + 98).dp
-        val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
+        val titles = listOf("在线发现", "旧版在线记录", "入库任务", "已写入")
         Row(Modifier.fillMaxWidth().padding(start = if (compact) 8.dp else 16.dp, end = 8.dp)
             .heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {
             if (tab < 4) {
@@ -113,6 +113,8 @@ internal fun MusicManagement(doors: MusicDoors, openReport: () -> Unit, close: (
                 ListeningLink(Mark.LIBRARY, "导入 M3U 歌单") { open(doors.importMix) }
                 ListeningLink(Mark.DEVICE, "手机文件") { open { doors.library(MusicView.LOCAL) } }
                 ListeningLink(Mark.COPY, "离线副本") { open { doors.library(MusicView.COPIED) } }
+                ListeningLink(Mark.CLOCK, "旧版手机记录") { open { doors.library(MusicView.FAVORITES) } }
+                if (doors.online) ListeningLink(Mark.CLOCK, "旧版在线记录") { open { doors.choose(1) } }
             } else {
                 ListeningLink(Mark.SETTINGS, "音乐设置") { open(doors.settings) }
                 ListeningLink(Mark.GRID, "编辑音乐首页") { panel = DeskPanel.LAYOUT }
@@ -127,7 +129,6 @@ internal fun MusicManagement(doors: MusicDoors, openReport: () -> Unit, close: (
                 if (doors.online) {
                     Section("在线服务")
                     ListeningLink(Mark.SEARCH, "在线发现") { open { doors.choose(0) } }
-                    ListeningLink(Mark.HEART, "服务器收藏") { open { doors.choose(1) } }
                     ListeningLink(Mark.NOTE, "服务器歌单") { open { doors.remote(false) } }
                     ListeningLink(Mark.SEND, "入库任务") { open { doors.choose(2) } }
                     ListeningLink(Mark.DONE, "已写入") { open { doors.choose(3) } }
@@ -259,7 +260,7 @@ internal fun MusicHome(
         contentPadding = PaddingValues(top = 3.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item("listening") {
-            ListeningFront(route, doors) { doors.search(MusicOrigin.ALL) }
+            ListeningFront(doors) { doors.search(MusicOrigin.ALL) }
         }
         if (issue.isNotEmpty()) item("error") { Box(Modifier.padding(horizontal = 18.dp)) { Notice(issue, true) } }
         val sections = plan.order.filterNot(plan.hidden::contains)
@@ -399,13 +400,13 @@ private fun SavedCollection(snap: MusicHomeSnapshot, close: () -> Unit, openMix:
     val saved = remember(snap, query) {
         snap.saved.filter { it.title.contains(query, true) || it.cover.artist.contains(query, true) }
     }
-    val liked = "本机收藏".contains(query, true) || "我喜欢".contains(query, true)
-    LibrarySheet("查找收藏", close, "在本机查找，包括已隐藏的分区") {
+    val liked = NETEASE_FAVORITES.contains(query, true) || "我喜欢".contains(query, true)
+    LibrarySheet("查找收藏", close) {
         OutlinedTextField(term, { term = it.take(80) }, Modifier.fillMaxWidth().testTag("saved-filter"),
-            placeholder = { Text("本机收藏、歌单、专辑或歌手") }, shape = Corners, singleLine = true)
+            placeholder = { Text("网易云收藏、歌单、专辑或歌手") }, shape = Corners, singleLine = true)
         LazyColumn(Modifier.weight(1f).testTag("saved-results"), contentPadding = PaddingValues(vertical = 10.dp)) {
             if (liked) item {
-                SavedRow("本机收藏", snap.liked.toString() + " 首", snap.likesCover, false, likes)
+                ListeningLink(Mark.HEART, NETEASE_FAVORITES, likes)
             }
             if (mixes.isNotEmpty()) {
                 item { Caption("手机歌单  ·  " + mixes.size, Tide, Modifier.padding(vertical = 8.dp)) }
@@ -449,7 +450,7 @@ internal fun SavedFinder(close: () -> Unit, play: PlaySelection, pairing: Pairin
     }
     val loaded = snap
     if (loaded == null) {
-        LibrarySheet("查找收藏", close, "在本机查找，包括已隐藏的分区") {
+        LibrarySheet("查找收藏", close) {
             if (issue.isNotBlank()) {
                 Notice(issue, true)
                 TextButton({ issue = ""; attempt++ }, Modifier.heightIn(min = 48.dp)) { Text("重试") }

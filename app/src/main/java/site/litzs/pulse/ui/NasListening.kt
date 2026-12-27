@@ -175,7 +175,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     }
     var redirected by remember(address,version) { mutableStateOf<Pair<String,NasPage>?>(null) }
     fun select(value:NasProfile?) {
-        val old=trail.read(value?.identity.orEmpty())
+        val old=trail.read(value?.identity.orEmpty()).takeUnless { it.section==NasList.FAVORITES } ?: NasRoutePage()
         section=old.section
         detail=old.group
         artist=old.artist
@@ -372,7 +372,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     }
     if(scanning && p!=null)NasCollection(p,content?.tracks.orEmpty()){scanning=false}
     savingList?.let {tracks->SaveMix(tracks,{savingList=null}){m->savingList=null;message="已复制到「"+m.title+"」"}}
-    if(p!=null)menu?.let {song->NasTrackActions(p,song,section==NasList.FAVORITES && group==null,
+    if(p!=null)menu?.let {song->NasTrackActions(p,song,
         close={menu=null},done={msg->message=msg;menu=null},pairing=pairing)}
 }
 
@@ -510,7 +510,7 @@ private fun DirectOrRelay(p:NasProfile) {
         }
     } else Small("分别保存家庭直连和服务器中转后，可选择固定通道或自动切换。",lines=2)
     if(p.mode==NasRoute.HOME)BookSwitch("允许修改飞牛曲库",edits,
-        "仅在直连时可主动加星和加入自己的歌单。每次修改单独确认，不删除音频。") {
+        "仅在家庭直连时可添加到自己的歌单，每次修改需确认。") {
         MusicRoutes.allowEdits(c,p,it);edits=it
     }
     if(issue.isNotBlank())Notice(issue,true)
@@ -521,7 +521,7 @@ private fun DirectOrRelay(p:NasProfile) {
 }
 
 @Composable
-private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,done:(String)->Unit,pairing:Pairing?=null) {
+private fun NasTrackActions(p:NasProfile,t:Track,close:()->Unit,done:(String)->Unit,pairing:Pairing?=null) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val allow=MusicRoutes.editAllowed(c,p)
@@ -547,14 +547,12 @@ private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,
             Small(t.subtitle+"  ·  "+t.length,lines=3)
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Notice(error,true)
-            Shortcut(Mark.FOLDER,"歌曲详情与离线","喜欢、手机歌单和听歌记录"){details=true}
-            Shortcut(Mark.PLAY,"下一首播","紧接当前歌曲播放"){done(LitzPlayer.queueNext(c,t).hint)}
-            Shortcut(Mark.ADD,"加到队尾","保留现有播放位置"){done(LitzPlayer.append(c,listOf(t)).hint)}
+            Shortcut(Mark.FOLDER,"歌曲详情与离线"){details=true}
+            Shortcut(Mark.PLAY,"下一首播"){done(LitzPlayer.queueNext(c,t).hint)}
+            Shortcut(Mark.ADD,"加到队尾"){done(LitzPlayer.append(c,listOf(t)).hint)}
             if(allow) {
-                val label=if(starred)"从飞牛喜欢中移除" else "加入飞牛喜欢"
-                Shortcut(Mark.BOOKMARK,label,"直接更改当前飞牛音乐账号的星标"){list=null;confirm=label}
                 if(p.account.isNotBlank()) {
-                    Shortcut(Mark.LIBRARY,"加入自己的飞牛歌单","只显示账号拥有的歌单") {
+                    Shortcut(Mark.LIBRARY,"加入自己的飞牛歌单") {
                         run { owned=NasMusic(p).browse(NasList.PLAYLISTS,0).groups.filter {it.by==p.account} }
                     }
                     if(owned?.isEmpty()==true)Small("没有当前账号拥有的可写歌单")
@@ -568,10 +566,11 @@ private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,
     if(confirm.isNotBlank())AlertDialog(onDismissRequest={confirm=""},title={Text(confirm+"？")},
         text={Text("将修改飞牛上的「"+t.name+"」记录，手机歌单保持原样。")},
         confirmButton={TextButton({
-            val target=list;confirm=""
+            val target=list ?: return@TextButton
+            confirm=""
             run {
                 val api=NasMusic(p)
-                if(target!=null)api.addToOwnedPlaylist(c,t,target) else api.star(c,t,!starred)
+                api.addToOwnedPlaylist(c,t,target)
                 done("飞牛已确认修改")
             }
         },enabled=!busy){Text("确认修改")}},dismissButton={TextButton({confirm=""}){Text("取消")}})

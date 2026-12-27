@@ -226,7 +226,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         val position = rows.indexOfFirst { it === first }.takeIf { it >= 0 }
             ?: rows.indexOfFirst { it.key == first?.key }
         if (first != null && position < 0) {
-            issue = "收藏已更新，请重新选择歌曲"
+            issue = "列表已更新，请重新选择歌曲"
             return
         }
         val queueRows = cloudPlayback(rows, copies)
@@ -321,8 +321,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                         }
                     "pause" -> "已暂停领取，正在下载的任务允许完成"
                     "resume" -> "已恢复任务领取"
-                    "save" -> "已收藏"
-                    "forget" -> "已取消收藏"
                     "cancel" -> "已撤销任务"
                     else -> if(number>0)"已重新排队 "+number+" 首" else "这批任务已经处理，无需重复提交"
                 }
@@ -521,8 +519,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                     PanelBox(color=SoftSea,pad=15) {
                         Strong(when {paused->"已暂停接新任务";!connected->"等待飞牛上线";else->"接收端已连接"},17,Tide)
                         Small("待领取 "+waiting+"  ·  处理中 "+activeJobs+"  ·  本页失败 "+failed.size)
-                        Small(if(paused)"暂停期间已领取的任务仍会完成。"
-                            else if(InboxMonitor.enabled(c))"写入后自动等待索引。多个版本由你选择。" else "断开后保留任务。已写入的歌曲可单独核对曲库。",lines=2)
+                        if (paused && activeJobs > 0) Small("暂停前已领取的任务仍会完成。")
                         if(failed.isNotEmpty()) {
                             if(failed.any {it.detail=="storage"})Small("请先检查飞牛剩余空间和音乐目录写权限。",Copper)
                             TextButton(onClick={retry=failed.map {it.key}.distinct()},enabled=!busy){Text("重试本页失败任务")}
@@ -576,21 +573,11 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                         val title =
                             when (tab) {
                                 0 -> if (tried || detail != null) "没有找到可用结果" else "从喜欢的作品开始"
-                                1 -> "暂无匹配收藏"
+                                1 -> "暂无匹配记录"
                                 2 -> "暂无排队任务"
                                 else -> "没有匹配的入库记录"
                             }
                         Strong(title, 17)
-                        Spacer(Modifier.height(7.dp))
-                        Small(
-                            when (tab) {
-                                0 -> "点曲目播放，点菜单收藏、加入歌单或交给飞牛。加号可选本地音频。在线可播放范围由来源决定。"
-                                1 -> "在单曲、专辑或歌单的菜单中选择收藏。"
-                                2 -> "飞牛离线时服务器保留任务，重新连接后继续。"
-                                else -> "这里显示接收端确认写入本地曲库的记录。"
-                            },
-                            lines = 5,
-                        )
                     }
                 }
             if (tab in 0..1 && displayed.any { it.song })
@@ -605,9 +592,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                             else emptySet()
                     }
                 }
-            if(tab==3 && displayed.isNotEmpty())item {
-                Small("点未关联曲目核对索引。已关联的直接从飞牛播放，菜单里也能打开原在线版本。",lines=3)
-            }
             if(tab==3 && displayed.any {it.key in links})item {
                 FilledTonalButton({play(displayed.mapNotNull {links[it.key]})}){Text("播放本页已关联歌曲")}
             }
@@ -619,8 +603,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                         Glyph(Mark.PLAY,Tide,17.dp)
                         Text(if (selection.isEmpty()) "  播放本页" else "  播放所选")
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Small("点歌名播放，点右侧菜单管理")
                 }
             }
             items(displayed, key = { it.key }) { t ->
@@ -676,6 +658,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                             }
                         if (text.isNotEmpty())
                             Small(text, if (t.state == "failed") Copper else Tide, lines = 1)
+                        val companionIssue = t.companionIssue
+                        if (companionIssue.isNotBlank()) Small(companionIssue, Copper, lines = 2)
                         val quality = t.qualitySummary
                         if (quality.isNotBlank())
                             Small(
@@ -887,6 +871,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                     Column(Modifier.weight(1f)) {
                         Strong(t.name, 18, lines = 2)
                         Small(t.subtitle)
+                        val companionIssue = t.companionIssue
+                        if (companionIssue.isNotBlank()) Small(companionIssue, Copper, lines = 2)
                         val quality = t.qualitySummary
                         if (quality.isNotBlank()) Small(quality, Tide, lines = 3)
                     }
@@ -906,7 +892,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                         if (copies?.match(t) != null) Small("原在线版本", Tide)
                     }
                     PlayActions(t, { play(displayed.ifEmpty { listOf(t) },t) }) { expanded=null }
-                    TextButton({trackInfo=t;expanded=null}){Text("详情、喜欢与手机歌单")}
+                    TextButton({trackInfo=t;expanded=null}){Text("歌曲详情")}
                     FilledTonalButton(
                         onClick = {
                             expanded = null
@@ -950,14 +936,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                         Text("重试下载")
                     }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            expanded = null
-                            one(if (tab == 1) "forget" else "save", t)
-                        }
-                    ) {
-                        Text(if (tab == 1) "取消收藏" else "收藏")
-                    }
                     if (t.state in setOf("failed", "waiting"))
                         TextButton(
                             onClick = {
@@ -1003,7 +981,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     if(files)MusicFolders {files=false}
     mine?.let {category->ListeningShelf(category,{mine=null},::play,pairing=p)}
     if(phoneMixes)PhoneMixes({phoneMixes=false},::play)
-    if(savedFinder) SavedFinder({ savedFinder=false }, ::play, pairing = p) { savedFinder=false; mine=MusicView.FAVORITES }
+    if(savedFinder) SavedFinder({ savedFinder=false }, ::play, pairing = p) { savedFinder=false; doors.cloudLikes() }
     if(listeningReport) ListeningReportSheet { listeningReport=false }
     trackInfo?.let {t->TrackSheet(t,{trackInfo=null},artistPlay=::play,pairing=p){play(listOf(t),t)}}
     if(finder)MusicFinder(p,{finder=false},play=::play)

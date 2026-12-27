@@ -137,7 +137,7 @@ internal fun NeteaseAuthorization(
                             TextButton({ clear(); error = "" }) { Text("清除并重选") }
                         }
                     }
-                    else -> Small("旧服务仍可在服务器本机扫码登录，公开歌单和本机收藏可继续使用。", lines = 4)
+                    else -> Small("旧服务仍可在服务器本机扫码登录，公开歌单仍可使用。", lines = 4)
                 }
                 if (error.isNotEmpty()) Text(error, color = Copper)
             }

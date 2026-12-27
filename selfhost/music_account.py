@@ -1,4 +1,5 @@
 """Read-only playlist snapshots. Credential changes use a separate signed path."""
+import hashlib
 import re
 import secrets
 import threading
@@ -158,6 +159,19 @@ class AccountPlaylists:
             # No attempt to inspect administrative cookies or to infer an identity.
             return {"items": [self.safe(i) for i in items], "limit": self.LISTS,
                     "state": "ready" if items else "empty_or_signed_out"}
+        if op == "song":
+            # The paired phone can open the provider's own song page on a tap.
+            # Do not accept an ID or URL from a client or expose the full stored item.
+            check(set(data) == fields | {"key", "scope"} and scope and data["scope"] == scope,
+                  409, "playlist_expired")
+            key = data["key"]
+            check(isinstance(key, str) and re.fullmatch("[0-9a-f]{24}", key))
+            song = owner.track(key)
+            sid = song.get("id")
+            check(song.get("kind") == "song" and song.get("source") == "netease"
+                  and isinstance(sid, str) and re.fullmatch("[1-9][0-9]{0,18}", sid)
+                  and hashlib.sha256(("song|netease|" + sid).encode()).hexdigest()[:24] == key)
+            return {"key": key, "songId": sid, "scope": scope}
         if op == "more":
             check(set(data) == fields | {"cursor", "offset"})
             token, offset = data["cursor"], data["offset"]

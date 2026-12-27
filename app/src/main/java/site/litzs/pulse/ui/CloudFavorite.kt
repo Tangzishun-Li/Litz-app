@@ -1,47 +1,86 @@
 package site.litzs.pulse.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
-import android.os.Handler
-import android.os.Looper
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
-internal const val CLOUD_HEART_HINT =
-    "已在网易云「我喜欢的音乐」中。网易云红心由网易云账号管理、本应用只读；本机收藏本机写入，开启收藏同步后匹配项可跨设备同步，取消本机收藏不会改动它。"
-
 internal class CloudFavorite(
-    val readOnly: Boolean,
-    val local: Boolean,
+    val liked: Boolean,
+    val available: Boolean,
     val enabled: Boolean,
-    val changeLocal: () -> Unit,
-    private val explain: () -> Unit,
-    val offline: Boolean = false,
-    val failed: Boolean = false,
-    val retry: (() -> Unit)? = null,
+    private val open: () -> Unit,
 ) {
-    val liked get() = readOnly || local
-    val description get() = if (readOnly) "网易云红心" else "本机收藏"
-    val action get() = when {
-        readOnly -> "已在网易云红心"
-        local -> "移出本机收藏"
-        else -> "加入本机收藏"
-    }
-    val statusNote get() = when {
-        failed -> "保存本机收藏失败（本机写入未完成；开启收藏同步后匹配项可跨设备；网易云红心只读（网易云红心不变））；请重试。"
-        offline -> "离线或核对失败：显示上次核对的网易云红心（只读）；本机收藏本机写入并可离线使用；开启收藏同步后匹配项可跨设备。重试只重新核对红心。"
-        readOnly -> "写入位置：网易云账号「我喜欢的音乐」（本应用只读，取消请在网易云操作）；本机收藏本机写入，开启收藏同步后匹配项可跨设备同步；取消不影响网易云红心。"
-        else -> "写入位置：本机收藏库（本机写入，离线可用）；开启收藏同步后，匹配的收藏记录可跨设备同步；网易云红心仍只读且不会改动。"
-    }
+    val description get() = if (liked) "已收藏" else "未收藏"
+    val action get() = if (liked) "已在网易云收藏" else "去网易云收藏"
+    fun toggle() { if (available && enabled) open() }
+}
 
-    fun toggle() {
-        if (!enabled) return
-        if (readOnly) {
-            if (offline) retry?.invoke() else explain()
-        } else changeLocal()
+/** Only a direct tap may launch a song. Refresh the bound account once on return. */
+@Composable
+internal fun rememberNeteaseSong(
+    api: AccountLibrary?, target: String? = null, onReturn: (() -> Unit)? = null,
+): Pair<Boolean, (String) -> Unit> {
+    val c = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var opening by remember(api) { mutableStateOf(false) }
+    // A rotation while the provider is foreground must not lose the one return
+    // refresh. Save only an opaque, process-local generation marker.
+    var pending by rememberSaveable(api) { mutableStateOf<String?>(null) }
+    val current by rememberUpdatedState(target)
+    val active by rememberUpdatedState(api)
+    val refresh by rememberUpdatedState(onReturn)
+    fun notice(message: String) {
+        if (api === active && Part.MUSIC.enabled(c) && owner.lifecycle.currentState == Lifecycle.State.RESUMED)
+            Toast.makeText(c, message, Toast.LENGTH_SHORT).show()
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val marker = pending
+        pending = null
+        if (api != null && marker != null && Part.MUSIC.enabled(c)) {
+            scope.launch {
+                try {
+                    val ticket = api.cache.ticket()
+                    if (api.cache.returnMarker(ticket) != marker) return@launch
+                    if (refresh != null) refresh?.invoke() else api.syncHearts(force = true)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { notice("收藏刷新失败，请稍后重试") }
+            }
+        }
+    }
+    fun openSong(key: String) {
+        if (api == null || opening || !Part.MUSIC.enabled(c)) return
+        opening = true
+        scope.launch {
+            try {
+                val ticket = api.cache.ticket()
+                val url = api.songPage(key)
+                ensureActive()
+                api.cache.verify(ticket)
+                if (active !== api || current != target || !Part.MUSIC.enabled(c) ||
+                    owner.lifecycle.currentState != Lifecycle.State.RESUMED) return@launch
+                pending = api.cache.returnMarker(ticket)
+                c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: CancellationException) { throw e }
+            catch (_: NeteaseLoginRequired) {
+                notice("请先授权网易云或更新音乐服务")
+            } catch (e: Exception) {
+                pending = null
+                notice(if (e is PulseServiceError && e.message.orEmpty().contains("HTTP 404"))
+                    "请更新音乐服务后再试" else "暂时无法打开歌曲，请在网易云中管理收藏")
+            } finally { opening = false }
+        }
+    }
+    return (!opening && api != null) to ::openSong
 }
 
 /** Use a provider key or exactly one verified NAS link. Display names are not identities. */
@@ -72,7 +111,6 @@ internal fun rememberCloudFavorite(
     val route by ServiceProfile.revision.collectAsStateWithLifecycle()
     val nas by NasAccess.changes.collectAsStateWithLifecycle()
     val links by DownloadReview.revision.collectAsStateWithLifecycle()
-    val catalog by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
     val api = account ?: remember(pairing, route) {
         if (Seoul.supports(pairing)) AccountLibrary(app, pairing) else null
     }
@@ -95,81 +133,12 @@ internal fun rememberCloudFavorite(
     val key = remember(track.key, track.source, track.kind, track.document, pointers) {
         track.cloudSongKey(pointers)
     }
-    var syncOffline by remember(api, key) { mutableStateOf(false) }
-    var syncTick by remember(api, key) { mutableIntStateOf(0) }
-    // Reuse an in-flight sync while skipping songs. There is no per-track HTTP request.
-    LaunchedEffect(api, key != null, syncTick) {
-        if (key != null && api != null) {
-            syncOffline = try {
-                api.syncHearts()
-                false
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                true
-            }
-        }
+    LaunchedEffect(api, key != null) {
+        if (key != null && api != null) api.refreshHeartsQuietly()
     }
     val hearts = api?.cache?.hearts?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val cloud = key != null && key in hearts
-    var liked by remember(track.key) { mutableStateOf<Boolean?>(null) }
-    var saving by remember(track.key) { mutableStateOf(false) }
-    var failed by remember(track.key) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(track.key, catalog, saving) {
-        if (!saving) liked = try {
-            ListeningLibrary.lookup(app, track.key)?.liked == true
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
+    val (ready, open) = rememberNeteaseSong(api, key)
+    return CloudFavorite(key != null && key in hearts, key != null && api != null, ready) {
+        if (key != null) open(key)
     }
-    val currentKey by rememberUpdatedState(track.key)
-    fun notice(text: String) {
-        runCatching {
-            val show = Runnable {
-                if (!scope.isActive || currentKey != track.key || !Part.MUSIC.enabled(app)) return@Runnable
-                runCatching { Toast.makeText(app, text, Toast.LENGTH_SHORT).show() }
-            }
-            val main = Looper.getMainLooper()
-            if (Looper.myLooper() == main) show.run()
-            else Handler(main).post(show)
-        }
-    }
-    fun changeLocal() {
-        val previous = liked
-        if (previous != null && !saving && Part.MUSIC.enabled(app)) {
-            saving = true
-            failed = false
-            scope.launch {
-                val saved = try {
-                    ListeningLibrary.like(app, track, !previous)
-                    true
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
-                    false
-                }
-                finally { saving = false }
-                if (saved) {
-                    liked = !previous
-                    failed = false
-                    notice(
-                        if (!previous) "已加入本机收藏（本机写入，离线可用；开启收藏同步后匹配项可跨设备；网易云红心只读且不改）"
-                        else "已移出本机收藏（本机写入；开启收藏同步后匹配项可跨设备；网易云红心只读且不变）",
-                    )
-                } else {
-                    failed = true
-                    notice("保存本机收藏时出错，请重试（仅重试本机收藏）")
-                }
-            }
-        }
-    }
-    return CloudFavorite(
-        cloud, liked == true, !saving && (cloud || liked != null),
-        changeLocal = { changeLocal() },
-        explain = { notice(CLOUD_HEART_HINT) },
-        offline = syncOffline,
-        failed = failed,
-        retry = {
-            if (failed) changeLocal() else syncTick++
-        },
-    )
 }

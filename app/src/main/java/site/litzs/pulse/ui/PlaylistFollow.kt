@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import site.litzs.pulse.data.CLOUD_SCOPE
 import site.litzs.pulse.data.AccountCard
 import site.litzs.pulse.data.AccountLibrary
 import site.litzs.pulse.data.FollowState
@@ -57,6 +58,7 @@ internal fun PlaylistFollow(
         var expanded by remember { mutableStateOf(false) }
         var ending by remember { mutableStateOf(false) }
         var confirming by remember { mutableStateOf(false) }
+        var startMirror by remember { mutableStateOf<FollowState?>(null) }
         var watching by remember { mutableStateOf(false) }
         var pairCode by remember { mutableStateOf<LinkCode?>(null) }
 
@@ -64,6 +66,9 @@ internal fun PlaylistFollow(
         // initial effect is read-only, including after a configuration change.
         fun perform(op: String) {
             if (busy) return
+            val consent = startMirror
+            if (op == "mirror" && (consent == null || consent.revision != info?.revision)) return
+            startMirror = null
             val revision = info?.revision
             val proof = if (op == "repair") info?.audit?.proof else null
             confirming = false
@@ -72,16 +77,19 @@ internal fun PlaylistFollow(
             ending = false
             scope.launch {
                 try {
-                    val result = api.follow(card, op, revision, proof)
+                    val result = if (op == "mirror") api.mirror(card, requireNotNull(consent))
+                        else api.follow(card, op, revision, proof)
                     ensureActive()
                     info = result
+                    if (op == "mirror") expanded = result.issue.isNotEmpty() || !result.mirroring
                     if (op == "scan" && expanded) watching = true
-                    if (op in setOf("repair", "check") && result.issue.isEmpty() && result.added > 0) queued()
+                    if (op in setOf("mirror", "repair", "check") && result.issue.isEmpty() && result.added > 0) queued()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     info = null
                     problem = syncError(e)
+                    if (op == "mirror") expanded = true
                 } finally {
                     busy = false
                 }
@@ -118,14 +126,48 @@ internal fun PlaylistFollow(
         val active = result?.state == "active"
         val paused = result?.state == "paused"
         val catalog = result?.catalog
+        val modern = result?.mirrorSupported == true && card.scope?.matches(CLOUD_SCOPE) == true
+        // Progress reads only. The paired receiver can finish without this screen.
+        LaunchedEffect(result?.revision, result?.preparing, busy, expanded) {
+            if (result == null || !result.preparing || busy || expanded || !active || result.queuePaused)
+                return@LaunchedEffect
+            repeat(30) {
+                delay(6000)
+                val next = try {
+                    api.follow(card)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { return@LaunchedEffect }
+                ensureActive()
+                if (busy || expanded || info?.revision != result.revision) return@LaunchedEffect
+                info = next
+                if (!next.preparing || next.revision != result.revision) {
+                    if (next.mirroring && next.added > 0) queued()
+                    return@LaunchedEffect
+                }
+            }
+        }
         val audit = result?.audit
         val canScan = catalog?.capable == true && catalog.online && !catalog.busy
         val canRepair = canScan && catalog?.usable == true && audit != null && audit.fill > 0 &&
             audit.proof.isNotEmpty() && result?.queuePaused == false && !paused
         val label = when {
-            busy -> "检查中"
+            busy -> "处理中"
+            problem.isNotBlank() -> "重试"
+            modern && result?.mirrorBound == false -> "待授权"
+            result?.issue?.isNotEmpty() == true -> "检查失败"
             result?.queuePaused == true -> "队列暂停"
             paused -> "已暂停"
+            result?.mirroring == true && catalog?.online == false -> "等待飞牛"
+            result?.mirroring == true && catalog?.capable == false -> "请启用核库"
+            result?.mirroring == true && catalog?.state == "failed" -> "核库失败"
+            result?.mirroring == true && (catalog?.truncated == true || (catalog?.skipped ?: 0) > 0) -> "核库不全"
+            result?.preparing == true -> "核库中"
+            result?.mirroring == true && result.mirrorAudio == false -> "等待交付"
+            result?.mirroring == true && result.pending > 0 -> "待处理 " + result.pending
+            result?.mirroring == true && result.review > 0 -> "待确认 " + result.review
+            result?.mirroring == true -> "已开启"
+            modern && active -> "仅新增"
+            modern -> "未开启"
             result?.state == "active" && (result.issue.isNotEmpty() || result.pending > 0) -> "待重试"
             result?.catalog?.busy == true -> "扫描中"
             result?.catalog?.usable == true && (result.audit?.fill ?: 0) > 0 -> "有缺歌"
@@ -137,8 +179,12 @@ internal fun PlaylistFollow(
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
             ending = false
             confirming = false
-            expanded = true
-            if (!busy) perform("state")
+            if (modern && result != null && result.mirrorBound && result.state == "off" && !result.queuePaused && !busy &&
+                result.issue.isEmpty()) startMirror = result
+            else {
+                expanded = true
+                if (!busy) perform("state")
+            }
         }.testTag("playlist-follow").heightIn(min = 48.dp).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Glyph(Mark.SERVER, if (active) Tide else Quiet, 19.dp)
@@ -147,13 +193,20 @@ internal fun PlaylistFollow(
             Glyph(Mark.NEXT, Quiet, 16.dp)
         }
 
+        if (startMirror != null) {
+            AlertDialog(onDismissRequest = { startMirror = null },
+                title = { Text("开启飞牛自动入库？") },
+                text = { Text("补齐「" + card.title + "」里飞牛缺少的歌曲，以后自动保存新歌。仅保存有权下载的内容。") },
+                confirmButton = { Button({ perform("mirror") }, enabled = !busy) { Text("补齐并开启") } },
+                dismissButton = { TextButton({ startMirror = null }) { Text("取消") } })
+        }
         pairCode?.let { code ->
             PairCodeView(code, "飞牛一次性配对码", "填入接收端的 config/pair.txt 并启动项目。绑定成功后可以清空这个文件。") {
                 pairCode = null
                 perform("state")
             }
         }
-        if (expanded && pairCode == null) AlertDialog(
+        if (expanded && pairCode == null && startMirror == null) AlertDialog(
             onDismissRequest = { expanded = false; watching = false },
             title = { Strong(when {
                 ending -> "关闭这张歌单的同步？"
@@ -164,12 +217,10 @@ internal fun PlaylistFollow(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Strong(card.title, 17, Tide, lines = 2)
                     when {
-                        ending -> Text("停止检查并清除这张歌单的同步记录。已入队的新歌与手动补齐任务会继续，可去「入库任务」单独取消等待中的歌曲。飞牛文件会保留，再次开启从当时的歌单开始。")
+                        ending -> Text("停止检查，保留已入队的任务和飞牛文件。")
                         confirming && result?.audit != null -> {
-                            Text("将向飞牛接收端提交 " + result.audit.fill + " 首，包含缺少的歌曲和可重试的旧任务。请确认你有权保存这些歌曲。")
-                            if (!active) Text("同时开启这张歌单的新增歌曲自动入库。")
-                            Text("文件保存在飞牛的音乐目录。已找到的文件不会覆盖，歌单中移除的歌曲也不会从飞牛删除。")
-                            Text("队列满时会分批继续。入队后请在「入库任务」查看写入结果。")
+                            Text("将补入 " + result.audit.fill + " 首有权保存的歌曲。")
+                            if (!active) Text("同时开启新增入库。")
                         }
                         busy -> {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -177,11 +228,9 @@ internal fun PlaylistFollow(
                         }
                         problem.isNotBlank() -> Text(problem, color = Copper)
                         result?.state == "pair" -> {
-                            Text("还没有绑定接收端。飞牛播放用于听歌，自动保存需要另一个接收端。")
-                            Text("在飞牛 Docker 里用配套的 compose.yaml 创建接收项目。把 .env 里的 LITZ_SERVER 设为本机所连的服务器。")
-                            Text("让接收端的 /library 和播放端的 /music/downloads 指向同一目录。生成配对码后按提示启动接收端，再回来刷新。")
+                            Text("请配对飞牛接收端")
                             api.issueNasCode?.let { create ->
-                                Text("生成新码会替换之前未用的配对码。", color = Quiet)
+                                Text("生成新码会替换旧码。", color = Copper)
                                 FilledTonalButton({
                                     if (!busy) {
                                         busy = true
@@ -202,12 +251,41 @@ internal fun PlaylistFollow(
                                 }) { Text("生成飞牛配对码") }
                             }
                         }
-                        result?.state == "authorize" -> Text("请先在网易云歌单里完成账号授权。重新连接账号后，需要再次确认想要同步的歌单。")
+                        result?.state == "authorize" -> Text("请先授权网易云")
+                        modern && result != null -> {
+                            if (!result.mirrorBound) Text("请重新授权网易云", color = Copper)
+                            else if (result.issue.isNotEmpty()) Text(syncIssue(result.issue), color = Copper)
+                            if (result.queuePaused) Text("请在入库任务中恢复队列", color = Copper)
+                            if (result.mirroring && result.mirrorBound && !result.queuePaused) {
+                                Text(when {
+                                    paused -> "已暂停"
+                                    catalog?.online == false -> "等待飞牛上线"
+                                    catalog?.capable == false -> "请在飞牛接收端启用曲库扫描"
+                                    catalog?.state == "failed" -> "核库失败，请检查音乐目录"
+                                    catalog?.truncated == true || (catalog?.skipped ?: 0) > 0 -> "曲库清单不完整"
+                                    result.preparing -> "正在核对飞牛曲库"
+                                    result.mirrorAudio == false -> "请检查飞牛接收端与音乐服务的音频交付权限"
+                                    result.pending > 0 -> "待入队 " + result.pending + " 首"
+                                    result.added > 0 -> "上次入队 " + result.added + " 首"
+                                    else -> "上次检查 " + followTime(result.checked)
+                                })
+                                if (result.review > 0 && chooseBackup != null && result.selective)
+                                    TextButton({ expanded = false; chooseBackup() }) {
+                                        Text("待确认 " + result.review + " 首")
+                                    }
+                            }
+                            if (active || paused) FlowRow(Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                TextButton({ perform(if (paused) "resume" else "pause") }) {
+                                    Text(if (paused) "恢复检查" else "暂停检查")
+                                }
+                                TextButton({ ending = true }) { Text("关闭同步", color = Copper) }
+                            }
+                        }
                         result != null -> {
                             if (result.issue.isNotEmpty()) Text(syncIssue(result.issue), color = Copper)
                             if (result.queuePaused) Text("入库队列已暂停，请先在入库任务里恢复。", color = Copper)
                             if (!watching && chooseBackup != null && result.selective) {
-                                Text("仅同步新增会跳过原有歌曲。核对飞牛后可单独勾选缺少或失败的歌曲，保留原同步设置。")
                                 OutlinedButton({
                                     expanded = false
                                     chooseBackup()
@@ -217,28 +295,18 @@ internal fun PlaylistFollow(
                                 BackupCheck(result, watching, ::perform, canRepair)
                                 HorizontalDivider()
                             } else {
-                                Text("当前网关只能检查新增歌曲，无法核对飞牛文件。请更新音乐服务后再补齐整张歌单。", color = Copper)
+                                Text("更新音乐服务后可自动补齐历史歌曲", color = Copper)
                             }
                             if (active || paused) {
                                 Strong("新增歌曲自动入库", 16, Print)
-                                Text("初次记录 " + result.baseline + " 首。记录数量不代表飞牛实际文件数。")
                                 Text("最近检查  " + followTime(result.checked))
-                                if (result.issue.isNotEmpty()) Text("上次成功  " + followTime(result.success))
-                                Text("上次入队 " + result.added + " 首，按记录跳过 " + result.skipped + " 首。")
-                                if (result.pending > 0) Text("队列已满，还有 " + result.pending +
-                                    " 首待处理。腾出空间后会自动重试。", color = Copper)
-                                if (paused) Text("已暂停检查。恢复后会补上暂停期间新增且仍在歌单里的曲目。")
-                            } else {
-                                Text("若只想同步今后新增的歌曲，请选「仅同步新增歌曲」。已有歌曲不会自动补齐，请确认拥有下载权限。")
+                                if (result.pending > 0) Text("待处理 " + result.pending + " 首", color = Copper)
                             }
                             if (canScan && !watching && !result.queuePaused) {
                                 if (active) TextButton({ perform("check") }) { Text("只检查新增") }
                                 if (result.state == "off") TextButton({ perform("start") }) { Text("仅同步新增歌曲") }
                             }
-                            Text("飞牛在线时，服务器约每 30 分钟检查一次新增歌曲。退出手机应用后照常同步。")
                             if (!watching && chooseHistory != null) {
-                                Text(if (result.selective && chooseBackup != null) "也可以先在歌单里勾选，再点「核库补入」。"
-                                    else "先勾选歌曲，再点「交给飞牛」。旧任务和已写入记录需另行核对。")
                                 OutlinedButton({
                                     expanded = false
                                     chooseHistory()
@@ -271,6 +339,9 @@ internal fun PlaylistFollow(
                 when {
                     ending -> TextButton({ perform("stop") }) { Text("确认关闭", color = Copper) }
                     busy || watching -> Unit
+                    modern && result != null && result.mirrorBound && !result.mirroring && !result.queuePaused ->
+                        Button({ startMirror = result }) { Text("开启自动入库") }
+                    modern -> TextButton({ perform("state") }) { Text("刷新状态") }
                     confirming -> Button({ perform("repair") }) {
                         Text(if (active) "确认补齐" else "补齐并同步新增")
                     }
@@ -303,7 +374,6 @@ private fun BackupCheck(result: FollowState, watching: Boolean, run: (String) ->
     if (scan.busy) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(if (scan.state == "pending") "等待飞牛领取扫描任务" else "已扫描 " + scan.received + " 首")
-        Text(if (watching) "扫描完成后自动核对歌单，不会自动下载。" else "扫描仍在进行，稍后可刷新进度。")
         return
     }
     if (!scan.online || !scan.capable) TextButton({ run("state") }) { Text("刷新接收端状态") }
@@ -337,7 +407,6 @@ private fun BackupCheck(result: FollowState, watching: Boolean, run: (String) ->
     }
     if (scan.usable) OutlinedButton({ run("inspect") }, Modifier.fillMaxWidth()) { Text("按本次扫描核对歌单") }
     if (scan.capable) {
-        if (!scan.usable) Text("扫描接收目录和已挂载曲库，只上传曲目信息。补齐前会再次确认。")
         if (canRepair) OutlinedButton({ run("scan") }, Modifier.fillMaxWidth().testTag("playlist-scan")) {
             Text("重新扫描飞牛")
         }
