@@ -431,7 +431,9 @@ class GalleryTest {
         ui.runOnIdle { start = true }
         capture("sunrise")
         ui.runOnIdle { start=false; target=Destination.MUSIC }
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("飞牛音乐").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("cloud-heart").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("cloud-heart").assertTextContains("网易云收藏").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithText("在线收藏").assertDoesNotExist()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("在线发现与榜单").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("最近常听").assertDoesNotExist()
         capture("music-welcome")
@@ -441,6 +443,7 @@ class GalleryTest {
         ui.onNodeWithContentDescription("返回音乐首页").performClick()
         ui.onNodeWithContentDescription("整理与任务").performClick()
         ui.onNodeWithText("导入与空间").assertIsDisplayed()
+        ui.onNodeWithText("飞牛播放").assertHasClickAction()
         capture("music-manage")
         ui.onNodeWithContentDescription("关闭面板").performClick()
         ui.runOnIdle { start=true }
@@ -558,8 +561,13 @@ class GalleryTest {
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("player-cover").fetchSemanticsNodes().isNotEmpty() }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("player-song-details").assertTextContains(track.name).assertIsDisplayed()
-        ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
+        fun assertLegacyLikeHidden() {
+            Assert.assertTrue(runBlocking { ListeningLibrary.lookup(c, track.key)?.liked == true })
+            listOf("喜欢", "取消喜欢", "去网易云收藏", "已在网易云收藏").forEach {
+                ui.onNodeWithContentDescription(it).assertDoesNotExist()
+            }
+        }
+        assertLegacyLikeHidden()
         capture("player")
         if (preview != null) return
         val paused = LitzPlayer.state.value
@@ -583,7 +591,7 @@ class GalleryTest {
         val jacket = track.copy(name="沿着灯塔的海岸线走到日落以后", pressing=Pressing(art=hash))
         ui.runOnIdle { LitzPlayer.publish(c,paused.copy(songs=listOf(jacket)+songs.drop(1))) }
         ui.onNode(hasTestTag("player-song-details") and hasText(jacket.name)).assertIsDisplayed()
-        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
+        assertLegacyLikeHidden()
         capture("music-art")
         ui.runOnIdle {
             LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.NETWORK, seekable=false, error="网络连接中断，已为你保留进度"))
