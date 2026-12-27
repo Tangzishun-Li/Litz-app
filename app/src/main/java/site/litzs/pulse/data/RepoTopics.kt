@@ -2,6 +2,9 @@ package site.litzs.pulse.data
 
 import android.content.Context
 import java.net.URI
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -128,8 +131,18 @@ internal data class RepoTopic(
     val draft: TopicDraft,
     val publishedIn: List<String> = emptyList(),
     val drafts: List<String> = emptyList(),
+    private val discoveredOn: LocalDate? = null,
+    private val createdAt: Instant? = null,
 ) {
     override fun toString() = "RepoTopic(private)"
+
+    // The discovery day is a calendar date. Only the fallback UTC instant follows the phone's zone.
+    fun dateLabel(zone: ZoneId = ZoneId.systemDefault()): String? {
+        discoveredOn?.let { return "发现 $it" }
+        val instant = createdAt ?: return null
+        return runCatching { instant.atZone(zone).toLocalDate() }.getOrNull()
+            ?.takeIf { it.year in 1..9999 }?.let { "入库 $it" }
+    }
 
     companion object {
         fun receipt(obj: JSONObject, submitted: TopicDraft): RepoTopic {
@@ -154,7 +167,11 @@ internal data class RepoTopic(
                 TopicFields.parse(obj), site, obj.get("id") as String, obj.get("version") as Int,
             )
             require(draft.id.isNotEmpty() && draft.fields.error == null)
-            return RepoTopic(draft, titles("publishedIn"), titles("drafts"))
+            val discovered = (obj.opt("discoveredOn") as? String)?.takeIf { it.length == 10 }
+                ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }?.takeIf { it.year in 1..9999 }
+            val created = (obj.opt("createdAt") as? String)?.takeIf { it.length in 16..40 }
+                ?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            return RepoTopic(draft, titles("publishedIn"), titles("drafts"), discovered, created)
         }
 
         fun list(obj: JSONObject, site: String): List<RepoTopic> {
