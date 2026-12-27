@@ -22,7 +22,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -44,6 +44,8 @@ import site.litzs.pulse.ui.theme.ChajianTheme
 
 class ReadingPerformanceTest {
     @get:Rule(order=1) val failureFrame=FailureFrame()
+    // Queue composition work on the test clock. Reader searches and group
+    // previews both resume from background dispatchers during UI assertions.
     @get:Rule val ui=createComposeRule()
     private val ctx=InstrumentationRegistry.getInstrumentation().targetContext
     @Before fun hosted() {
@@ -1258,9 +1260,13 @@ class ReadingPerformanceTest {
             assertEquals(6,Sources.list(ctx).count {"近读" in it.groups})
             assertEquals("书单 455,选读,近读",Sources.list(ctx).last().group)
         } finally {
-            ui.runOnIdle {open=false}
-            SourceGrouping(saved).save(ctx)
-            Sources.change(ctx,before,batch.mapTo(hashSetOf()){it.id})
+            try {
+                ui.runOnUiThread { open=false }
+                ui.waitForIdle()
+            } finally {
+                SourceGrouping(saved).save(ctx)
+                Sources.change(ctx,before,batch.mapTo(hashSetOf()){it.id})
+            }
         }
     }
 
@@ -1310,9 +1316,15 @@ class ReadingPerformanceTest {
             assertEquals("常用,小说,旅行,河畔,本地精选",imported.group)
             assertEquals(2L,imported.raw.getLong("lastUpdateTime"))
         } finally {
-            ui.runOnIdle {open=false}
-            SourceGrouping(saved).save(ctx)
-            Sources.change(ctx,before,setOf(local.id,other.id))
+            // Dispose the dialog and its preview job before changing the sources
+            // it observes. Restore the fixtures even when disposal itself fails.
+            try {
+                ui.runOnUiThread { open=false }
+                ui.waitForIdle()
+            } finally {
+                SourceGrouping(saved).save(ctx)
+                Sources.change(ctx,before,setOf(local.id,other.id))
+            }
         }
     }
 
