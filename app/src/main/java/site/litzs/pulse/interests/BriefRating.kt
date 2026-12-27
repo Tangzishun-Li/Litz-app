@@ -4,18 +4,23 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -29,7 +34,7 @@ internal fun BriefDirectory(items: List<BriefItem>, close: () -> Unit, jump: (In
     LibrarySheet("本期目录", close, "全部原刊  ·  ${items.size} 项") {
         LazyColumn(Modifier.fillMaxSize().testTag("brief-index"),
             verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
-            itemsIndexed(items, key = { _, row -> row.key }) { index, row ->
+            itemsIndexed(items, key = { index, row -> "$index-${row.key}" }) { index, row ->
                 PanelBox(Modifier.testTag("brief-index-$index"), color = Paper, pad = 13, click = { jump(index) }) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Strong((row.serial ?: index + 1).toString().padStart(2, '0'), 16, Tide)
@@ -86,144 +91,284 @@ internal fun ProjectRating(repo: String, initial: Int?, busy: Boolean, canPlan: 
     }
 }
 
-/** Reading requires an explicit tap on 题材反馈. A vote always needs a second confirmation. */
+/** Session-only state. Never source the AI note from a private project or blog draft. */
+private class FeedbackDraft(val base: RadarProfile) {
+    var topic by mutableStateOf(base.suggested)
+        private set
+    var choosing by mutableStateOf(false)
+    var changes by mutableStateOf(emptyMap<String, Int>())
+        private set
+    var note by mutableStateOf("")
+    var single by mutableStateOf<RadarVote?>(null)
+        private set
+
+    fun select(name: String) {
+        if (topic != name) single = null
+        topic = name
+        choosing = false
+    }
+
+    fun reset(name: String) {
+        changes = changes - name
+    }
+
+    fun canEdit(name: String) = name in changes || changes.size < MAX_RADAR_CHANGES
+
+    fun score(next: Int, signal: String? = null) {
+        val old = base.levels[topic] ?: return
+        if (next !in 1..10 || !canEdit(topic)) return
+        if (base.feedbackV2) {
+            changes = if (next == old) changes - topic else changes + (topic to next)
+        } else {
+            single = when {
+                next == old -> null
+                signal != null -> RadarVote(base, topic, signal = signal)
+                else -> RadarVote(base, topic, rating = next)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopicPicker(draft: FeedbackDraft) {
+    val base = draft.base
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Strong(if (draft.changes.size == MAX_RADAR_CHANGES) "已选满 $MAX_RADAR_CHANGES 项" else "选择题材",
+            modifier = Modifier.weight(1f), lines = 2)
+        TextButton({ draft.choosing = false }) { Text("返回") }
+    }
+    LazyColumn(Modifier.fillMaxSize().testTag("brief-topics"), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        itemsIndexed(base.levels.keys.toList(), key = { _, name -> name }) { index, name ->
+            val old = base.levels.getValue(name)
+            val next = draft.changes[name]
+            val enabled = draft.canEdit(name)
+            PanelBox(Modifier.testTag("brief-topic-$index"), color = if (draft.topic == name) SoftSea else Paper,
+                pad = 14, click = if (enabled) ({ draft.select(name) }) else null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(name, modifier = Modifier.weight(1f), color = if (enabled) Navy else Quiet)
+                    Text(if (next == null) "$old 分" else "$old → $next 分", color = if (enabled) Tide else Quiet)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopicScore(draft: FeedbackDraft) {
+    val base = draft.base
+    val topic = draft.topic
+    val old = base.levels[topic]
+    val next = draft.changes[topic] ?: draft.single?.expected
+    PanelBox(Modifier.testTag("brief-choose-topic"), color = SoftSea, pad = 13, click = { draft.choosing = true }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                if (topic.isNotEmpty()) Small(if (topic == base.suggested) "原刊题材" else "当前题材", Tide)
+                Text(topic.ifEmpty { "选择题材" }, style = MaterialTheme.typography.titleMedium, color = Navy)
+                if (old != null) Text(if (next == null) "当前 $old 分" else "$old → $next 分", color = Tide)
+            }
+            if (old != null) Text(when (draft.changes.size) {
+                0 -> "更换"
+                MAX_RADAR_CHANGES -> "修改"
+                else -> "再选题材"
+            }, color = Tide)
+            Glyph(Mark.NEXT, Tide, 17.dp)
+        }
+    }
+    if (old != null) {
+        // Older gateways interpret a signal relative to the original level, once.
+        val current = if (base.feedbackV2) next ?: old else old
+        val enabled = draft.canEdit(topic)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton({ draft.score(current - 1, "dislike") },
+                Modifier.weight(1f).heightIn(min = 48.dp).testTag("brief-less"),
+                enabled = enabled && current > 1, contentPadding = PaddingValues(4.dp)) { Text("少推荐  −1") }
+            FilledTonalButton({ draft.score(current + 1, "like") },
+                Modifier.weight(1f).heightIn(min = 48.dp).testTag("brief-more"),
+                enabled = enabled && current < 10, contentPadding = PaddingValues(4.dp)) { Text("多推荐  +1") }
+        }
+        RatingScale(next ?: old, enabled) { draft.score(it) }
+    }
+}
+
+@Composable
+private fun FeedbackEditor(draft: FeedbackDraft, send: (RadarEvent) -> Unit) {
+    val base = draft.base
+    TopicScore(draft)
+    val button = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("brief-send")
+    if (!base.feedbackV2) {
+        val vote = draft.single
+        Text("当前网关仅保存仓库名和单项评分，暂不支持备注。", color = Quiet)
+        Button({ vote?.let(send) }, button, enabled = vote != null) {
+            Text(vote?.let { "确认发送  ·  ${it.previous} → ${it.expected} 分" } ?: "请选择新的评分")
+        }
+        return
+    }
+
+    val changes = draft.changes
+    if (changes.isNotEmpty()) {
+        PanelBox(Modifier.testTag("brief-changes"), color = Paper, pad = 12) {
+            Strong("仅调整以下 ${changes.size} 项", color = Tide, lines = 2)
+            changes.entries.forEachIndexed { index, (name, score) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("$name  ${base.levels.getValue(name)} → $score 分", Modifier.weight(1f), color = Navy)
+                    TextButton({ draft.reset(name) }, Modifier.testTag("brief-reset-$index")
+                        .semantics { contentDescription = "撤销$name 的调整" }) { Text("撤销") }
+                }
+            }
+            if (changes.size == MAX_RADAR_CHANGES) Text("一次最多调整 $MAX_RADAR_CHANGES 项", color = Quiet)
+        }
+    }
+    val focus = LocalFocusManager.current
+    val note = draft.note.trim()
+    val count = note.codePointCount(0, note.length)
+    val valid = validRadarNote(note)
+    OutlinedTextField(
+        value = draft.note,
+        onValueChange = { draft.note = it.replace("\r\n", "\n") },
+        modifier = Modifier.fillMaxWidth().testTag("brief-feedback-note"),
+        label = { Text("给选题 AI 的备注（选填）") },
+        placeholder = { Text("喜欢什么、不喜欢什么？") },
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+        minLines = 2, maxLines = 6, isError = !valid,
+        supportingText = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(when {
+                    count > MAX_RADAR_NOTE -> "请缩短备注"
+                    !valid -> "仅支持可见字符和换行"
+                    changes.isEmpty() -> "可以只发备注，评分不变"
+                    else -> "供后续选题参考"
+                }, Modifier.weight(1f))
+                Text("$count / $MAX_RADAR_NOTE")
+            }
+        },
+    )
+    val summary = when {
+        changes.isEmpty() && note.isEmpty() -> "调整题材或填写备注"
+        changes.isEmpty() -> "确认只发送备注"
+        note.isEmpty() -> "确认发送 ${changes.size} 项调整"
+        else -> "确认发送 ${changes.size} 项调整和备注"
+    }
+    Button({
+        focus.clearFocus()
+        // If the keyboard just committed more text, let the user see the updated draft before sending.
+        if (draft.note.trim() == note && changes == draft.changes) send(RadarBatch(base, changes, note))
+    }, button, enabled = valid && (changes.isNotEmpty() || note.isNotEmpty())) { Text(summary) }
+}
+
+private fun RadarEvent.summary(): String = when (this) {
+    is RadarVote -> "$topic  $previous → $expected 分"
+    is RadarBatch -> when {
+        changes.isEmpty() -> "选题备注 · 评分未变"
+        note.isEmpty() -> "${changes.size} 项题材调整"
+        else -> "${changes.size} 项题材调整和选题备注"
+    }
+}
+
+/** Reading requires an explicit tap on 题材反馈. Writing always needs a second confirmation. */
 @Composable
 internal fun TopicFeedback(repo: String, client: RadarFeedback, current: () -> Boolean, close: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val isCurrent by rememberUpdatedState(current)
-    var profile by remember(client) { mutableStateOf<RadarProfile?>(null) }
-    var topic by remember(client) { mutableStateOf("") }
-    var choosing by remember(client) { mutableStateOf(false) }
-    var change by remember(client) { mutableStateOf<RadarVote?>(null) }
-    var busy by remember(client) { mutableStateOf(false) }
+    var draft by remember(client) { mutableStateOf<FeedbackDraft?>(null) }
+    var pending by remember(client) { mutableStateOf<RadarEvent?>(null) }
     var issue by remember(client) { mutableStateOf("") }
     var receipt by remember(client) { mutableStateOf("") }
-    var uncertain by remember(client) { mutableStateOf(false) }
     var request by remember(client) { mutableStateOf<Job?>(null) }
-    fun submit(vote: RadarVote?) {
-        if (busy || !isCurrent()) return
-        busy = true
+    fun stopRequest() {
+        request?.cancel()
+        request = null
+    }
+    fun submit(event: RadarEvent?) {
+        if (request != null || !isCurrent() || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (receipt.isNotEmpty() || (event != null && event.base !== draft?.base)) return
+        if (pending != null && event != null && pending !== event) return
         issue = ""
-        receipt = ""
-        request = scope.launch {
-            InterestSessions.register(currentCoroutineContext().job)
+        if (event != null) pending = event
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val running = currentCoroutineContext().job
+            InterestSessions.register(running)
             try {
-                val next = client.submit(vote)
-                if (!isCurrent()) return@launch
-                profile = next
-                change = null
-                uncertain = false
-                topic = vote?.topic ?: next.suggested
-                if (vote != null)
-                    receipt = "已保存到雷达  ·  ${vote.topic}  ${vote.previous} → ${vote.expected} 分"
-            } catch (e: CancellationException) {
+                val next = client.submit(event)
                 currentCoroutineContext().ensureActive()
-                profile = null
-                change = null
-                issue = "连接已切换，请重新读取服务器评分。"
-            } catch (_: RadarNotPaired) {
-                profile = null
-                change = null
-                issue = "请使用已配对的 RSS 网关打开原刊。离线时仍可给项目评分、加入选题。"
-            } catch (_: RadarChanged) {
-                profile = null
-                change = null
-                uncertain = false
-                issue = "服务器评分或账号已变化，请重新读取，核对后再选择。"
-            } catch (_: Exception) {
-                uncertain = uncertain || vote != null
-                issue = if (vote == null) "暂时读不到雷达偏好，请检查网关连接和服务版本。"
-                    else "尚未确认保存结果。可以重试同一条反馈，也可以重新读取服务器评分。"
+                if (!isCurrent()) return@launch
+                pending = null
+                draft = if (event == null) FeedbackDraft(next) else null
+                if (event != null) receipt = "已保存 · ${event.summary()}"
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (e is CancellationException || e is RadarNotPaired || e is RadarChanged) {
+                    draft = null
+                    pending = null
+                }
+                issue = when (e) {
+                    is CancellationException -> "连接已切换，请重新读取评分。"
+                    is RadarNotPaired -> "请使用已配对的 RSS 网关。离线时仍可给项目评分。"
+                    is RadarChanged -> "账号或评分已变化，请重新读取后核对。"
+                    is RadarTooLarge -> {
+                        pending = null
+                        "反馈过长，请减少题材或缩短备注。"
+                    }
+                    else -> if (event == null) "暂时读不到题材评分，请检查网关连接。"
+                        else "暂未收到有效回执，保存结果待确认。"
+                }
             } finally {
-                busy = false
+                if (request === running) request = null
             }
         }
+        request = job
+        job.start()
     }
-    LaunchedEffect(client) { submit(null) }
+    DisposableEffect(client) { onDispose { stopRequest() } }
+    key(client) {
+        LifecycleEventEffect(Lifecycle.Event.ON_START) {
+            if (draft == null && issue.isEmpty() && receipt.isEmpty()) submit(null)
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        if (busy) {
-            request?.cancel()
-            uncertain = change != null
-            issue = "操作已中断，请重新读取服务器评分，核对保存结果。"
-            busy = false
+        if (request != null) {
+            stopRequest()
+            issue = if (pending != null) "发送已中断，保存结果待确认。" else "读取已中断，请重试。"
         }
     }
-    LibrarySheet("题材反馈", { request?.cancel(); close() }, repo) {
-        val base = profile
-        if (choosing && base != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Strong("选择题材", modifier = Modifier.weight(1f))
-                TextButton({ choosing = false }) { Text("返回") }
-            }
-            LazyColumn(Modifier.fillMaxSize().testTag("brief-topics"), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                itemsIndexed(base.levels.keys.toList(), key = { _, name -> name }) { index, name ->
-                    PanelBox(Modifier.testTag("brief-topic-$index"), color = if (topic == name) SoftSea else Paper,
-                        pad = 14, click = {
-                            topic = name
-                            choosing = false
-                            change = null
-                            receipt = ""
-                        }) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Strong(name, modifier = Modifier.weight(1f), lines = 4)
-                            Small("${base.levels.getValue(name)} / 10 分", Tide)
+    fun leave() {
+        if (draft?.choosing == true) draft?.choosing = false
+        else {
+            stopRequest()
+            close()
+        }
+    }
+    LibrarySheet("题材反馈", ::leave, repo) {
+        // Include the text field's internal state in the same memory-only lifetime as its draft.
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            val editor = draft
+            val retry = pending
+            if (editor?.choosing == true) {
+                TopicPicker(editor)
+            } else {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    when {
+                        request != null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        receipt.isNotEmpty() -> {
+                            Strong(receipt, 17, Tide, Modifier.testTag("brief-confirmed"), lines = 5)
+                            Text("用于后续选题，已排好的内容保持原样。", color = Quiet)
+                            Button(close, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("完成") }
                         }
-                    }
-                }
-            }
-        } else {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (receipt.isNotEmpty()) {
-                    Strong(receipt, 17, Tide, Modifier.testTag("brief-confirmed"), lines = 5)
-                    Small("从下一次尚未选定项目的雷达开始生效。已发布和已排好的内容保持原样。", lines = 5)
-                    Button(close, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("完成") }
-                }
-                if (issue.isNotEmpty()) {
-                    Small(issue, Copper, Modifier.testTag("brief-feedback-error"), lines = 6)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton({ submit(null) }, Modifier.weight(1f).testTag("brief-reload"), enabled = !busy) {
-                            Text("重新读取")
-                        }
-                        if (uncertain && change != null)
-                            Button({ change?.let { submit(it) } }, Modifier.weight(1f).testTag("brief-retry"), enabled = !busy) {
-                                Text("重试反馈")
+                        else -> {
+                            if (issue.isNotEmpty()) Text(issue, Modifier.testTag("brief-feedback-error"), color = Copper)
+                            if (retry != null) {
+                                Text(retry.summary(), color = Navy)
+                                Button({ submit(retry) }, Modifier.fillMaxWidth().testTag("brief-retry")) {
+                                    Text("重试同一条反馈")
+                                }
                             }
-                    }
-                }
-                if (base != null && receipt.isEmpty() && !uncertain) {
-                    val old = base.levels[topic]
-                    val vote = change
-                    PanelBox(Modifier.testTag("brief-choose-topic"), color = SoftSea, pad = 13,
-                        click = if (busy) null else ({ choosing = true })) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Small(if (topic.isNotEmpty() && topic == base.suggested) "原刊题材" else "雷达题材", Tide)
-                                Strong(topic.ifEmpty { "请选择题材" }, 18, Navy, lines = 4)
-                                if (old != null) Small("当前 $old 分" + (vote?.let { "  →  调整为 ${it.expected} 分" } ?: ""), Tide)
-                            }
-                            Text("更换", color = Tide)
-                            Glyph(Mark.NEXT, Tide, 17.dp)
+                            if (retry != null || editor == null) {
+                                OutlinedButton({ submit(null) }, Modifier.fillMaxWidth().testTag("brief-reload")) {
+                                    Text(if (retry == null) "重新读取" else "放弃本次草稿并重新读取")
+                                }
+                            } else FeedbackEditor(editor) { submit(it) }
                         }
-                    }
-                    if (old != null) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton({ change = RadarVote(base, topic, signal = "dislike") },
-                                Modifier.weight(1f).heightIn(min = 48.dp).testTag("brief-less"),
-                                enabled = !busy && old > 1, contentPadding = PaddingValues(4.dp)) { Text("少推荐  −1") }
-                            FilledTonalButton({ change = RadarVote(base, topic, signal = "like") },
-                                Modifier.weight(1f).heightIn(min = 48.dp).testTag("brief-more"),
-                                enabled = !busy && old < 10, contentPadding = PaddingValues(4.dp)) { Text("多推荐  +1") }
-                        }
-                        RatingScale(vote?.expected ?: old, !busy) { next ->
-                            change = if (next == old) null else RadarVote(base, topic, rating = next)
-                        }
-                    }
-                    Small("确认后，配对网关会保存仓库名、题材和你的选择，供后续雷达选题。低分题材仍有机会出现。", lines = 6)
-                    Button({ vote?.let { submit(it) } }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .testTag("brief-send"), enabled = !busy && vote != null) {
-                        Text(vote?.let { "确认发送  ·  ${it.previous} → ${it.expected} 分" } ?: "请选择新的评分")
                     }
                 }
             }
