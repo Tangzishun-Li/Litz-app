@@ -36,7 +36,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import org.json.JSONObject
@@ -76,12 +76,13 @@ internal fun ShelfHeader(
     val web by site.litzs.pulse.reader.cast.WebLibrary.status.collectAsState()
     var range by remember {mutableStateOf(false)}
     var choose by rememberSaveable {mutableStateOf(false)}
-    val viewport=LocalConfiguration.current
-    val low=viewport.screenHeightDp < 480
-    val fontScale=LocalDensity.current.fontScale
-    val large=fontScale>1.25f || viewport.screenWidthDp<350
-    val cloud=!large && viewport.screenWidthDp>=370
-    val showImportLabel=viewport.screenWidthDp>=360 || (viewport.screenWidthDp>=320 && fontScale<=1.5f)
+    val viewport=LocalWindowInfo.current.containerSize
+    val density=LocalDensity.current
+    val width=with(density){ viewport.width.toDp() }
+    val low=with(density){ viewport.height.toDp() < 480.dp }
+    val large=density.fontScale>1.25f || width<350.dp
+    val cloud=!large && width>=370.dp
+    val showImportLabel=width>=360.dp || (width>=320.dp && density.fontScale<=1.5f)
     val keys=remember(shown){shown.map {it.id}}
     val visibleIds=remember(keys,managing){if(managing)keys.toHashSet() else emptySet()}
     val outside=remember(visibleIds,selected) {selected.count {it !in visibleIds}}

@@ -64,7 +64,7 @@ internal fun HomeDate(library: Boolean, open: (Destination) -> Unit) {
 
 /** A change of track or transport matters here, playback position does not. */
 @Composable
-private fun currentMusic(): Deck? {
+private fun currentMusic(): HomeTrack? {
     val c = LocalContext.current
     val prefs = remember(c) { MusicRoutes.prefs(c) }
     var hidden by remember(prefs) { mutableStateOf(prefs.getBoolean("hide-song", false)) }
@@ -78,16 +78,23 @@ private fun currentMusic(): Deck? {
     if (hidden) return null
     val state = LitzPlayer.state.collectAsStateWithLifecycle()
     val selection by remember(state) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            state.value.takeIf { it.track != null }?.let {
-                HomeTrack(it.currentId, it.track, it.transportLabel, it.failure)
-            }
-        }
+        derivedStateOf(structuralEqualityPolicy()) { state.value.homeTrack() }
     }
-    return selection?.let { LitzPlayer.state.value.takeIf { d -> d.currentId == it.id && d.track == it.song } }
+    return selection
 }
 
-private data class HomeTrack(val id: Long?, val song: Track?, val control: String, val issue: PlaybackIssue)
+private data class HomeTrack(
+    val id: Long?, val song: Track, val control: String, val issue: PlaybackIssue, val playing: Boolean,
+) {
+    fun toggle(c: android.content.Context) {
+        val live = LitzPlayer.state.value
+        if (live.homeTrack() == this) live.toggleHere(c)
+    }
+}
+
+private fun Deck.homeTrack(): HomeTrack? = track?.let {
+    HomeTrack(currentId, it, transportLabel, failure, playing || loading)
+}
 
 @Composable
 private fun Sleeve(track: Track?) {
@@ -146,10 +153,10 @@ internal fun ListenAndRead(parts: Set<Part>, book: Glimpse, open: (Destination) 
     val id = if (reader) ReaderStore.last(c) else ""
     val publicBook = book.takeIf { id.isNotBlank() && it.title.isNotBlank() && !ShelfFolders.hidden(c, id) }
     @Composable fun Album(modifier: Modifier) {
-        MediaTile(modifier, true, deck?.track?.name.orEmpty(), { open(Destination.MUSIC) },
-            deck?.let { { it.toggleHere(c) } },
-            if (deck != null && (deck.playing || deck.loading)) Mark.PAUSE else Mark.PLAY,
-            deck?.transportLabel.orEmpty()) { Sleeve(deck?.track) }
+        MediaTile(modifier, true, deck?.song?.name.orEmpty(), { open(Destination.MUSIC) },
+            deck?.let { { it.toggle(c) } },
+            if (deck?.playing == true) Mark.PAUSE else Mark.PLAY,
+            deck?.control.orEmpty()) { Sleeve(deck?.song) }
     }
     @Composable fun Shelf(modifier: Modifier) {
         MediaTile(modifier, false, publicBook?.title.orEmpty(), { open(Destination.BOOKS) },
