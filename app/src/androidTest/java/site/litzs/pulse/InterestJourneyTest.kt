@@ -67,9 +67,9 @@ class InterestJourneyTest {
         val originalDock = ModuleLayout.saved(c)
         assertTrue(Destination.INTERESTS in ModuleLayout.choices)
         ui.onNodeWithTag("dock-LIBRARY").assertTextContains("工具组").performClick()
-        waitFor(hasText("未固定到底部", substring = true))
-        ui.onNodeWithTag("library-list").performScrollToNode(hasText("兴趣馆"))
-        tap("兴趣馆")
+        waitFor(hasTestTag("library-list"))
+        ui.onNodeWithTag("library-list").performScrollToNode(hasText("收藏夹"))
+        tap("收藏夹")
         waitFor(hasTestTag("interests-desk"))
         waitFor(hasText("从一条收藏开始"))
         capture("empty")
@@ -145,7 +145,7 @@ class InterestJourneyTest {
         InterestSessions.register(inFlight)
         runBlocking { Part.INTERESTS.change(c, false) }
         assertTrue(inFlight.isCancelled)
-        waitFor(hasText("兴趣馆已关闭"))
+        waitFor(hasText("收藏夹已关闭"))
         assertEquals(originalDock,ModuleLayout.saved(c))
         val stored = runBlocking { vault.load() }
         try {

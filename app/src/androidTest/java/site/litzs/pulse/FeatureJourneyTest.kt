@@ -63,9 +63,10 @@ class FeatureJourneyTest {
         finally { bitmap.recycle() }
     }
     @Test fun settingsAndDiagnosticsAreReachable(){
-        ui.onNodeWithContentDescription("打开设置").performClick()
+        ui.onNodeWithTag("dock-SETTINGS").performClick()
         waitText("连接设置")
-        waitText("Litz  "+BuildConfig.VERSION_NAME)
+        ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText("当前版本  " + BuildConfig.VERSION_NAME))
+        ui.onNodeWithText("当前版本  " + BuildConfig.VERSION_NAME).assertIsDisplayed()
         var origin = ""
         fun enter(label:String,result:String,part:Boolean=false) {
             origin = label
@@ -109,7 +110,7 @@ class FeatureJourneyTest {
         ui.onNodeWithText("设备与巡检").assertIsDisplayed()
         enter("设备管理","台已登记",true)
         up()
-        enter("模块与底部导航","点名称进入",true)
+        enter("模块与底部导航","底部导航")
         up()
         enter("刷新与提醒","手机上的自动更新与监控通知")
         up()
@@ -170,7 +171,7 @@ class FeatureJourneyTest {
         ui.onNodeWithTag("music-tab-0").assertIsSelected()
         ui.onNodeWithContentDescription("搜索音乐").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithTag("dock-LIBRARY").assertTextContains("工具组").performClick()
-        waitText("未固定到底部",true)
+        waitVisible("library-list")
         ui.onNodeWithTag("library-list").performScrollToNode(hasText("博客工作室"))
         tap("博客工作室")
         waitText("博客",true)

@@ -82,7 +82,7 @@ internal fun InterestDesk(
     }
     val sheet = model.overlay
     if (active && gallery != null && sheet != null) InterestSheet(model, gallery, sheet)
-    Column(Modifier.fillMaxSize().testTag("interests-desk").semantics { paneTitle = "兴趣馆" }
+    Column(Modifier.fillMaxSize().testTag("interests-desk").semantics { paneTitle = "收藏夹" }
         .padding(horizontal = 18.dp)) {
         if (gallery == null) {
             Spacer(Modifier.height(8.dp))

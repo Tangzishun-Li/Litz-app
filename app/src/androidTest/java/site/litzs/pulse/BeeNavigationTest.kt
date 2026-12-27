@@ -38,7 +38,7 @@ class BeeNavigationTest {
         val wasSecure = secure()
         try {
             runBlocking { part.change(context, false) }
-            waitFor(hasContentDescription("打开设置"))
+            waitFor(hasTestTag("home-date"))
             ui.onNodeWithTag("dock-SETTINGS").performClick()
             waitFor(hasTestTag("litz-settings-list"))
             ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText("模块与底部导航"))

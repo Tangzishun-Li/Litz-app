@@ -235,7 +235,7 @@ internal class InterestVault(private val context: Context) {
         if (revision != next.revision) throw StaleInterestSnapshot()
         val updated = next.copy(revision = next.revision + 1L)
         val bytes = InterestCodec.encode(updated).toByteArray()
-        if (bytes.size > LIMIT) throw InterestProblem("本机兴趣馆已达容量上限，本次更改未写入。")
+        if (bytes.size > LIMIT) throw InterestProblem("本机收藏夹已达容量上限，本次更改未写入。")
         val gzip = ByteArrayOutputStream()
         try { GZIPOutputStream(gzip).use { it.write(bytes) } } finally { bytes.fill(0) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

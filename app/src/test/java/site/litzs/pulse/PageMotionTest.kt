@@ -5,6 +5,25 @@ import org.junit.Test
 import site.litzs.pulse.ui.*
 
 class PageMotionTest {
+    @Test fun ringWrapsWithoutLosingDirectionOrSkippingAnEntry() {
+        for (size in 2..16) {
+            for (i in 0 until size) for (side in listOf(-1, 1)) {
+                val next = ringStep(i, side, false, size)
+                assertTrue(next in 0 until size)
+                assertEquals(i, ringStep(next, side, true, size))
+                assertEquals(next, ringStep(i, -side, true, size))
+                if (size > 2) assertEquals(-side, ringOffset(i, next, size))
+            }
+            assertEquals(size - 1, ringStep(0, 1, false, size))
+            assertEquals(0, ringStep(size - 1, -1, false, size))
+            for (i in 0 until size) for (j in 0 until size) {
+                val distance = ringOffset(i, j, size)
+                assertTrue(kotlin.math.abs(distance) <= size / 2)
+                assertEquals(j, Math.floorMod(i + distance, size))
+            }
+        }
+    }
+
     @Test fun backRevealsTheDestinationAndMovesAwayFromEitherEdge() {
         val rest = returnFrame(0f,1,false)
         assertEquals(0f,rest.x,0f)

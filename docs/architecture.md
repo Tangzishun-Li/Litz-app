@@ -9,7 +9,7 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | 位置 | 职责 |
 | --- | --- |
 | [Sections.kt](../app/src/main/java/site/litzs/pulse/data/Sections.kt) | 稳定的模块名称、启停状态、后台任务与卡片生命周期 |
-| [Modules.kt](../app/src/main/java/site/litzs/pulse/ui/Modules.kt) · [MainActivity.kt](../app/src/main/java/site/litzs/pulse/MainActivity.kt) | 入口、底栏、横滑交互与预测性返回。工作台和设置常驻，中间可选三个位置 |
+| [Modules.kt](../app/src/main/java/site/litzs/pulse/ui/Modules.kt) · [MainActivity.kt](../app/src/main/java/site/litzs/pulse/MainActivity.kt) | 入口、底栏、横滑交互与预测性返回。首页和设置常驻，[环形底栏](navigation.md)同时显示至多五项 |
 | [PreferencesDesk.kt](../app/src/main/java/site/litzs/pulse/ui/PreferencesDesk.kt) | 连接与独立检测、设备、桌面小组件、底栏及模块管理、刷新、恢复和更新 |
 | [兴趣馆](../app/src/main/java/site/litzs/pulse/interests) | 公开来源和分享导入先预览再保存。单独的加密档案按空间存放，回顾由原始日期按需计算 |
 | [ReleaseVersions.kt](../app/src/main/java/site/litzs/pulse/data/ReleaseVersions.kt) · [PreviewDesk.kt](../app/src/main/java/site/litzs/pulse/ui/PreviewDesk.kt) | 自动检查只读正式版。同批预览由用户选择，下载和安装校验仍由更新模块统一执行 |

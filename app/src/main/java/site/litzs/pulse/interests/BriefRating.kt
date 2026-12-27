@@ -71,7 +71,7 @@ internal fun ProjectRating(repo: String, initial: Int?, busy: Boolean, canPlan: 
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PanelBox(color = SoftSea, pad = 14) {
                 Strong(score?.let { "$it / 10 分" } ?: "你对这个项目有多感兴趣？", 18, Tide, lines = 3)
-                Small("保存在当前兴趣馆的加密空间。想调整以后推送的题材，可回到原刊点「题材反馈」。", lines = 5)
+                Small("保存在当前收藏夹的加密空间。想调整以后推送的题材，可回到原刊点「题材反馈」。", lines = 5)
             }
             RatingScale(score, !busy) { score = it }
             Button({ save(score, false) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)

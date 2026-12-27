@@ -516,7 +516,7 @@ private fun RemoteControlApp(
                                     )
                                 }
                                 Spacer(Modifier.weight(1f))
-                                if (tab != Destination.CONNECTION)
+                                if (tab !in listOf(Destination.CONNECTION, Destination.INTERESTS, Destination.LIBRARY, Destination.BOOKS))
                                     IconButton(onClick = { open(Destination.SETTINGS) }) {
                                         Icon(Icons.Default.Settings, "设置", tint = Print)
                                     }
@@ -741,11 +741,11 @@ private fun RemoteControlApp(
         }
         }
         if (rootActive) Box(Modifier.background(Paper).navigationBarsPadding()
-            .then(if (!previewing) Modifier.tabMotion(rootTab, roots, slide, changeTab) else Modifier)) {
+            .then(if (!previewing) Modifier.tabMotion(rootTab, roots, slide, changeTab, rail = true) else Modifier)) {
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             Dock(rootTab, slide, motion) { dest ->
                 if (slide.preview == null && !motion.active) {
-                    val later = roots.indexOf(dest) > roots.indexOf(rootTab)
+                    val later = ringOffset(roots.indexOf(rootTab), roots.indexOf(dest), roots.size) > 0
                     slide.drag(dest, if (later != rtl) -1 else 1, 0f)
                     slide.finish(true, changeTab)
                 }

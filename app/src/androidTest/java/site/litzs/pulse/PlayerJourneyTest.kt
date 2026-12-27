@@ -158,7 +158,7 @@ class PlayerJourneyTest {
         assertEquals(closed.ids, recovered.ids)
         saved.remove("playerClosed")
         assertFalse(LitzPlayer.readQueue(saved).dismissed)
-        ui.onNodeWithTag("dock-MUSIC").performClick()
+        ui.onNodeWithTag("home-music").performClick()
         waitTag("music-restore")
         val music = ui.onNodeWithTag("litz-current-page").fetchSemanticsNode().boundsInRoot
         val restore = ui.onNodeWithTag("music-restore").fetchSemanticsNode().boundsInRoot
@@ -400,7 +400,7 @@ class PlayerJourneyTest {
 
     @Test fun oneDockAcrossTabsQueueBackCancelAndLyricsOwnTheirScroll() {
         val id = LitzPlayer.state.value.currentId
-        for ((tag, label) in listOf("dock-LIBRARY" to "工具组", "dock-MUSIC" to "音乐", "dock-HOME" to "首页")) {
+        for ((tag, label) in listOf("dock-LIBRARY" to "工具组", "dock-MUSIC" to "音乐", "dock-SETTINGS" to "设置", "dock-HOME" to "首页")) {
             ui.onNodeWithTag(tag).assertTextContains(label).performClick()
             ui.waitForIdle()
             ui.onNodeWithTag(tag).assertIsSelected()
@@ -776,7 +776,7 @@ class PlayerJourneyTest {
             ListeningLibrary.save(c, "雨后循环", listOf(songs[2], songs[0], songs[2]))
         }
         try {
-            ui.onNodeWithTag("dock-MUSIC").assertTextContains("音乐").performClick()
+            ui.onNodeWithTag("home-music").assertHasClickAction().performClick()
             waitTag("music-tab-1")
             ui.onNodeWithTag("music-tab-1").performClick()
             ui.onNodeWithText("歌单").performScrollTo().performClick()

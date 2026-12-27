@@ -47,7 +47,7 @@ internal val Destination.dockName: String get()=when(this){
     Destination.READ_YOU->"RSS 阅读"
     Destination.AI->"AI"
     Destination.BLOG->"博客"
-    Destination.INTERESTS->"兴趣"
+    Destination.INTERESTS->"收藏夹"
     Destination.BEECOUNT->"记账"
     else->title
 }
@@ -81,16 +81,46 @@ internal object ModuleLayout {
         val names = slots(c.getSharedPreferences("sections_v3",0).getString("dock",null)) ?: return false
         return names.any { name -> choices.none { it.name == name } }
     }
-    fun restore(c: Context, value: String) {
+    // Older clients keep three slots. Bind the new order to that projection so
+    // a layout edited on an older APK wins over an obsolete ring.
+    const val RING = "dock_ring_v1"
+    private val home = Destination.HOME
+    private val settings = Destination.SETTINGS
+    val standard = listOf(home) + defaults + listOf(settings, Destination.READ_YOU)
+    private fun legacy(order: List<Destination>) =
+        (order.filter { it in choices } + defaults).distinct().take(3).joinToString(",") { it.name }
+    private fun valid(order: List<Destination>) =
+        order.firstOrNull() == home && settings in order && order.size == order.distinct().size &&
+            order.all { it == home || it == settings || it in choices }
+    internal fun decodeRing(value: String?, record: String?): List<Destination>? {
+        if (record == null || record.length > 512 || slots(value) == null ||
+            record.substringBefore('|') != value) return null
+        val order = record.substringAfter('|', "").split(',').map { name ->
+            Destination.entries.find { it.name == name } ?: return null
+        }
+        return order.takeIf { valid(it) && legacy(it) == value }
+    }
+    fun restore(c: Context, value: String, record: String? = null) {
         val names = slots(value) ?: defaults.map { it.name }
-        c.getSharedPreferences("sections_v3",0).edit().putString("dock", names.joinToString(",")).apply()
+        val edit = c.getSharedPreferences("sections_v3", 0).edit().putString("dock", names.joinToString(","))
+        if (decodeRing(value, record) != null) edit.putString(RING, record) else edit.remove(RING)
+        edit.apply()
         Part.revision.update { it + 1 }
     }
     fun saved(c:Context) = parse(c.getSharedPreferences("sections_v3",0).getString("dock",null))
-    fun visible(c:Context,active:Set<Part>):List<Destination> {
-        val middle=saved(c).filter{ active.accessible(it) }
-        return listOf(Destination.HOME)+middle+Destination.SETTINGS
+    fun order(c: Context): List<Destination> {
+        val prefs = c.getSharedPreferences("sections_v3", 0)
+        val value = prefs.getString("dock", null)
+        decodeRing(value, prefs.getString(RING, null))?.let { return it }
+        val old = parse(value)
+        return if (old == defaults) standard else listOf(home) + old + settings
     }
+    fun storeOrder(c: Context, order: List<Destination>) {
+        require(valid(order))
+        val value = legacy(order)
+        restore(c, value, value + "|" + order.joinToString(",") { it.name })
+    }
+    fun visible(c: Context, active: Set<Part>) = order(c).filter { active.accessible(it) }
     fun change(previous:List<Destination>,slot:Int,dest:Destination):List<Destination>{
         require(dest in choices && slot in 0..2)
         return previous.toMutableList().apply {
@@ -104,62 +134,87 @@ internal object ModuleLayout {
         restore(c, tabs.joinToString(","){it.name})
     }
 }
-internal val LocalDock=staticCompositionLocalOf { listOf(Destination.HOME)+ModuleLayout.defaults+Destination.SETTINGS }
+internal val LocalDock = staticCompositionLocalOf { ModuleLayout.standard }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DockSettings() {
-    val ctx=LocalContext.current
-    val active=LocalParts.current
-    val current=LocalDock.current
+    val ctx = LocalContext.current
+    val active = LocalParts.current
     val revision by Part.revision.collectAsState()
-    val saved=remember(current,active,revision){ModuleLayout.saved(ctx)}
-    var slot by remember{ mutableIntStateOf(-1) }
-    PanelBox(pad=15) {
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Strong("底部导航",17,modifier=Modifier.weight(1f))
-            TextButton(onClick={ModuleLayout.store(ctx,ModuleLayout.defaults)}){Text("恢复默认")}
+    val order = remember(revision) { ModuleLayout.order(ctx) }
+    var edit by remember(order) { mutableStateOf<Destination?>(null) }
+    var adding by remember(order) { mutableStateOf(false) }
+    val available = ModuleLayout.choices.filter { active.accessible(it) && it !in order }
+    PanelBox(pad = 15) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Strong("底部导航", 17, modifier = Modifier.weight(1f))
+            TextButton({ ModuleLayout.store(ctx, ModuleLayout.defaults) }) { Text("恢复默认") }
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            saved.forEachIndexed { i,dest->
-                Column(Modifier.weight(1f).background(if(dest in current) SoftSea else Paper,RoundedCornerShape(18.dp))
-                    .clickable{slot=i}.padding(vertical=14.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    Glyph(dest.dockMark, if(dest in current)Tide else Quiet,23.dp)
-                    Strong(dest.dockName,14)
-                    Small(if(dest in current)"更换" else "已停用")
+        order.chunked(3).forEach { line ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (dest in line) {
+                    val on = active.accessible(dest)
+                    Column(Modifier.weight(1f).testTag("arrange-" + dest.name)
+                        .clip(RoundedCornerShape(18.dp)).background(if (on) SoftSea else Paper)
+                        .clickable(enabled = dest != Destination.HOME, onClickLabel = "调整" + dest.dockName) { edit = dest }
+                        .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Glyph(dest.dockMark, if (on) Tide else Quiet, 21.dp)
+                        Strong(dest.dockName, 14)
+                        if (!on) Small("已停用")
+                    }
                 }
+                repeat(3 - line.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        Spacer(Modifier.height(10.dp))
+        if (available.isNotEmpty()) TextButton({ adding = true }, Modifier.fillMaxWidth().testTag("dock-add")) {
+            Glyph(Mark.ADD, Tide, 18.dp)
+            Text("添加入口")
+        }
         val preset = ModuleLayout.readingAndMusic
-        val missing = preset.filterNot { active.accessible(it) }
+        val chosen = order == listOf(Destination.HOME) + preset + Destination.SETTINGS
+        val enabled = preset.all { active.accessible(it) }
         OutlinedButton(
             onClick = { ModuleLayout.store(ctx, preset) },
             modifier = Modifier.fillMaxWidth().testTag("dock-reader-preset"),
-            enabled = missing.isEmpty() && saved != preset,
+            enabled = enabled && !chosen,
         ) {
-            Glyph(if (saved == preset) Mark.DONE else Mark.NOTE, if (missing.isEmpty()) Tide else Quiet, 19.dp)
+            Glyph(if (chosen) Mark.DONE else Mark.NOTE, if (enabled) Tide else Quiet, 19.dp)
             Spacer(Modifier.width(8.dp))
             Text(preset.joinToString(" · ") { it.dockName }, fontSize = 15.sp)
         }
-        if (missing.isNotEmpty()) {
-            Small("启用" + missing.joinToString("、") { it.dockName } + "后可使用这个组合。", lines = 2)
+        if (remember(revision) { ModuleLayout.temporarilyReplaced(ctx) }) {
+            Small("此版本缺少收藏夹，编辑后将保存新排列。", Tide, lines = 2)
         }
-        Spacer(Modifier.height(8.dp))
-        if (remember(revision, saved) { ModuleLayout.temporarilyReplaced(ctx) }) {
-            Small("这个预览包暂时用其他入口代替兴趣馆。切回后会恢复原排列，编辑底栏会保存新排列。", Tide, lines = 4)
-        } else Small("点位置更换或交换顺序，点组合一次更换三项。工具组也可从首页顶部打开。停用模块会保留位置。",lines=4)
     }
-    if(slot>=0)ModalBottomSheet(onDismissRequest={slot=-1},containerColor=Paper) {
-        LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            item{Strong("固定在第 "+(slot+2)+" 个位置",22)}
-            val ordered = (ModuleLayout.readingAndMusic + ModuleLayout.choices).distinct()
-            items(ordered.filter { active.accessible(it) }){ dest->
-                val occupied=saved.indexOf(dest)
-                Shortcut(dest.dockMark,dest.part?.menuName?:dest.title,
-                    when(occupied){ -1->"固定到底部"; slot->"当前位置"; else->"与第 "+(occupied+2)+" 个位置交换"},
-                    if(occupied==slot)Tide else Lime, if(occupied==slot)SoftSea else SoftBlue
-                ){ ModuleLayout.store(ctx,ModuleLayout.change(saved,slot,dest));slot=-1 }
+    if (adding || edit != null) ModalBottomSheet(onDismissRequest = { edit = null; adding = false }, containerColor = Paper) {
+        val target = edit
+        val index = target?.let { order.indexOf(it) } ?: -1
+        fun save(next: List<Destination>) {
+            ModuleLayout.storeOrder(ctx, next)
+            edit = null
+            adding = false
+        }
+        LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { Strong(target?.dockName ?: "添加入口", 22) }
+            if (target != null && index > 0) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        fun move(step: Int) = save(order.toMutableList().apply { add(index + step, removeAt(index)) })
+                        TextButton({ move(-1) }, enabled = index > 1) { Text("前移") }
+                        TextButton({ move(1) }, enabled = index < order.lastIndex) { Text("后移") }
+                        if (target != Destination.SETTINGS) TextButton({ save(order - target) }) { Text("移出底栏") }
+                    }
+                }
+            }
+            if (target != Destination.SETTINGS) {
+                if (target != null && available.isNotEmpty()) item { Strong("替换为", 16) }
+                items(available) { dest ->
+                    Shortcut(dest.dockMark, dest.part?.menuName ?: dest.title, "") {
+                        save(if (target == null) order + dest else order.map { if (it == target) dest else it })
+                    }
+                }
             }
         }
     }
@@ -216,14 +271,14 @@ internal fun DockSettings() {
 
 @Composable
 internal fun Modifier.tabMotion(
-    current: Destination, tabs: List<Destination>, slide: TabMotion, open: (Destination) -> Unit,
+    current: Destination, tabs: List<Destination>, slide: TabMotion, open: (Destination) -> Unit, rail: Boolean = false,
 ): Modifier {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
     val system = WindowInsets.systemGestures
     val changeTab by rememberUpdatedState(open)
     return pointerInput(current, tabs, slide, direction) {
         val home = tabs.indexOf(current)
-        if (home < 0) return@pointerInput
+        if (home < 0 || tabs.size < 2) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val edge = 28.dp.toPx()
@@ -233,7 +288,7 @@ internal fun Modifier.tabMotion(
             velocity.addPosition(down.uptimeMillis, down.position)
             var sign = 0
             var target: Destination? = null
-            val width = size.width.coerceAtLeast(1).toFloat()
+            val width = size.width.coerceAtLeast(1).toFloat() / if (rail) 5 else 1
             try {
                 while (true) {
                     // Main pass bubbles from child to parent. A pager, seek bar or carousel gets first refusal.
@@ -256,8 +311,7 @@ internal fun Modifier.tabMotion(
                         if (abs(diff.x) < slop || abs(diff.x) < abs(diff.y) * 1.35f) continue
                         if (slide.preview != null) break
                         sign = if (diff.x < 0) -1 else 1
-                        val index = adjacentTab(home, sign, direction == LayoutDirection.Rtl)
-                        target = tabs.getOrNull(index) ?: break
+                        target = tabs[ringStep(home, sign, direction == LayoutDirection.Rtl, tabs.size)]
                     }
                     change.consume()
                     slide.drag(target, sign, sign * diff.x / width)
