@@ -513,6 +513,9 @@ fn palette_ime_commit_and_button_enter_keep_the_input_and_result_separate() {
     render(&mut app, vec![key(Key::K, Modifiers::COMMAND)]);
     render(&mut app, vec![]);
     let previous = app.current;
+    let input = ctx
+        .memory(|m| m.focused())
+        .expect("palette must focus its input");
     render(
         &mut app,
         vec![
@@ -532,7 +535,6 @@ fn palette_ime_commit_and_button_enter_keep_the_input_and_result_separate() {
     render(&mut app, vec![Event::Ime(egui::ImeEvent::Disabled)]);
     let q = app.search.as_mut().unwrap();
     q.draft = "音乐".to_owned();
-    let input = q.input_id.unwrap();
     render(&mut app, vec![]);
     ctx.memory_mut(|m| m.request_focus(input.with("clear")));
     render(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
