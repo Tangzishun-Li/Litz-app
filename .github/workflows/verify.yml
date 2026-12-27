@@ -1,21 +1,58 @@
 name: Verify Litz
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Verify Litz · {0} · {1}', inputs.mode || 'full', github.ref_name) || github.event.pull_request.title || github.event.head_commit.message }}
 on:
   push:
     branches: [main]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    paths-ignore:
-      - 'macos/**'
-      - '.github/workflows/macos.yml'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Full verification or debug-only Android focus
+        type: choice
+        default: full
+        options: [full, focus_home, focus_reader, focus_workspace, focus_rss, focus_music, focus_all]
 permissions:
   contents: read
 concurrency:
-  group: litz-verify-${{ github.ref }}
+  group: litz-verify-${{ github.ref }}-${{ inputs.mode || 'automatic' }}
   cancel-in-progress: true
 jobs:
-  gateway:
+  plan:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Scope and offline checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tree: ${{ steps.route.outputs.tree }}
+      jobs: ${{ steps.route.outputs.jobs }}
+      build: ${{ steps.route.outputs.build }}
+      suites: ${{ steps.route.outputs.suites }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # The PR checkout is a merge commit. Only main needs all release tags.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || github.event_name == 'pull_request' && '2' || '1' }}
+          persist-credentials: false
+      - name: Check source, release history, selectors and routing
+        run: |
+          python3 -B .github/scripts/preflight.py
+          python3 -B .github/scripts/test_baseline.py -v
+          bash .github/scripts/test-installed-identity.sh
+      - name: Select checks for this exact tree
+        id: route
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MODE: ${{ inputs.mode }}
+        run: python3 -B tools/devcheck/ci.py
+  gateway:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'gateway')
     name: Self-hosted service
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -28,12 +65,6 @@ jobs:
           persist-credentials: false
       - name: Isolate Docker and pull the public gateway base
         run: python3 -B ../.github/scripts/docker_ci.py python:3.12-slim
-      - name: Check local guide links and screenshot metadata
-        run: python3 ../.github/scripts/check-docs.py
-      - name: Exercise interrupted baseline downloads with offline responses
-        run: python3 -B ../.github/scripts/test_baseline.py -v
-      - name: Verify cold launch and package observation boundaries
-        run: bash ../.github/scripts/test-installed-identity.sh
       - name: Check Compose profiles
         run: |
           docker compose --profile '*' config --quiet
@@ -63,7 +94,8 @@ jobs:
         if: always()
         run: docker compose down -v
   playback:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'playback')
     name: fnOS playback and relay
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -97,8 +129,11 @@ jobs:
           retention-days: 3
           overwrite: true
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Android · compile once, unit tests and lint
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'build')
+    name: Android · ${{ needs.plan.outputs.build }} · compile once
+    env:
+      BUILD_KIND: ${{ needs.plan.outputs.build }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -106,9 +141,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Isolate Docker and pull the public codec fixture image
+        if: env.BUILD_KIND != 'jvm'
         run: python3 -B .github/scripts/docker_ci.py navidrome/navidrome:0.65.0
-      - name: Preflight the release, test plan and sources before starting Gradle
-        run: python3 -B .github/scripts/preflight.py
       - name: Install the Android toolchain
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ]]; then
@@ -141,15 +175,16 @@ jobs:
           key: litz-gradle-v1-linux-x64-jdk21-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', '**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
             litz-gradle-v1-linux-x64-jdk21-
-      - name: Build the test pair and the unsigned public app
-        run: |
-          bash .github/scripts/compile.sh
-          bash .github/scripts/package-build.sh
+      - name: Compile once and run unit tests
+        run: bash .github/scripts/compile.sh
+      - name: Validate the selected device inputs
+        if: env.BUILD_KIND != 'jvm'
+        run: bash .github/scripts/package-build.sh
       - name: Summarize JVM tests and lint
         if: always()
         run: python3 .github/scripts/build-report.py >> "$GITHUB_STEP_SUMMARY"
       - name: Publish the unsigned release for offline signing
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && env.BUILD_KIND == 'release'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: litz-unsigned
@@ -159,6 +194,7 @@ jobs:
           retention-days: 3
           overwrite: true
       - name: Share disposable test packages with the emulator jobs
+        if: env.BUILD_KIND != 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: litz-test-input
@@ -179,13 +215,13 @@ jobs:
           retention-days: 5
           overwrite: true
   emulator:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Android ${{ matrix.suite == 'music17' && '17' || '15' }} · ${{ matrix.suite }}
-    needs: build
+    needs: [plan, build]
+    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'emulator')
+    name: Android ${{ (matrix.suite == 'music17' || matrix.suite == 'focus_music' || matrix.suite == 'focus_rss') && '17' || '15' }} · ${{ matrix.suite }}
     strategy:
       fail-fast: false
       matrix:
-        suite: [reader, workspace, upgrade, startup, music17]
+        suite: ${{ fromJSON(needs.plan.outputs.suites || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.suite == 'music17' && 30 || 24 }}
     env:
@@ -217,3 +253,32 @@ jobs:
           if-no-files-found: warn
           retention-days: 5
           overwrite: true
+
+  result:
+    name: ${{ github.event_name == 'pull_request' && format('Litz proof v1 PR-{0} base-{1} tree-{2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.plan.outputs.tree) || 'Verify selected checks' }}
+    needs: [plan, gateway, playback, build, emulator]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 3
+    steps:
+      - name: Confirm selected checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ["RESULTS"])
+          scope = results.pop("plan")
+          if scope["result"] != "success":
+              raise SystemExit("Missing or failed plan")
+          plan = scope["outputs"]
+          selected = set(json.loads(plan["jobs"]))
+          if not selected <= results.keys() or not plan["tree"]:
+              raise SystemExit("Unrecognized plan")
+          for job, data in results.items():
+              expected = "success" if job in selected else "skipped"
+              print(job, data["result"], "expected", expected)
+              if data["result"] != expected:
+                  raise SystemExit(f"Unexpected status for {job}")
+          PY

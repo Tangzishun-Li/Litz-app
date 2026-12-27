@@ -112,11 +112,14 @@ def main():
     print(f"Litz {name} ({code}) verified against the signed upgrade history", flush=True)
     brand_assets()
     check_sources(paths())
-    for script in ("check-docs.py", "test-plan.py", "test_release_history.py", "test_docker_ci.py"):
+    for script in ("check-docs.py", "test-plan.py", "test_release_history.py", "test_docker_ci.py",
+                   "test_android_focus.py"):
         subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(script))], check=True)
     for test in ("tools/test_release_gallery.py", "tools/test_release_manifest.py", "selfhost/test_update_cache.py"):
         subprocess.run([sys.executable, "-B", test], check=True)
-    print("Preflight done. Android, lint, service and device verification still run on GitHub.")
+    for suite in ("test_ci.py", "test_verified_merge.py", "test_desktop_plan.py", "test_route.py"):
+        subprocess.run([sys.executable, "-B", "tools/devcheck/" + suite], check=True)
+    print("Preflight done. GitHub runs the applicable hosted checks.")
 
 
 if __name__ == "__main__":
