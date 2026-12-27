@@ -1,21 +1,52 @@
 name: Verify Litz
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Verify Litz · {0} · {1}', inputs.mode, github.ref_name) || github.event.pull_request.title || github.event.head_commit.message }}
 on:
   push:
     branches: [main]
+    # A normal merge never starts a second build. Confirm a real version
+    # change below, since build.gradle.kts also contains ordinary dependencies.
+    paths: ['app/build.gradle.kts']
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    paths-ignore:
-      - 'macos/**'
-      - '.github/workflows/macos.yml'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Quick checks, release candidate or full regression
+        type: choice
+        default: quick
+        options: [quick, candidate, full]
 permissions:
   contents: read
 concurrency:
-  group: litz-verify-${{ github.ref }}
+  group: litz-verify-${{ github.ref }}-${{ inputs.mode || 'automatic' }}
   cancel-in-progress: true
 jobs:
-  gateway:
+  scope:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Quick checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && 2 || 1 }}
+          persist-credentials: false
+      - name: Check source, privacy rules, test registry and upgrade history
+        run: |
+          python3 -B .github/scripts/preflight.py
+          python3 -B .github/scripts/test_baseline.py -v
+          bash .github/scripts/test-installed-identity.sh
+      - name: Select verification scope
+        id: select
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          REQUESTED_MODE: ${{ inputs.mode }}
+        run: python3 -B .github/scripts/verify_mode.py
+  gateway:
+    needs: scope
+    if: needs.scope.outputs.mode == 'candidate' || needs.scope.outputs.mode == 'full'
     name: Self-hosted service
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -28,12 +59,6 @@ jobs:
           persist-credentials: false
       - name: Isolate Docker and pull the public gateway base
         run: python3 -B ../.github/scripts/docker_ci.py python:3.12-slim
-      - name: Check local guide links and screenshot metadata
-        run: python3 ../.github/scripts/check-docs.py
-      - name: Exercise interrupted baseline downloads with offline responses
-        run: python3 -B ../.github/scripts/test_baseline.py -v
-      - name: Verify cold launch and package observation boundaries
-        run: bash ../.github/scripts/test-installed-identity.sh
       - name: Check Compose profiles
         run: |
           docker compose --profile '*' config --quiet
@@ -63,7 +88,8 @@ jobs:
         if: always()
         run: docker compose down -v
   playback:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: scope
+    if: needs.scope.outputs.mode == 'candidate' || needs.scope.outputs.mode == 'full'
     name: fnOS playback and relay
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -97,7 +123,8 @@ jobs:
           retention-days: 3
           overwrite: true
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: scope
+    if: needs.scope.outputs.mode == 'candidate' || needs.scope.outputs.mode == 'full'
     name: Android · compile once, unit tests and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -107,8 +134,6 @@ jobs:
           persist-credentials: false
       - name: Isolate Docker and pull the public codec fixture image
         run: python3 -B .github/scripts/docker_ci.py navidrome/navidrome:0.65.0
-      - name: Preflight the release, test plan and sources before starting Gradle
-        run: python3 -B .github/scripts/preflight.py
       - name: Install the Android toolchain
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ]]; then
@@ -179,13 +204,12 @@ jobs:
           retention-days: 5
           overwrite: true
   emulator:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Android ${{ matrix.suite == 'music17' && '17' || '15' }} · ${{ matrix.suite }}
-    needs: build
+    needs: [scope, build]
     strategy:
       fail-fast: false
       matrix:
-        suite: [reader, workspace, upgrade, startup, music17]
+        suite: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '["reader","workspace","upgrade","startup","music17"]' || '["upgrade","startup"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.suite == 'music17' && 30 || 24 }}
     env:

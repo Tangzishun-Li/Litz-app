@@ -26,7 +26,8 @@ def select(channel):
     query = urlencode({"branch": ref, "event": event, "per_page": 20})
     runs = api("actions/workflows/verify.yml/runs?" + query)["workflow_runs"]
     run = next((x for x in runs if x["head_sha"] == head and x["head_branch"] == ref and
-                x["head_repository"]["full_name"] == REPOSITORY), None)
+                x["head_repository"]["full_name"] == REPOSITORY and
+                (stable or not x["display_title"].startswith("Verify Litz · quick · "))), None)
     if not run or run["status"] != "completed" or run["conclusion"] != "success":
         raise ValueError(f"{ref} requires a successful {event} verification at its current head")
     return head, run["id"]

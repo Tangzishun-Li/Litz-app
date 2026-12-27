@@ -1,18 +1,6 @@
 name: Verify Litz Desktop
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-    paths:
-      - 'desktop/**'
-      - 'selfhost/sync/**'
-      - '.github/workflows/desktop.yml'
-      - 'docs/brand/Litz.png'
-      - 'macos/Tools/Icon.swift'
-      - 'app/src/main/res/font/lxgw_wenkai_regular.ttf'
-      - 'app/src/main/res/drawable-nodpi/art_coast.jpg'
-      - 'app/src/main/res/drawable-nodpi/litz_*.png'
-      - 'app/src/main/assets/licenses/LXGWWenKai-OFL.txt'
-      - 'LICENSE'
+  # Run the native package checks once on the selected candidate, or on demand.
   workflow_dispatch:
 
 permissions:
@@ -24,7 +12,6 @@ concurrency:
 
 jobs:
   native:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: ${{ matrix.label }} · Rust tests, bundle, launch and navigation
     strategy:
       fail-fast: false
@@ -54,7 +41,6 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
