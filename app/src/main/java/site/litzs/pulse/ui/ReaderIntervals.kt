@@ -19,6 +19,8 @@ import site.litzs.pulse.data.RssSnapshot
 import site.litzs.pulse.rss.ReaderPlan
 import site.litzs.pulse.rss.ReaderPriority
 import site.litzs.pulse.rss.SourceRule
+import site.litzs.pulse.rss.matchesReaderTitle
+import site.litzs.pulse.rss.readerTitle
 
 internal enum class ReaderUnit(val label: String, val minutes: Int) {
     Minutes("分钟", 1), Hours("小时", 60), Days("天", 1440);
@@ -127,7 +129,7 @@ internal fun ReaderIntervals(
         val text = term.trim()
         directory.feeds.filter { feed ->
             (!customOnly || feed.id in custom) &&
-                (feed.title.contains(text, true) || groups[feed.categoryId].orEmpty().contains(text, true))
+                (feed.matchesReaderTitle(text) || groups[feed.categoryId].orEmpty().contains(text, true))
         }
     }
     val title = if (alerts == null) "按订阅设置" else "频道提醒"
@@ -174,7 +176,7 @@ internal fun ReaderIntervals(
                     .padding(horizontal = 6.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Strong(feed.title, 16, lines = 2)
+                        Strong(feed.readerTitle, 16, lines = 2)
                         Small(groups[feed.categoryId].orEmpty().ifBlank { "未分类" } +
                             if (feed.disabled) " · 已暂停" else "")
                     }
@@ -189,7 +191,7 @@ internal fun ReaderIntervals(
     editing?.let { feed ->
         if (alerts != null) ReaderChannelSettings(feed, plan, alerts[feed.id] ?: SourceRule(),
             update, { updateRule(feed.id, it) }, enableAlerts) { editing = null }
-        else ReaderIntervalEditor(feed.title, plan.intervals[feed.id], plan.minutes, { editing = null }) {
+        else ReaderIntervalEditor(feed.readerTitle, plan.intervals[feed.id], plan.minutes, { editing = null }) {
             update(plan.withInterval(feed.id, it))
             editing = null
         }
@@ -204,7 +206,7 @@ private fun ReaderChannelSettings(
 ) {
     var interval by remember(feed.id) { mutableStateOf(false) }
     val minutes = plan.intervals[feed.id] ?: plan.minutes
-    LibrarySheet(feed.title, close, "频道提醒", initiallyFull = true) {
+    LibrarySheet(feed.readerTitle, close, "频道提醒", initiallyFull = true) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (feed.disabled) Notice("来源已暂停")
@@ -229,7 +231,7 @@ private fun ReaderChannelSettings(
         }
         Button(close, Modifier.fillMaxWidth().padding(vertical = 10.dp)) { Text("返回频道列表") }
     }
-    if (interval) ReaderIntervalEditor(feed.title, plan.intervals[feed.id], plan.minutes, { interval = false }) {
+    if (interval) ReaderIntervalEditor(feed.readerTitle, plan.intervals[feed.id], plan.minutes, { interval = false }) {
         update(plan.withInterval(feed.id, it))
         interval = false
     }

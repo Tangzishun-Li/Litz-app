@@ -62,7 +62,8 @@ private const val STORIES = """SELECT a.id, a.source, a.title, a.published, a.li
     (SELECT value FROM meta WHERE key='icon.'||a.source)
     FROM articles a JOIN sources s ON a.source=s.feed
     WHERE s.subscribed=1 AND s.paused=0 AND s.feed>0
-    AND (instr(s.name,'每日')>0 OR instr(s.name,'雷达')>0 OR lower(a.link) LIKE '%github%'
+    AND (instr(s.name,'每日')>0 OR instr(s.name,'雷达')>0 OR instr(s.name,'$BRIEF_FEED_TITLE')>0
+        OR lower(a.link) LIKE '%github%'
         OR lower(a.link) LIKE '%youtu%' OR lower(a.link) LIKE '%bilibili%')"""
 
 private suspend fun cachedStories(
@@ -93,12 +94,14 @@ private suspend fun cachedStories(
                 val report = directory?.get(feed)
                 if (report != null && (report.disabled || report.errors > 0)) continue
                 val radar = BriefSource.isBriefFeed(source)
+                val title = rows.getString(2).orEmpty()
                 val kind = report?.kind?.takeIf { it == "youtube" || it == "bili" } ?: rows.getString(6).orEmpty()
                 val cover = if (images) rows.getString(8) else null
                 val icon = if (images && style.showIcon) rows.getString(9) else null
                 result.article(
-                    HomeUpdateTarget.Article(account, feed, id), GatewayImages.visible(rows.getString(2).orEmpty()),
-                    GatewayImages.visible(source), rows.getLong(3).takeIf { it in 1..253402300799L } ?: 0L,
+                    HomeUpdateTarget.Article(account, feed, id),
+                    GatewayImages.visible(if (radar) BriefSource.displayIssueTitle(title) else title),
+                    GatewayImages.visible(BriefSource.displayTitle(source)), rows.getLong(3).takeIf { it in 1..253402300799L } ?: 0L,
                     kind, rows.getString(4).orEmpty(), GatewayImages.visible(rows.getString(7).orEmpty()),
                     cover, icon, radar,
                 )

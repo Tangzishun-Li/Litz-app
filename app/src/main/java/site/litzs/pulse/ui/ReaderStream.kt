@@ -96,8 +96,8 @@ internal fun StoryRow(
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (style.showIcon) ReaderSourceIcon(row.source, row, session, style, 23.dp)
-                if (style.showSource) Text(row.source, Modifier.weight(1f),
+                if (style.showIcon) ReaderSourceIcon(row.sourceLabel, row, session, style, 23.dp)
+                if (style.showSource) Text(row.sourceLabel, Modifier.weight(1f),
                     color = if (muted) Quiet else Tide, fontSize = 13.sp, lineHeight = 18.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (time.isNotBlank()) Small(time, Quiet, lines = 1)
@@ -111,7 +111,7 @@ internal fun StoryRow(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         if (indicator && article.unread) Box(Modifier.padding(top = 9.dp).size(7.dp).background(Tide, CircleShape))
-                        Text(article.title, color = if (muted) Quiet else Navy,
+                        Text(row.articleLabel, color = if (muted) Quiet else Navy,
                             fontSize = if (style.compact) 16.sp else 18.sp,
                             lineHeight = if (style.compact) 22.sp else 25.sp, maxLines = if (narrow) 3 else 2,
                             overflow = TextOverflow.Ellipsis, fontWeight = if (muted) FontWeight.Medium else FontWeight.Bold)

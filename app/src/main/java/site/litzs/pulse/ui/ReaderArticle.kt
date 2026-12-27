@@ -206,8 +206,8 @@ internal fun ReaderArticle(
                     .semantics { contentDescription = "目录与查找" }
                     .clickable(enabled = blocks != null) { guideProgress = (progress * 100).toInt() },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (style.showIcon) ReaderSourceIcon(row.source, row, actions.session, style, 25.dp)
-                    Strong(row.source, 15, style.accent, Modifier.weight(1f, fill = false))
+                    if (style.showIcon) ReaderSourceIcon(row.sourceLabel, row, actions.session, style, 25.dp)
+                    Strong(row.sourceLabel, 15, style.accent, Modifier.weight(1f, fill = false))
                     Glyph(Mark.SEARCH, style.muted, 16.dp)
                 }
                 ReaderVoice(blocks, style, { list.firstVisibleItemIndex - 1 }, { status = it }) { index ->
@@ -286,7 +286,7 @@ internal fun ReaderArticle(
                         contentPadding = PaddingValues(start = style.margin.dp, end = style.margin.dp,
                             top = 24.dp, bottom = 34.dp)) {
                         item {
-                            Text(if (style.titleUppercase) item.title.uppercase() else item.title,
+                            Text(if (style.titleUppercase) row.articleLabel.uppercase() else row.articleLabel,
                                 Modifier.fillMaxWidth(), color = style.foreground, fontSize = (style.size + 7).sp,
                                 fontFamily = style.typeface(), textAlign = articleAlignment(style.titleAlign),
                                 fontWeight = if (style.titleBold) FontWeight.Bold else FontWeight.Normal,

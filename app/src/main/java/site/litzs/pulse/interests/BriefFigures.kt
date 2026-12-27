@@ -77,7 +77,6 @@ internal fun BriefFigure(
                         .clickable(role = Role.Button, onClickLabel = "查看大图") { opened = true }) {
                         Image(bitmap, description, Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .height(with(density) { height.toDp() }), contentScale = ContentScale.Fit)
-                        Small("轻点查看大图", Tide, Modifier.align(Alignment.End).padding(top = 4.dp))
                     }
                     if (opened) {
                         val detail = briefPicture(media, ReaderImageSize.Brief.Detail, active, automatic = false)

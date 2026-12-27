@@ -214,9 +214,9 @@ private fun ReaderCardSettingsBody(
                     items.isEmpty() -> Small("暂时没有匹配的文章", Cloud)
                     !face.titles -> Small("打开最新文章", Cloud)
                     else -> for (story in items.take(3)) {
-                        Small(story.entry.title, Panel, lines = 1)
+                        Small(story.articleLabel, Panel, lines = 1)
                         Small(
-                            listOf(story.source, minuteTime(story.entry.published)).filter { it.isNotBlank() }
+                            listOf(story.sourceLabel, minuteTime(story.entry.published)).filter { it.isNotBlank() }
                                 .joinToString(" · "),
                             Cloud, lines = 1,
                         )
@@ -230,7 +230,7 @@ private fun ReaderCardSettingsBody(
                 if (face.source == null) ReaderSegments(listOf("全分区") + Kind.entries.map { it.label },
                     (face.kind?.ordinal ?: -1) + 1) { face = face.copy(kind = Kind.entries.getOrNull(it - 1)) }
                 val label = when {
-                    face.source != null -> shelf.directory.feeds.find { it.id == face.source }?.title ?: "原订阅"
+                    face.source != null -> shelf.directory.feeds.find { it.id == face.source }?.readerTitle ?: "原订阅"
                     face.folder != null -> shelf.directory.categories.find { it.id == face.folder }?.title ?: "原分类"
                     else -> "所有订阅"
                 }
@@ -273,7 +273,7 @@ internal fun readerCardScheduleSummary(
         val minutes = custom ?: plan.minutes
         val text = if (custom == null && minutes == 0 && !plan.automatic && plan.onStart) "打开时同步"
         else readerInterval(minutes)
-        return feed.title.take(16) + " " + text + if (custom != null && custom != plan.minutes) "（单独）" else ""
+        return feed.readerTitle.take(16) + " " + text + if (custom != null && custom != plan.minutes) "（单独）" else ""
     }
     val defaultText = if (plan.minutes == 0 && !plan.automatic && plan.onStart) "打开时同步"
     else readerInterval(plan.minutes)

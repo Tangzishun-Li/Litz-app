@@ -16,6 +16,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.BriefSource
+import site.litzs.pulse.rss.readerTitle
 
 internal val LocalRssPreview = staticCompositionLocalOf<(Context, Pairing, FeedIndex, Long) -> RssEntrySource> {
     ::freshPreview
@@ -28,7 +30,7 @@ internal fun RssPreviewSheet(
     key(account, feed.id, source) {
         var mode by remember { mutableIntStateOf(0) }
         var selected by remember { mutableStateOf<RssEntry?>(null) }
-        LibrarySheet(feed.title, close, "文章预览 · 只读，不改变已读或星标") {
+        LibrarySheet(feed.readerTitle, close, "文章预览 · 只读，不改变已读或星标") {
             Options(listOf("最近", "未读", "星标"), mode) { mode = it }
             key(mode) {
                 var page by remember { mutableStateOf(PreviewList()) }
@@ -82,7 +84,7 @@ internal fun RssPreviewSheet(
                                 if (timestamp != null) Small(time.format(timestamp))
                             }
                             Spacer(Modifier.height(5.dp))
-                            Strong(row.title, 17, Navy, lines = 2)
+                            Strong(BriefSource.articleLabel(feed.title, row.title), 17, Navy, lines = 2)
                             if (row.summary.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
                                 val excerpt = remember(row.summary) {
@@ -125,7 +127,7 @@ private fun ArticleDetail(feed: Feed, row: RssEntry, back: () -> Unit) {
             Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(end = 18.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(back) { Glyph(Mark.BACK, Tide, desc = "返回文章列表") }
-                Strong(feed.title, 15, Tide, Modifier.weight(1f))
+                Strong(feed.readerTitle, 15, Tide, Modifier.weight(1f))
                 Tag("只读预览", Tide, SoftSea)
             }
             HorizontalDivider(color = Line)
@@ -133,7 +135,7 @@ private fun ArticleDetail(feed: Feed, row: RssEntry, back: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(horizontal = 23.dp, vertical = 24.dp)) {
                 SelectionContainer {
                     Column {
-                        Text(row.title, color = Navy, style = MaterialTheme.typography.headlineSmall,
+                        Text(BriefSource.articleLabel(feed.title, row.title), color = Navy, style = MaterialTheme.typography.headlineSmall,
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, lineHeight = 34.sp)
                         Spacer(Modifier.height(11.dp))
                         Small(minuteTime(row.published) + (if (row.unread) "  ·  未读" else "  ·  已读") +

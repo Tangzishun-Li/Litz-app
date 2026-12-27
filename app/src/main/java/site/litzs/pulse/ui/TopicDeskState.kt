@@ -9,7 +9,7 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.interests.TopicSource
 
 internal enum class TopicPage(val label: String) {
-    LIST("选题库"), STARS("星标"), RADAR("雷达"), MANUAL("手填"),
+    LIST("选题库"), STARS("星标"), RADAR("GitHub 仓库发现"), MANUAL("手填"),
 }
 
 internal class TopicEdit(val initial: TopicDraft, local: Boolean, val radarScore: Int? = null) {

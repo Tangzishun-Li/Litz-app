@@ -32,12 +32,12 @@ internal fun ReaderDirectory(
         val groups = shelf.directory.categories.associate { it.id to it.title }
         val feeds = shelf.directory.feeds.filter { feed ->
             (kind == null || (shelf.assigned[feed.id] ?: feed.defaultKind()) == kind) &&
-                (feed.title.contains(term.trim(), true) || groups[feed.categoryId].orEmpty().contains(term.trim(), true))
+                (feed.matchesReaderTitle(term.trim()) || groups[feed.categoryId].orEmpty().contains(term.trim(), true))
         }
         when (sort) {
             1 -> feeds.sortedByDescending { unread[it.id] ?: 0 }
             2 -> feeds.sortedByDescending { rows[it.id]?.firstOrNull()?.entry?.published ?: 0 }
-            else -> feeds.sortedBy { it.title }
+            else -> feeds.sortedBy { it.readerTitle }
         }
     }
     val groups = shelf.directory.categories.associate { it.id to it.title }
@@ -77,10 +77,10 @@ internal fun ReaderDirectory(
                 onClick = { show(feed.id) }, onLongClick = { edit = feed }, onLongClickLabel = "编辑来源")
                 .padding(start = 15.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (shelf.style.showIcon) ReaderSourceIcon(feed.title, articles.firstOrNull(), actions.session,
+                if (shelf.style.showIcon) ReaderSourceIcon(feed.readerTitle, articles.firstOrNull(), actions.session,
                     shelf.style, 40.dp)
                 Column(Modifier.weight(1f)) {
-                    Strong(feed.title, 16, lines = 2)
+                    Strong(feed.readerTitle, 16, lines = 2)
                     Small(groups[feed.categoryId].orEmpty() + " · " + type.label +
                         if (rule.notify) " · " + rule.priority.label + "提醒" else "")
                     Small(if (articles.isEmpty()) "暂无离线文章" else articles.size.toString() + " 篇 · " +
@@ -88,7 +88,7 @@ internal fun ReaderDirectory(
                 }
                 val count = unread[feed.id] ?: 0
                 if (count > 0) Tag(count.toString(), Tide, SoftSea)
-                IconButton({ edit = feed }) { Glyph(Mark.MORE, Quiet, 20.dp, "管理" + feed.title) }
+                IconButton({ edit = feed }) { Glyph(Mark.MORE, Quiet, 20.dp, "管理" + feed.readerTitle) }
             }
         }
     }
@@ -121,7 +121,7 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             finally { busy = false }
         }
     }
-    LibrarySheet(feed.title, close) {
+    LibrarySheet(feed.readerTitle, close) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Strong("分区", 16)
@@ -193,7 +193,7 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             }
         }, Modifier.fillMaxWidth().padding(vertical = 10.dp), enabled = !busy) { Text("保存来源设置") }
     }
-    if (editingInterval) ReaderIntervalEditor(feed.title, interval, original.minutes, { editingInterval = false }) {
+    if (editingInterval) ReaderIntervalEditor(feed.readerTitle, interval, original.minutes, { editingInterval = false }) {
         interval = it
         editingInterval = false
     }

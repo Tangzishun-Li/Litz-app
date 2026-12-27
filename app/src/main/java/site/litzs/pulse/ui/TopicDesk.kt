@@ -153,7 +153,7 @@ private fun TopicLibrary(state: TopicDeskState, list: LazyListState) {
         }
         if (combined.isEmpty()) {
             item {
-                Notice("还没有选题。点上方「星标」或「雷达」挑选项目，也可以手填 GitHub 链接。")
+                Notice("还没有选题。可以从星标或 GitHub 仓库发现中挑选，也可以手填链接。")
             }
             return@LazyColumn
         }
@@ -243,7 +243,7 @@ private fun TopicPicker(state: TopicDeskState) {
             list.scrollToItem(0)
             if (pasted) return@LaunchedEffect
             if (!interests || (current && !rss)) {
-                note = if (!interests) "收藏夹已停用，可手填仓库或在雷达粘贴链接。" else "RSS 阅读已停用，可切换到简报收藏或粘贴链接。"
+                note = if (!interests) "收藏夹已停用，可手填仓库或粘贴链接。" else "RSS 阅读已停用，可切换到简报收藏或粘贴链接。"
                 rows = emptyList()
                 return@LaunchedEffect
             }
@@ -258,7 +258,7 @@ private fun TopicPicker(state: TopicDeskState) {
                         note = "本机缓存  ·  " + doc.title.ifBlank { doc.day?.toString().orEmpty() }
                         rows = TopicSources.issue(doc.digest)
                     } else {
-                        note = "没有缓存的项目雷达。可先在 RSS 阅读打开一期，或在这里粘贴链接。"
+                        note = "暂无缓存的原刊，可先从 RSS 阅读打开一期。"
                         rows = emptyList()
                     }
                 } else {
@@ -311,7 +311,7 @@ private fun TopicPicker(state: TopicDeskState) {
                             note = ""
                         } else note = "内容超过 65,536 个字符，请分批粘贴。"
                     }, Modifier.fillMaxWidth().testTag("topics-paste"),
-                    minLines = 3, maxLines = 6, label = { Text("粘贴多条雷达链接或 owner/repo") })
+                    minLines = 3, maxLines = 6, label = { Text("粘贴仓库链接或 owner/repo") })
                 Button({
                     focus.clearFocus()
                     query = ""
