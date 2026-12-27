@@ -842,6 +842,78 @@ class DesktopGrantTests(unittest.TestCase):
         desktop_music.disable(self.root)
         self.assertFalse((self.root / desktop_music.NAS).exists())
 
+    def test_desktop_selection_only_expands_the_authorized_repair_body(self):
+        from test_playlist_follow import card, song
+        from unittest.mock import Mock
+
+        library = self.app.db
+        scope = "c" * 32
+        self.set_netease(library, scope)
+        desktop_music.allow(self.root, library)
+        token, device = self.enroll(["netease"])
+        other, _ = self.enroll(["netease"])
+        pair = library.pair({"kind": "nas", "name": "Fixture"})
+        receiver = library.worker("/agent/join", "", field(kind="nas", code=pair["code"]))
+        auth = "Bearer " + receiver["token"]
+        library.worker("/agent/claim", auth, field(catalog=True))
+        songs = [song(i) for i in range(1, 102)]
+        key = card()["key"]
+
+        def upstream(op, _):
+            return [card(count=len(songs))] if op == "user_playlists" else songs
+
+        def request(data, expected=200, who=token):
+            status, raw = self.send(NETEASE, "POST", data, HTTP_AUTHORIZATION="Bearer " + who)
+            self.assertEqual(expected, status)
+            if status == 200:
+                self.assertNotIn(b"streams", raw)
+                self.assertNotIn(b"scope", raw)
+                self.assertNotIn(b"cookie", raw)
+                return json.loads(raw)
+
+        library.engine.query = Mock(side_effect=upstream)
+        library.preview_item = Mock()
+        base = dict(op="backup", key=key, scope=scope)
+        desktop_music.allow_nas(self.root, library, device)
+        initial = request(field(action="state", **base))
+        self.assertTrue(initial["selective"])
+        base["revision"] = initial["revision"]
+        request(field(action="scan", **base))
+        claim = library.worker("/agent/claim", auth, field(catalog=True))
+        library.worker("/agent/catalog", auth, field(scan=claim["scan"], offset=0, end=True))
+        preview = field(action="inspect", selective=True, **base)
+        request(preview.ljust(513), 400)
+        request(preview, 403, other)
+        library.engine.query.assert_not_called()
+        audit = request(preview)["audit"]
+        self.assertEqual(101, len(audit["items"]))
+        keys = [row["key"] for row in audit["items"][:100]]
+        selected = field(action="repair_selected", keys=keys, proof=audit["proof"], **base)
+        self.assertGreater(len(selected), 512)
+        self.assertLessEqual(len(selected), 4096)
+        request(selected.ljust(4097), 400)
+        request(selected, 403, other)
+        request(field(action="repair_selected", keys=keys, proof=audit["proof"],
+                      **dict(base, scope="d" * 32)), 409)
+
+        def revoke(op, params):
+            if op == "playlist":
+                desktop_music.disable_nas(self.root)
+            return upstream(op, params)
+
+        library.engine.query.side_effect = revoke
+        request(selected, 403)
+        with library.connect() as c:
+            self.assertEqual(0, c.execute("SELECT count(*) FROM jobs").fetchone()[0])
+        desktop_music.allow_nas(self.root, library, device)
+        library.engine.query.side_effect = upstream
+        result = request(selected)
+        self.assertEqual(("off", 100, 100), (result["state"], result["added"], result["audit"]["queued"]))
+        self.assertEqual(keys, [r["key"] for r in result["audit"]["items"] if r["reason"] == "queued"])
+        request(selected, 409)
+        request(field(op="play", key=key, scope=scope, track=keys[0]), 403)
+        library.preview_item.assert_not_called()
+
     def test_desktop_stream_requires_separate_grant_live_playlist_and_scope(self):
         from email.message import Message
         from unittest.mock import Mock

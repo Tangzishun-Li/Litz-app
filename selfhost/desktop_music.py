@@ -20,6 +20,7 @@ PLAY = "desktop-playback.sha256"
 NAS = "desktop-nas.sha256"
 SEARCH = "desktop-search.sha256"
 LIMIT = 512
+SELECTION_LIMIT = 4096
 _slot = threading.BoundedSemaphore(1)
 
 
@@ -122,14 +123,16 @@ def _backup(root, owner, auth, principal, data):
     check(not principal.legacy and principal.allows("netease"), 403)
     scope = data.get("scope")
     check(isinstance(scope, str) and re.fullmatch("[a-f0-9]{32}", scope))
-    check(data.get("action") in ("state", "scan", "inspect", "repair", "start", "pause", "resume"))
+    check(data.get("action") in ("state", "scan", "inspect", "repair", "repair_selected",
+                                "start", "pause", "resume"))
     with owner.personal.session_lock:
         check(_bound_scope(owner) == scope, 409)
         _allowed(root, auth, scope, principal)
 
     command = dict(data)
-    del command["scope"]
     command["op"] = command.pop("action")
+    if command["op"] != "repair_selected" and not (command["op"] == "inspect" and command.get("selective") is True):
+        del command["scope"]
     return owner.follows.phone(command, authorize=lambda: authorize_nas(root, auth, principal, scope))
 
 
@@ -275,12 +278,13 @@ def handle(root, owner, auth, raw, *, playback=False):
     try:
         principal = desktop_grants.authenticate(root, auth)
         check(principal is not None, 401)
-        check(isinstance(raw, bytes) and 0 < len(raw) <= LIMIT)
+        check(isinstance(raw, bytes) and 0 < len(raw) <= SELECTION_LIMIT)
         try:
             data = json.loads(raw.decode("utf-8"), object_pairs_hook=_fields)
         except (ValueError, RecursionError):
             return 400, None
         check(isinstance(data, dict))
+        check(len(raw) <= LIMIT or (data.get("op") == "backup" and data.get("action") == "repair_selected"))
         if data.get("op") in ("backup", "lookup") or "catalog" in data:
             check(_slot.acquire(False), 429)
             try:
