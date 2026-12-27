@@ -6,6 +6,7 @@ import android.os.PersistableBundle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -13,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -31,12 +33,17 @@ import site.litzs.pulse.data.*
 @Composable
 internal fun MacPairingEntry(settings: SettingsState) {
     val revision by ServiceProfile.revision.collectAsState()
+    val binding by ServiceProfile.bindingRevision.collectAsState()
     val routes = remember(revision) { ServiceProfile.routes }
-    val link = remember(settings.pairing, settings.servicesReady, routes) { MacLink.from(settings) }
+    val app = LocalContext.current.applicationContext
+    val owner = rememberDesktopBookOwner()
+    val link = remember(settings.pairing, settings.servicesReady, routes, binding, owner) {
+        MacLink.from(settings, owner?.let { DesktopBookAccess.bound(app, it) })
+    }
     var open by remember(link) { mutableStateOf(false) }
     Shortcut(
-        Mark.PC, "连接 Mac",
-        if (link == null) "先在连接设置中配对" else "按类别授权、管理多台 Mac 的只读访问",
+        Mark.PC, "连接 Mac 或 Windows",
+        if (link == null) "先在连接设置中配对" else "选择电脑能读取的内容，或仅申请书籍",
         Tide, SoftSea,
     ) { open = true }
     if (open) MacPairingDialog(link, { open = false })
@@ -44,7 +51,7 @@ internal fun MacPairingEntry(settings: SettingsState) {
 
 internal fun macClip(edge: String, code: String): ClipData {
     val payload = edge + "\n" + code.chunked(4).joinToString("-")
-    return ClipData.newPlainText("Litz Mac", payload).apply {
+    return ClipData.newPlainText("Litz 电脑配对", payload).apply {
         description.extras = PersistableBundle().apply {
             putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
@@ -66,11 +73,33 @@ internal fun MacPairingDialog(
     var selectedGrants by remember(link) {
         mutableStateOf(emptySet<MacGrant>())
     }
+    var booksOnly by remember(link) { mutableStateOf(false) }
+    var music by remember(link) { mutableStateOf(false) }
+    var firstStatus by remember(link) { mutableStateOf(true) }
+    var edited by remember(link) { mutableStateOf(false) }
     var revokeTarget by remember(link) { mutableStateOf<String?>(null) }
     var confirmRevoke by remember(link) { mutableStateOf<String?>(null) }
     var now by remember(link) { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
     val leave by rememberUpdatedState(close)
+    fun acceptOffer(latest: MacStatus) {
+        if (firstStatus && !edited && selectedGrants.isEmpty() && !booksOnly) {
+            selectedGrants = latest.pairDefaults
+            music = latest.pairMusic && MacGrant.NETEASE in selectedGrants
+        }
+        firstStatus = false
+        val kept = selectedGrants.filterTo(mutableSetOf()) { it in latest.supported && it.wire !in latest.unsupported }
+        if (MacGrant.MONITOR !in kept) kept.removeAll { it.requiresMonitor }
+        selectedGrants = kept
+        if (MacGrant.NETEASE !in kept || !latest.pairMusic) music = false
+        if (!latest.bookRequests) booksOnly = false
+    }
+    fun chooseGrant(grant: MacGrant, checked: Boolean) {
+        edited = true
+        selectedGrants = if (checked) selectedGrants + grant else selectedGrants - grant
+        if (grant == MacGrant.NETEASE && !checked) music = false
+    }
     fun applyTicketStatus(held: MacStatus, latest: MacStatus) {
+        acceptOffer(latest)
         val check = macCheckTicket(held, latest)
         status = check.status
         warning = ""
@@ -124,7 +153,14 @@ internal fun MacPairingDialog(
             return@LaunchedEffect
         }
         try {
-            val next = link.request(op, selected, target, replaceId = replaceId, ticketId = cancelId)
+            val requestBooks = op == MacAction.ISSUE && booksOnly
+            val requestMusic = op == MacAction.ISSUE && music && !booksOnly && MacGrant.NETEASE in selected
+            if (requestBooks && (prior?.bookRequests != true || selected.isNotEmpty()))
+                throw MacLinkFailure("请刷新后重新核对书籍申请能力")
+            if (requestMusic && prior?.pairMusic != true)
+                throw MacLinkFailure("请刷新后重新核对这台电脑的音乐授权。")
+            val next = link.request(op, selected, target, replaceId = replaceId,
+                ticketId = cancelId, booksOnly = requestBooks, pairMusic = requestMusic)
             now = System.currentTimeMillis() / 1000L
             when (op) {
                 MacAction.REVOKE -> {
@@ -141,6 +177,9 @@ internal fun MacPairingDialog(
                             pending = it.pending,
                             legacy = it.legacy && kept.any { d -> d.legacy },
                             supported = it.supported,
+                            bookRequests = it.bookRequests,
+                            pairMusic = it.pairMusic,
+                            issuedMusic = it.issuedMusic,
                             unsupported = it.unsupported,
                             revoked = next.revoked,
                             revokedFor = removed,
@@ -182,6 +221,10 @@ internal fun MacPairingDialog(
                         pending = pending,
                         legacy = old?.legacy == true,
                         supported = next.supported,
+                        bookRequests = next.bookRequests,
+                        pairMusic = old?.pairMusic == true && MacGrant.NETEASE in next.supported &&
+                            MacGrant.NETEASE.wire !in next.unsupported,
+                        issuedMusic = next.issuedMusic,
                         unsupported = next.unsupported,
                         ticketId = next.ticketId,
                         pendingIds = pendingIds,
@@ -215,6 +258,8 @@ internal fun MacPairingDialog(
                             pending = remaining,
                             legacy = old.legacy,
                             supported = old.supported,
+                            bookRequests = old.bookRequests,
+                            pairMusic = old.pairMusic,
                             unsupported = old.unsupported,
                             pendingIds = pendingIds,
                             cancelled = count,
@@ -227,7 +272,10 @@ internal fun MacPairingDialog(
                     }
                 }
                 MacAction.STATUS -> {
-                    if (active != null) applyTicketStatus(active, next) else status = next
+                    if (active != null) applyTicketStatus(active, next) else {
+                        acceptOffer(next)
+                        status = next
+                    }
                 }
                 MacAction.DEVICES -> {
                     status = next
@@ -292,12 +340,13 @@ internal fun MacPairingDialog(
                     Badge(Mark.PC, Tide, SoftSea)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Strong("连接 Mac", 20)
+                        Strong("连接 Mac 或 Windows", 20)
                         val title = when {
                             current == null -> "桌面端只读"
-                            current.devices.size == 1 -> "已授权一台 Mac"
+                            current.devices.size == 1 -> "已授权一台电脑"
                             current.devices.size > 1 -> "已授权 ${current.devices.size} 台设备"
                             current.legacy -> "旧绑定保留原只读范围"
+                            current.pairMusic -> "按电脑分别授权"
                             else -> "桌面端只读"
                         }
                         Small(title, Tide)
@@ -305,34 +354,68 @@ internal fun MacPairingDialog(
                     TextButton(onClick = close) { Text("完成") }
                 }
                 if (link == null) {
-                    Text("先在连接设置中配对这部手机，再为 Mac 生成一次性配对码。", color = Print)
+                    Text("先在连接设置中配对这部手机，再为电脑生成一次性配对码。", color = Print)
                 } else {
-                    Text("每台桌面设备仅按所选类别读取数据；服务端独立保存并回显权限，撤销只影响指定设备。节点管理（nodes）当前无桌面接口，不支持授予，不会请求全量权限。",
+                    Text("每台电脑的权限单独保存，撤销只影响指定设备。核对下方选项后，点生成配对码才会签发。",
                         color = Quiet)
                     if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     if (warning.isNotBlank()) {
                         Text(warning, color = Copper)
                         OutlinedButton({ action = MacAction.STATUS }, Modifier.fillMaxWidth()) { Text("重新查询") }
                     }
-                    Text("只读授权类别（显式选择，以服务端结果为准）", color = Print,
+                    Text("读取权限", color = Print,
                         fontWeight = FontWeight.SemiBold)
+                    if (current != null && (current.pairDefaults.isNotEmpty() || selectedGrants.isNotEmpty() || booksOnly)) {
+                        if (!edited && selectedGrants.isNotEmpty() && current.code == null)
+                            Small("已按当前网关建议预选，可以逐项修改或清空。", lines = 3)
+                        TextButton({
+                            edited = true
+                            selectedGrants = emptySet()
+                            music = false
+                            booksOnly = false
+                        }, enabled = !busy) { Text("清空选择") }
+                    }
+                    if (current?.bookRequests == true) {
+                        val choose = !busy && selectedGrants.isEmpty()
+                        Row(Modifier.fillMaxWidth().clickable(enabled = choose) { edited = true; booksOnly = !booksOnly },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(booksOnly, { edited = true; booksOnly = it }, enabled = choose)
+                            Text("只申请书籍", color = Print)
+                        }
+                        Small("仅配对电脑，不授予任何只读数据。电脑发起申请后，仍须在书房单独批准一本原书。", lines = 4)
+                    }
                     for (grant in MacGrant.entries) {
+                        if (grant == MacGrant.FLOW && current?.supported?.contains(grant) != true) continue
                         val checked = grant in selectedGrants
-                        val selectable = !busy && current?.supported?.contains(grant) == true && when (grant) {
-                            MacGrant.DETAILS, MacGrant.PROCESSES -> MacGrant.MONITOR in selectedGrants
-                            MacGrant.MONITOR -> MacGrant.DETAILS !in selectedGrants && MacGrant.PROCESSES !in selectedGrants
+                        val selectable = !busy && !booksOnly && current != null && grant in current.supported &&
+                            grant.wire !in current.unsupported && when (grant) {
+                            MacGrant.DETAILS, MacGrant.PROCESSES, MacGrant.FLOW -> MacGrant.MONITOR in selectedGrants
+                            MacGrant.MONITOR -> MacGrant.DETAILS !in selectedGrants &&
+                                MacGrant.PROCESSES !in selectedGrants && MacGrant.FLOW !in selectedGrants
                             else -> true
                         }
                         Row(
                             Modifier.fillMaxWidth().clickable(enabled = selectable) {
-                                selectedGrants = if (checked) selectedGrants - grant else selectedGrants + grant
+                                chooseGrant(grant, !checked)
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Checkbox(checked, {
-                                selectedGrants = if (checked) selectedGrants - grant else selectedGrants + grant
-                            }, enabled = selectable)
+                            Checkbox(checked, { chooseGrant(grant, it) }, enabled = selectable)
                             Text(grant.title + "  ·  " + grant.wire, color = Print)
+                        }
+                        if (grant == MacGrant.NETEASE && current?.pairMusic == true) {
+                            val available = selectable && checked
+                            Column(Modifier.fillMaxWidth().padding(start = 12.dp)) {
+                                Row(Modifier.fillMaxWidth().toggleable(
+                                    value = music, enabled = available, role = Role.Checkbox,
+                                    onValueChange = { edited = true; music = it },
+                                ), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(music, onCheckedChange = null, enabled = available)
+                                    Text("网易云播放、搜歌和飞牛入库", color = Print)
+                                }
+                                Small("需先勾选网易云读取。允许这台电脑使用现有授权播放和搜歌，并提交飞牛入库任务。仅此电脑有效，手机换绑后失效。",
+                                    lines = 8)
+                            }
                         }
                     }
                     Small("节点管理（nodes）当前没有桌面接口，不支持授权；未选中的类别不会被授予。", lines = 3)
@@ -379,7 +462,10 @@ internal fun MacPairingDialog(
                                             fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
                                             fontSize = 20.sp, lineHeight = 28.sp, textAlign = TextAlign.Center)
                                         Text(link.edge, color = Quiet, fontSize = 14.sp, textAlign = TextAlign.Center)
-                                        Small("本次邀请授权：" + current.grants.joinToString("、") { it.title }, Tide, lines = 8)
+                                        Small(if (current.grants.isEmpty()) "只申请书籍，原书仍需单独批准"
+                                            else "本次邀请授权：" + current.grants.joinToString("、") { it.title },
+                                            Tide, lines = 8)
+                                        if (current.issuedMusic) Small("已确认本次授权包含播放、搜歌和飞牛入库。", Tide, lines = 3)
                                     } else {
                                         Text("配对码只展示一次。若未保存，可重新生成。", color = Print)
                                     }
@@ -387,7 +473,7 @@ internal fun MacPairingDialog(
                             }
                         }
                         if (code != null) {
-                            Small("在 Mac 的「服务器连接 → 手机配对」中填写地址和配对码，并选择完全相同的类别。请勿转发给他人。", lines = 4)
+                            Small("在电脑「设备监控 → 连接服务器 → 手机配对码」中填写地址和配对码，勾选相同的选项。请勿转发给他人。", lines = 4)
                             Button({
                                 hint = try {
                                     val clip = macClip(link.edge, code)
@@ -395,23 +481,28 @@ internal fun MacPairingDialog(
                                     else checkNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
                                     "地址和配对码已复制"
                                 } catch (_: Exception) {
-                                    "无法复制，请在 Mac 手动输入。"
+                                    "无法复制，请在电脑上手动输入。"
                                 }
                             }, Modifier.fillMaxWidth(), enabled = !busy) { Text("复制地址和配对码") }
                         }
+                        val canIssue = !busy && if (booksOnly)
+                            current.bookRequests && selectedGrants.isEmpty()
+                        else selectedGrants.isNotEmpty() && selectedGrants.hasGrantDependencies() &&
+                            selectedGrants.all { it in current.supported && it.wire !in current.unsupported } &&
+                            (!music || current.pairMusic && MacGrant.NETEASE in selectedGrants)
                         if (!link.canIssue) {
-                            Text("Mac 当前只支持 /pulse-edge 地址。请先确认服务器路径，已有授权仍可撤销。", color = Copper)
+                            Text("电脑配对当前只支持 /pulse-edge 地址。请先确认服务器路径，已有授权仍可撤销。", color = Copper)
                         } else if (current.pending == 0 && code == null) {
                             Button({
                                 action = MacAction.ISSUE
-                            }, Modifier.fillMaxWidth(), enabled = !busy && selectedGrants.isNotEmpty()) {
+                            }, Modifier.fillMaxWidth(), enabled = canIssue) {
                                 Text("生成配对码")
                             }
-                            Small("15 分钟内有效，仅可使用一次；每台 Mac 独立授权。", lines = 3)
+                            Small("每台电脑单独授权。配对码 15 分钟内有效，只能用一次。", lines = 3)
                         } else if (code == null || current.ticketId != null) {
                             Button({
                                 action = MacAction.ISSUE
-                            }, Modifier.fillMaxWidth(), enabled = !busy && selectedGrants.isNotEmpty()) {
+                            }, Modifier.fillMaxWidth(), enabled = canIssue) {
                                 Text("重新生成配对码")
                             }
                             if (code != null) {
@@ -459,6 +550,8 @@ private fun MacStatus.expiredTicket(): MacStatus {
         pending = remaining,
         legacy = legacy,
         supported = supported,
+        bookRequests = bookRequests,
+        pairMusic = pairMusic,
         unsupported = unsupported,
         revoked = revoked,
         revokedFor = revokedFor,

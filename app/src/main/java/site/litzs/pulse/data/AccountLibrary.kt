@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Local parsing only. Never resolve a supplied URL and never send tracking IDs. */
@@ -61,10 +62,11 @@ internal class AccountLibrary(
         },
         followRequest = { data ->
             check(Part.MUSIC.enabled(c))
-            val result = Seoul.followPlaylist(p, data.toString())
+            val detailed = data.opt("selective") == true || data.optString("op") == "repair_selected"
+            val result = Seoul.followPlaylist(p, data.toString(), detailed)
             currentCoroutineContext().ensureActive()
             check(Part.MUSIC.enabled(c))
-            JSONObject(result)
+            withContext(Dispatchers.Default) { JSONObject(result) }
         },
         issueNasCode = {
             check(Part.MUSIC.enabled(c))
@@ -96,13 +98,52 @@ internal class AccountLibrary(
             require(proof.matches(Regex("[a-f0-9]{32}")))
             input.put("proof", proof)
         }
+        return followCall(card, input)
+    }
+
+    /** Deliberately separate from whole-playlist repair, which can also enable future sync. */
+    suspend fun inspectSelection(card: AccountCard, state: FollowState): FollowState {
+        require(state.selective)
+        val input = selectionInput(card, state, "inspect").put("selective", true)
+        return followCall(card, input).also {
+            if (it.issue.isEmpty() && it.revision != null) require(it.selective && !it.audit?.items.isNullOrEmpty())
+        }
+    }
+
+    suspend fun repairSelection(card: AccountCard, state: FollowState, keys: List<String>): FollowState {
+        require(state.mayRepairSelection && keys.size in 1..100 && keys.distinct().size == keys.size)
+        val audit = requireNotNull(state.audit)
+        val permitted = audit.items.filter { it.eligible }.mapTo(hashSetOf()) { it.key }
+        require(keys.all { it in permitted })
+        val input = selectionInput(card, state, "repair_selected")
+            .put("proof", audit.proof).put("keys", JSONArray(keys))
+        return followCall(card, input).also {
+            if (it.issue.isEmpty() && it.revision != null) {
+                val reply = requireNotNull(it.audit).items.associateBy { item -> item.key }
+                require(it.selective && it.added == keys.size && keys.all { key ->
+                    reply[key]?.let { row -> row.reason == "queued" && row.detail == "waiting" } == true
+                })
+            }
+        }
+    }
+
+    private fun selectionInput(card: AccountCard, state: FollowState, op: String): JSONObject {
+        require(card.key != null && key.matches(card.key) && card.publicId == null)
+        require(card.scope != null && CLOUD_SCOPE.matches(card.scope))
+        require(state.revision != null && CLOUD_SCOPE.matches(state.revision))
+        return JSONObject().put("op", op).put("key", card.key)
+            .put("scope", card.scope).put("revision", state.revision)
+    }
+
+    private suspend fun followCall(card: AccountCard, input: JSONObject): FollowState {
         val ticket = cache.ticket()
         if (card.scope != null) cache.checkCard(ticket, card)
         val body = checkNotNull(followRequest).invoke(input)
+        val result = withContext(Dispatchers.Default) { FollowState.parse(body) }
         cache.verify(ticket)
         if (card.scope != null) cache.checkCard(ticket, card)
         currentCoroutineContext().ensureActive()
-        return FollowState.parse(body)
+        return result
     }
 
     private fun parseIndex(body: JSONObject, scope: String): CloudIndex {

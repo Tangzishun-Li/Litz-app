@@ -8,6 +8,12 @@ import music_shelf
 from music_shelf import check
 
 FRESH_FOR = 30 * 60
+FAILURES = {"unavailable", "storage", "invalid", "timeout", "engine"}
+QUALITY_FAILURES = {
+    "quality_rights", "quality_paid", "quality_preview", "quality_limit", "quality_receiver",
+    "quality_format", "quality_upstream", "quality_unsupported", "quality_unavailable",
+    "quality_lossless_disabled",
+}
 
 
 def install(c):
@@ -36,27 +42,52 @@ def label(item):
     return tuple(" ".join(item[field].casefold().split()) for field in ("name", "artist", "album"))
 
 
-def matches(c, tracks):
+def matches(c, tracks, *, review=False):
     # A receiver suffix is stronger than tags. A third-party file must have
     # unambiguous title, artist AND album. Never treat a title alone as proof.
     ids = Counter(uid[:12] for uid in tracks)
     names = Counter(label(t) for t in tracks.values())
-    markers, albums = set(), Counter()
+    markers, albums = Counter(), Counter()
+    marked, recordings, releases = set(), set(), set()
     for row in c.execute(
         "SELECT name,artist,album,marker FROM nas_songs LEFT JOIN nas_song_markers USING(version,pos) "
         "WHERE version=(SELECT active FROM nas_progress)"
     ):
+        info = label(row)
         if row["marker"]:
-            markers.add(row["marker"])
+            markers[row["marker"]] += 1
+            marked.add(info)
         else:
-            albums[label(row)] += 1
-    found, ambiguous = set(), set()
+            albums[info] += 1
+        if review:
+            if all(info[:2]):
+                recordings.add(info[:2])
+            if info[0] and info[2]:
+                releases.add((info[0], info[2]))
+    found, ambiguous = {}, {}
     for uid, song in tracks.items():
         info = label(song)
         if uid[:12] in markers:
-            (found if ids[uid[:12]] == 1 else ambiguous).add(uid)
+            if ids[uid[:12]] == markers[uid[:12]] == 1:
+                found[uid] = "marker"
+            else:
+                ambiguous[uid] = "ambiguous"
         elif all(info) and info in albums:
-            (found if names[info] == albums[info] == 1 else ambiguous).add(uid)
+            if names[info] == albums[info] == 1 and info not in marked:
+                found[uid] = "tags"
+            else:
+                ambiguous[uid] = "ambiguous"
+        elif review and info in marked and all(info):
+            # A matching label carrying another provider key is not proof.
+            ambiguous[uid] = "ambiguous"
+        elif review and info[:2] in recordings:
+            # A release may be missing its album or credited to another one.
+            # Review it before repairing old songs, without changing the
+            # full-label rule for the existing incremental subscription.
+            ambiguous[uid] = "album_mismatch"
+        elif review and (info[0], info[2]) in releases:
+            # The artist differs or is missing. A title alone never qualifies.
+            ambiguous[uid] = "ambiguous"
     return found, ambiguous
 
 
@@ -78,42 +109,55 @@ def _version(job):
     return json.dumps([job["id"], job["state"], job["changed"], job["detail"], job["quality"]])
 
 
-def inspect(c, key, tracks, scope, status):
+def _classify(uid, job, found, ambiguous, deferred, usable, started, scope, bound):
+    if job and ((bound and job["scope"] != scope) or job["scope"] not in (None, scope)):
+        # A job from an earlier account must not disclose its failure or be
+        # retried under a new one. Library files are separate evidence.
+        return ("found", found[uid]) if uid in found else ("manual", "account")
+    if job and job["state"] in ("waiting", "working"):
+        return "queued", job["state"]
+    if uid in found:
+        return "found", found[uid]
+    if uid in ambiguous:
+        return "manual", ambiguous[uid]
+    if uid in deferred:
+        return "deferred", ""
+    if job:
+        detail = job["detail"] or ""
+        if detail == "revoked" or detail in QUALITY_FAILURES:
+            return "manual", detail
+        if job["quality"] != "auto" or detail.startswith("quality_"):
+            return "manual", "quality"
+        if job["state"] == "failed":
+            return "failed", detail if detail in FAILURES else "unknown"
+    if not usable:
+        return "verify", "scan_required"
+    if not job:
+        return "missing", ""
+    if job["state"] == "done" and started and job["changed"] < int(started[0]):
+        return "removed", ""
+    return "verify", "written_after_scan"
+
+
+def inspect(c, key, tracks, scope, status, *, selective=False):
     """Report disjoint states. A receipt, job or watermark never proves file presence."""
     scan = status["catalog"]
     keyset = c.execute("SELECT active FROM nas_progress").fetchone()[0]
     started = c.execute("SELECT value FROM options WHERE k='nas_scan_started'").fetchone()
-    found, ambiguous = matches(c, tracks) if scan["usable"] else (set(), set())
+    found, ambiguous = matches(c, tracks, review=True) if scan["usable"] else ({}, {})
     bound = c.execute("SELECT 1 FROM options WHERE k='netease_bound' AND value='1'").fetchone()
     jobs = _jobs(c, tracks)
     deferred = {r[0] for r in c.execute("SELECT track FROM playlist_repairs WHERE playlist=?", (key,))}
     counts = dict(total=len(tracks), found=0, queued=0, missing=0, failed=0, removed=0,
                   verify=0, manual=0, deferred=0)
-    plan, examples = {}, []
+    plan, examples, items = {}, [], []
     for uid, song in tracks.items():
         job = jobs.get(uid)
-        if job and job["state"] in ("waiting", "working"):
-            group = "queued"
-        elif uid in found:
-            group = "found"
-        elif uid in deferred:
-            group = "deferred"
-        elif not scan["usable"]:
-            group = "failed" if job and job["state"] == "failed" else "verify"
-        elif uid in ambiguous:
-            group = "manual"
-        elif not job:
-            group = "missing"
-        elif job["state"] == "done" and (not started or job["changed"] >= int(started[0])):
-            group = "verify"
-        elif ((bound and job["scope"] != scope) or job["scope"] not in (None, scope)
-              or job["quality"] != "auto"
-              or job["detail"] == "revoked" or job["detail"].startswith("quality_")):
-            # Never implicitly change account, quality choice, or a rights refusal.
-            group = "manual"
-        else:
-            group = "failed" if job["state"] == "failed" else "removed"
+        group, detail = _classify(uid, job, found, ambiguous, deferred, scan["usable"], started, scope, bound)
         counts[group] += 1
+        if selective:
+            items.append(dict(key=uid, name=song["name"][:80], artist=song["artist"][:64],
+                              reason=group, detail=detail))
         if scan["usable"] and group in ("missing", "failed", "removed"):
             plan[uid] = _version(job)
         if group not in ("found", "queued", "deferred") and len(examples) < 6:
@@ -123,18 +167,57 @@ def inspect(c, key, tracks, scope, status):
     token = ""
     if scan["usable"] and status["state"] in ("off", "active") and not status["queuePaused"]:
         payload = [status["revision"], keyset, sorted(tracks), sorted(plan.items())]
+        if selective:
+            nonce = c.execute("SELECT value FROM options WHERE k='nas_selection_nonce'").fetchone()
+            # Keep a one-time selection distinct from consent to a whole-list
+            # repair. Retain no playlist, song, account or receiver IDs here.
+            snapshot = sorted((uid, t["name"], t["artist"], t["album"], t["duration"])
+                              for uid, t in tracks.items())
+            payload.extend(["selected", nonce[0] if nonce else "", snapshot])
         token = hashlib.sha256(json.dumps(payload).encode()).hexdigest()[:32]
-    return dict(**counts, examples=examples, proof=token), plan
+    audit = dict(**counts, examples=examples, proof=token)
+    if selective:
+        audit["items"] = items
+    return audit, plan
 
 
-def insert(c, song, now):
+def insert(c, song, now, *, retry=None):
+    # Refresh provider metadata from the verified account snapshot on retry.
+    # Leave local favourites, the original account and quality intact.
     uid = song["key"]
     c.execute("INSERT INTO tracks(id,item,accessed) VALUES(?,?,?) ON CONFLICT(id) "
               "DO UPDATE SET item=excluded.item,accessed=excluded.accessed",
               (uid, json.dumps(song, ensure_ascii=False), now))
-    job = secrets.token_hex(12)
-    c.execute("INSERT INTO jobs(id,track,state,changed) VALUES(?,?,'waiting',?)", (job, uid, now))
-    c.execute("INSERT INTO playlist_auto_jobs(job) VALUES(?)", (job,))
+    if retry is None:
+        job = secrets.token_hex(12)
+        c.execute("INSERT INTO jobs(id,track,state,changed) VALUES(?,?,'waiting',?)", (job, uid, now))
+    else:
+        # An old receipt cannot complete the new attempt. Require a fresh lease.
+        job = retry["id"]
+        c.execute("DELETE FROM job_receipts WHERE job=?", (job,))
+        c.execute("UPDATE jobs SET state='waiting', tries=0, lease=NULL, bytes=0, "
+                  "detail='', actual_quality='', changed=? WHERE id=?", (now, job))
+    c.execute("INSERT OR REPLACE INTO playlist_auto_jobs(job) VALUES(?)", (job,))
+
+
+def repair_selected(c, key, tracks, scope, status, proof, keys, now, limit):
+    """An explicit, atomic selection never opts in to future playlist updates."""
+    audit, plan = inspect(c, key, tracks, scope, status, selective=True)
+    check(audit["proof"] and proof == audit["proof"] and all(uid in plan for uid in keys),
+          409, "backup_changed")
+    busy = c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
+    check(busy + len(keys) <= limit, 409, "queue_full")
+    jobs = _jobs(c, keys)
+    for uid in keys:
+        insert(c, tracks[uid], now, retry=jobs.get(uid))
+    if status["state"] == "active":
+        # Do not re-queue a cancelled selection on the next incremental check.
+        # Unselected new songs still belong to that separate opt-in.
+        c.executemany("INSERT OR IGNORE INTO playlist_known(playlist,track) VALUES(?,?)",
+                      ((key, uid) for uid in keys))
+    # Even after cancelling every selected job the previous proof cannot
+    # authorize its replay. Leave legacy whole-list proofs unaffected.
+    c.execute("INSERT OR REPLACE INTO options VALUES('nas_selection_nonce',?)", (secrets.token_hex(16),))
 
 
 def confirm(c, key, tracks, scope, status, proof):
@@ -150,7 +233,7 @@ def drain(c, key, tracks, now, limit):
     if not rows:
         return 0, 0
     jobs = _jobs(c, tracks)
-    found, ambiguous = matches(c, tracks)
+    found, ambiguous = matches(c, tracks, review=True)
     room = limit - c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
     added = 0
     for uid, expected in rows:
@@ -158,16 +241,7 @@ def drain(c, key, tracks, now, limit):
         if uid in tracks and uid not in found and uid not in ambiguous and _version(job) == expected:
             if added >= room:
                 continue
-            if job is None:
-                insert(c, tracks[uid], now)
-            else:
-                # Retain the job's original account & quality. A new lease is
-                # required and an old receipt cannot complete the new attempt.
-                ident = job["id"]
-                c.execute("DELETE FROM job_receipts WHERE job=?", (ident,))
-                c.execute("UPDATE jobs SET state='waiting', tries=0, lease=NULL, bytes=0, "
-                          "detail='', actual_quality='', changed=? WHERE id=?", (now, ident))
-                c.execute("INSERT OR REPLACE INTO playlist_auto_jobs(job) VALUES(?)", (ident,))
+            insert(c, tracks[uid], now, retry=job)
             added += 1
         c.execute("DELETE FROM playlist_repairs WHERE playlist=? AND track=?", (key, uid))
     left = c.execute("SELECT COUNT(*) FROM playlist_repairs WHERE playlist=?", (key,)).fetchone()[0]

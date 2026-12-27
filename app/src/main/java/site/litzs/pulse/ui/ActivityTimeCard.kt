@@ -23,12 +23,7 @@ import site.litzs.pulse.data.*
 import androidx.lifecycle.repeatOnLifecycle
 
 @Composable
-internal fun ActivityTimeCard(open: (Destination)->Unit) {
-    val c=LocalContext.current
-    val parts=LocalParts.current.filter { it==Part.MUSIC || it==Part.READER }.sortedBy { if(it==Part.READER)0 else 1 }
-    if(parts.isEmpty()) return
-    var weekly by rememberSaveable { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+internal fun rememberCurrentDay(): java.time.LocalDate {
     var today by remember { mutableStateOf(java.time.LocalDate.now()) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(owner) {
@@ -40,6 +35,17 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
             }
         }
     }
+    return today
+}
+
+@Composable
+internal fun ActivityTimeCard(open: (Destination)->Unit) {
+    val c=LocalContext.current
+    val parts=LocalParts.current.filter { it==Part.MUSIC || it==Part.READER }.sortedBy { if(it==Part.READER)0 else 1 }
+    if(parts.isEmpty()) return
+    var weekly by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val today = rememberCurrentDay()
     var tick by remember { mutableIntStateOf(0) }
     DisposableEffect(parts,c) {
         val stores=parts.map { if(it==Part.MUSIC) ActivityTime.music(c) else ReaderStore.prefs(c) }
@@ -54,7 +60,7 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
     val scale=data.values.maxOf { it.maxOrNull() ?: 0L }.coerceAtLeast(60)
     var choosingPeriod by remember { mutableStateOf(false) }
     val weekStart = today.minusDays(6)
-    PanelBox(pad=16) {
+    PanelBox(Modifier.testTag("home-activity"), pad=16) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 Row(Modifier.clip(RoundedCornerShape(12.dp)).testTag("activity-period")

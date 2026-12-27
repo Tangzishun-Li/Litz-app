@@ -238,7 +238,8 @@ internal enum class NasList(val title: String) {
     TRACKS("歌曲"), PLAYLISTS("歌单"), FAVORITES("喜欢"), RECENT("专辑"), SEARCH("搜索")
 }
 
-internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = PlaybackTransport.use(http),private val original:String=profile.identity) {
+internal class NasMusic(val profile: NasProfile, private val client: Call.Factory = PlaybackTransport.use(http),private val original:String=profile.identity) {
+    internal fun withTransport(calls: Call.Factory) = NasMusic(profile, calls, original)
     private fun id(s: String) = s.also { require(it.isNotBlank() && it.length<=240 && it.none(Char::isISOControl)) }
     private fun song(row: JSONObject, parentArt:String = ""): Track {
         val uuid = id(row.getString("id"))
@@ -261,12 +262,12 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         require(t.document.startsWith(prefix) && t.key=="nas-"+digest(t.document))
         return id(t.document.removePrefix(prefix))
     }
-    suspend fun verifyRecording(t:Track) {
+    suspend fun verifyRecording(t:Track, online: Track? = null) {
         val source=identifier(t)
-        if(original==profile.identity)return
+        if(original==profile.identity && online == null)return
         val key=MusicRoutes.verifiedKey(t,profile)
         val now=android.os.SystemClock.elapsedRealtime()
-        val previous=MusicRoutes.verified[key]
+        val previous=if (online == null) MusicRoutes.verified[key] else null
         if(previous!=null && now-previous<120000)return
         val other=try {
             song(query("getSong","id" to source).getJSONObject("song"))
@@ -279,6 +280,13 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
         if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other))
             throw RecordingConflict()
+        // Duration tolerances and absent recording IDs are not transitive. Validate the live
+        // copy against both endpoints, even if a different occurrence just checked the same NAS ID.
+        if (online != null) {
+            if (!online.sameAlbumRecording(t) || !t.sameAlbumRecording(other) ||
+                !online.sameAlbumRecording(other)) throw RecordingConflict()
+            return
+        }
         if(MusicRoutes.verified.size>400)MusicRoutes.verified.clear()
         MusicRoutes.verified[key]=now
     }
@@ -327,10 +335,9 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
     private suspend fun bytes(req:Request):ByteArray = withContext(Dispatchers.IO) {
         client.newCall(req).execute().use { bounded(it,6 shl 20) }
     }
-    private suspend fun artwork(req: Request) = cancellableRead(req, 2 shl 20, cover = true)
     // Scrolling away or cancelling a whole-library read must release the HTTP slot.
     // Do not change the separate write path or replay playlist changes.
-    private suspend fun cancellableRead(req: Request, cap: Int, cover:Boolean = false): ByteArray = suspendCancellableCoroutine { wait ->
+    private suspend fun cancellableRead(req: Request, cap: Int, cover: ((String?) -> Unit)? = null): ByteArray = suspendCancellableCoroutine { wait ->
         val job=client.newCall(req)
         wait.invokeOnCancellation { job.cancel() }
         job.enqueue(object:Callback {
@@ -341,9 +348,9 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 val value=try { Result.success(response.use {
                     // Navidrome may send a successful image response for a provisional
                     // placeholder. It must never become the permanent album artwork.
-                    if (cover && (it.code == 404 || it.isSuccessful && it.cacheControl.noStore &&
+                    if (cover != null && (it.code == 404 || it.isSuccessful && it.cacheControl.noStore &&
                         it.header("ETag")==null && it.header("Last-Modified")==null)) throw MissingNasArt()
-                    bounded(it,cap)
+                    bounded(it,cap).also { _ -> cover?.invoke(Transfer.COVER.route(req, it)) }
                 }) }
                     catch(e:Exception) { Result.failure(e) }
                 wait.resumeWith(value)
@@ -467,9 +474,11 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
 
     suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,164) }
-    suspend fun image(art:String,edge:Int):ByteArray {
+    suspend fun image(art:String,edge:Int, received: (String?) -> Unit = {}):ByteArray {
         require(edge==164 || edge==560)
-        val data=artwork(profile.request("getCoverArt",mapOf("id" to id(art.artToken()),"size" to edge.toString())))
+        val request = profile.request("getCoverArt",mapOf("id" to id(art.artToken()),"size" to edge.toString()))
+        var route: String? = null
+        val data = cancellableRead(request, 2 shl 20) { route = it }
         currentCoroutineContext().ensureActive()
         // Some Subsonic servers return a JSON error with HTTP 200 instead of image bytes.
         if (data.first()==123.toByte() && data.size<=8192) {
@@ -496,6 +505,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }) ?: throw MissingNasArt()
         try {
             currentCoroutineContext().ensureActive()
+            received(route)
             if(maxOf(w,h)<=edge)return data
             val longEdge=maxOf(sampled.width,sampled.height)
             val result=Bitmap.createScaledBitmap(sampled,

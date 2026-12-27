@@ -15,6 +15,9 @@ import org.jsoup.safety.Safelist
 import site.litzs.pulse.data.PulseServiceError
 import site.litzs.pulse.data.RssEntry
 
+// A feed item can be a multi-project digest. These are inert references, not a fetch budget.
+internal const val INLINE_FEED_IMAGE_LIMIT = 32
+
 internal data class ReaderContent(
     val html: String, val summary: String, val images: List<String>, val truncated: Boolean,
 ) {
@@ -138,9 +141,11 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
     body.select("figure").forEach { it.unwrap() }
     val images = linkedSetOf<String>()
     var references = 0
+    val referenceLimit = if (fullPage) 16 else INLINE_FEED_IMAGE_LIMIT
     for (node in body.select("img,video,audio")) {
-        if (references >= 16) break
+        if (references >= referenceLimit) break
         val image = node.tagName() == "img"
+        if (!image && references >= 16) continue
         if (image && listOf("width", "height").any {
                 (node.attr(it).trim().lowercase(Locale.ROOT).removeSuffix("px").toIntOrNull() ?: 3) in 0..2
             }) continue
@@ -164,7 +169,20 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
         if (url.isEmpty()) node.removeAttr("href") else node.attr("href", url)
     }
     doc.outputSettings().prettyPrint(false)
-    val safe = Jsoup.clean(body.html(), "", allowedText, Document.OutputSettings().prettyPrint(false))
+    fun cleanBody() = Jsoup.clean(body.html(), "", allowedText, Document.OutputSettings().prettyPrint(false))
+    var safe = cleanBody()
+    if (safe.length > cap && references > 16) {
+        // Extra feed references must fit the existing cache budget without displacing text.
+        var excess = safe.length - cap
+        for (figure in body.select("figure").drop(16).asReversed()) {
+            excess -= figure.outerHtml().length
+            figure.remove()
+            if (excess <= 0) break
+        }
+        images.clear()
+        body.select("figure[data-media=image]").mapTo(images) { it.attr("data-url") }
+        safe = cleanBody()
+    }
     return ReaderContent(safe.take(cap), body.text().take(480), images.toList(), original.length > cap * 2 || safe.length > cap)
 }
 

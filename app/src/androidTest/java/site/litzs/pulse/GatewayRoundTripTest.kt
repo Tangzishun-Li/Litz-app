@@ -107,20 +107,33 @@ class GatewayRoundTripTest {
         assertEquals(release.digest,digest.digest().joinToString("") { "%02x".format(it) })
         runBlocking(Dispatchers.IO) {
             var lost = false
+            val ledger = DeliveryLedger()
+            var bookRoute = "north"
+            var rename = false
             val fixture = client.newBuilder().addInterceptor { chain ->
                 val r = chain.request()
                 check(r.url.host=="test.invalid" && r.url.encodedPath.startsWith("/pulse-edge/library/"))
                 val mapped = r.newBuilder().header("Connection","close")
                     .url("http://127.0.0.1:19838"+r.url.encodedPath).build()
-                val res = chain.proceed(mapped)
+                val res = client.newCall(mapped).execute()
                 if (!lost && r.url.encodedPath.contains("/put/")) {
                     res.close()
                     lost = true
                     throw java.io.IOException("lost acknowledgement")
                 }
-                res
+                // This interceptor is the fixture transport. Preserve the logical signed request.
+                check(res.request.url == mapped.url && res.priorResponse == null)
+                val reply = res.newBuilder().request(r)
+                if (r.url.encodedPath.contains("/library/get/")) {
+                    if (rename) {
+                        rename = false
+                        ServiceProfile.updateLabels(mapOf("seoul" to "合成主机改名"))
+                    }
+                    reply.header("X-Litz-Book-Route", bookRoute)
+                }
+                reply.build()
             }.build()
-            val net = LibraryNet(edge,fixture)
+            val net = LibraryNet(edge, fixture, evidence = ledger)
             val sync = LibrarySync(c,net)
             val password = "fixture 秘密 phrase only"
             assertTrue(sync.poll().editions.isEmpty())
@@ -129,6 +142,16 @@ class GatewayRoundTripTest {
             val upload = net.upload(spare,"分块")
             assertTrue(lost)
             assertEquals(BlobId.identify(spare),upload)
+            val binding = ServiceProfile.bindingRevision.value
+            val labelRevision = ServiceProfile.revision.value
+            val previous = ServiceProfile.previous("label_seoul")
+            fun observeRevision(revision: Int): GatewayResult {
+                val data = DeliveryParser.parse("""{"version":2,"services":[{"service":"books",
+                    "revision":$revision,"expiresAt":4600,"observedAt":1000,"startedAtMs":901000,
+                    "selected":"","lastDelivered":"","lastDeliveredAt":0,"switchFrom":"","switchTo":"",
+                    "switchReason":"","switchedAt":0,"routes":[]}]}""")
+                return ledger.finishQuery(requireNotNull(ledger.startQuery(binding)), data, true)
+            }
             val file = File(c.cacheDir,"original.txt")
             file.writeText("第一章 开篇\n测试藏书\n第二章 后记\n阅读进度落在这里。\n")
             ReaderStore.importBook(c,Uri.fromFile(file),"测试藏书.txt")
@@ -173,7 +196,18 @@ class GatewayRoundTripTest {
             assertTrue(runCatching { sync.merge("wrong passphrase",newest) }.isFailure)
             assertFalse(ReaderStore.meta(c,v.id).isFile)
             assertNull(dao.findByUrl(rule.url))
-            assertEquals(1,sync.merge(password,newest).count)
+            try {
+                assertTrue(observeRevision(13) is GatewayDelivery)
+                rename = true
+                assertEquals(1,sync.merge(password,newest).count)
+                assertFalse(rename)
+                assertEquals("north", ledger.actual(Transfer.BOOK))
+                assertTrue(ServiceProfile.revision.value > labelRevision)
+                assertEquals(binding, ServiceProfile.bindingRevision.value)
+                assertEquals(DeliveryIssue.OLDER, observeRevision(12))
+            } finally {
+                ServiceProfile.updateLabels(mapOf("seoul" to previous))
+            }
             val restored = ReaderStore.load(c,v.id)
             assertTrue(restored.favorite)
             assertEquals(64,restored.percent)
@@ -202,21 +236,27 @@ class GatewayRoundTripTest {
             assertEquals(409,(stale as LibraryHttp).status)
             assertEquals(third.head,sync.publishQueue(password,queue,third.head).head)
             assertEquals(0,sync.merge(password,third.editions.first()).count)
+            assertEquals("north", ledger.actual(Transfer.BOOK))
+            bookRoute = "east"
             assertEquals(1,ReaderStore.books(c).count {it.id==v.id})
             assertEquals(64,ReaderStore.load(c,v.id).percent)
             ReaderStore.prefs(c).edit().putInt(v.id+"percent",81).putLong(v.id+"at",1800000100L).apply()
             val fourth=sync.upload(password,options)
             assertEquals(4,fourth.state.editions.size)
+            assertEquals("north", ledger.actual(Transfer.BOOK))
             val value=sync.readQueue(password,fourth.state.editions.first())
+            assertEquals("north", ledger.actual(Transfer.BOOK))
             assertEquals(83000L,MusicHandoff.preview(value,emptyList(),true).resume().position)
             assertEquals(2,value.getJSONArray("songs").length())
             val fifth=sync.publishQueue(password,null,fourth.state.head)
+            assertEquals("north", ledger.actual(Transfer.BOOK))
             assertTrue(runCatching {sync.readQueue(password,fifth.editions.first())}.isFailure)
             assertEquals(fifth.head,sync.musicStatus().head)
             assertEquals(1,fifth.editions.first().files)
             ReaderStore.remove(c,ReaderStore.load(c,v.id))
             assertFalse(ReaderStore.meta(c,v.id).exists())
             assertEquals(1,sync.merge(password,fifth.editions.first()).count)
+            assertEquals("east", ledger.actual(Transfer.BOOK))
             assertEquals(file.readText(),ReaderStore.file(c,v.id).readText())
             assertEquals(81,ReaderStore.load(c,v.id).percent)
             assertNotNull(dao.findByUrl(rule.url))

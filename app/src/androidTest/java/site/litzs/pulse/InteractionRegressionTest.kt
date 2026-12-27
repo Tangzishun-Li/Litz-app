@@ -33,7 +33,8 @@ class InteractionRegressionTest {
         check(Settings.Global.getInt(c.contentResolver, Settings.Global.AIRPLANE_MODE_ON) == 1)
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         check(runBlocking { SettingsRepository(c).registered() })
-        see("今日时光")
+        ui.waitUntil(15_000) { ui.onAllNodesWithTag("home-date").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
     }
 
     private fun see(text: String, partial: Boolean = false) {
@@ -139,8 +140,8 @@ class InteractionRegressionTest {
     }
 
     @Test fun providerListSettlesAndAbandonedKeyIsNotRetained() {
-        reveal("AI 订阅")
-        tap("AI 订阅")
+        ui.onNodeWithTag("home-list").performScrollToNode(hasText("AI 订阅"))
+        ui.onNode(hasText("AI 订阅") and hasAnyAncestor(hasTestTag("home-list"))).assertIsDisplayed().performClick()
         tap("＋ 添加订阅")
         see("Codex")
         // Reproduce dragging to the bottom then back. After each drag the list

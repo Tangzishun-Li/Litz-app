@@ -80,7 +80,9 @@ impl Insights {
                     .add_enabled(self.task.is_none(), egui::Button::new("立即刷新"))
                     .clicked()
             {
-                self.queue(if nas {
+                self.queue(if nas && self.delivery.showing {
+                    Request::Delivery
+                } else if nas {
                     Request::Nas
                 } else if self.view == View::Trend {
                     Request::History(self.host.clone())
@@ -107,7 +109,36 @@ impl Insights {
                 }
             });
         }
+        if nas && allowed {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(!self.delivery.showing, "网关与容器")
+                    .clicked()
+                    && self.delivery.showing
+                {
+                    self.queue(Request::Nas);
+                }
+                if self.delivery.live {
+                    if ui
+                        .selectable_label(self.delivery.showing, "业务线路")
+                        .clicked()
+                        && !self.delivery.showing
+                    {
+                        self.queue(Request::Delivery);
+                    }
+                } else {
+                    quiet(
+                        ui,
+                        "网关尚未声明支持业务线路，请返回设备刷新或继续查看网关与容器。",
+                    );
+                }
+            });
+        }
         self.loading(ui);
+        if nas && allowed && self.delivery.showing {
+            self.delivery.show(ui, cx.store.enabled("music"));
+            return;
+        }
         if nas {
             if enabled {
                 if let Some(check) = self.cache.summary.as_ref().and_then(|s| s.latest.as_ref()) {
@@ -153,7 +184,7 @@ impl Insights {
                         "需要巡检与备份权限"
                     },
                 );
-                quiet(ui,"请先刷新设备。若仍未授权，请更新网关和手机端，在手机「连接 Mac」里选择需要的只读范围，再到桌面端用同一组范围配对。");
+                quiet(ui,"请先刷新设备。若仍未授权，请更新网关和手机端，在手机「连接 Mac 或 Windows」里选择需要的只读范围，再到桌面端用同一组范围配对。");
                 if ui.button("返回设备与连接").clicked() {
                     self.home()
                 }
@@ -361,7 +392,7 @@ impl Insights {
                                         if m.id == "ca" {
                                             "CPU"
                                         } else {
-                                            "5 分钟负载"
+                                            "5 分钟每核负载"
                                         },
                                         load(m),
                                     );
@@ -443,13 +474,13 @@ impl Insights {
         if choices(
             ui,
             &mut self.ops_metric,
-            &[if cpu { "CPU" } else { "每核负载" }, "内存", "磁盘"],
+            &[if cpu { "CPU" } else { "5 分钟每核负载" }, "内存", "磁盘"],
         ) {
             self.selected = None
         }
         let mut data = Vec::new();
         if let Some(h) = self.cache.history.get(&self.host) {
-            let from = h.now.max(now()) - 2592000;
+            let from = h.now - 2592000;
             data = h
                 .points
                 .iter()
@@ -516,6 +547,8 @@ impl Insights {
         };
         let services = |ui: &mut Ui| {
             sub(ui, "服务状态");
+            row(ui, "巡检采样", time(s.latest.as_ref().map(|r| r.checked)));
+            row(ui, "本次巡检可用业务", m.available());
             if m.services.is_empty() {
                 quiet(ui, "未记录")
             }
@@ -814,16 +847,26 @@ impl Insights {
             quiet(ui, "暂无线路与容器数据");
             return;
         };
+        let elapsed = self
+            .nas_received
+            .map_or(0, |at| at.elapsed().as_secs() as i64);
+        let expired = n.expired(elapsed) || self.error.is_some();
+        let old_routes = elapsed > 90 || self.error.is_some();
+        if !expired || !old_routes {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         tile(ui, |ui| {
-            sub(ui, format!("{} · 线路与容器", n.name));
+            sub(ui, format!("{} · 设备快照线路与容器", n.name));
             quiet(
                 ui,
                 format!(
                     "{}  ·  {}  ·  {}",
                     label(&n.mode),
                     stamp(n.now),
-                    if n.stale || self.error.is_some() {
-                        "上次快照 · 待刷新"
+                    if n.snapshot.is_none() {
+                        "容器快照未知"
+                    } else if expired {
+                        "快照已过期 · 上次记录"
                     } else {
                         "只读快照"
                     }
@@ -833,11 +876,21 @@ impl Insights {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
-                        if r.online { accent(ui) } else { warn(ui) },
-                        if r.online { "在线" } else { "离线" },
+                        if r.online && !old_routes {
+                            accent(ui)
+                        } else {
+                            warn(ui)
+                        },
+                        if old_routes {
+                            "上次记录"
+                        } else if r.online {
+                            "在线"
+                        } else {
+                            "离线"
+                        },
                     );
                     sub(ui, &r.name);
-                    if n.selected == r.id {
+                    if !old_routes && n.selected == r.id && r.online {
                         ui.label("当前线路");
                     }
                     if r.local {
@@ -888,7 +941,9 @@ impl Insights {
                 "内存",
                 format!("{} / {}", size(c.memory), size(c.memory_limit)),
             );
-            row(ui, "收 / 发", format!("{} / {}", size(c.rx), size(c.tx)));
+            row(ui, "累计接收", size(c.rx));
+            row(ui, "累计发送", size(c.tx));
+            quiet(ui, "流量从容器启动时累计，多核 CPU 可超过 100%。");
             row(ui, "重启次数", count(c.restarts));
             row(ui, "启动时间", time(c.started_at));
         });

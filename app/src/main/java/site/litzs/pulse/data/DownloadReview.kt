@@ -17,6 +17,13 @@ internal object DownloadReview {
     private val gate=Mutex()
     private fun store(c:Context)=c.getSharedPreferences("verified-receipts",0)
     private fun prefix(profile:NasProfile)=digest(PhoneIdentity.EDGE+"|"+profile.identity)+"-"
+    internal fun linked(c: Context, profiles: List<NasProfile>, key: String, nas: Track): Boolean {
+        val owner = profiles.singleOrNull { nas.document.startsWith("litz-nas:" + it.identity + ":") }
+            ?: return false
+        val prefs = store(c)
+        return profiles.none { prefs.getBoolean("skip:" + prefix(it) + key, false) } &&
+            prefs.getString(prefix(owner) + key, null) == nas.key
+    }
     // A manually detached receipt is a negative choice, even if a local title matches.
     internal fun cloudPointers(c: Context, profiles: List<NasProfile>): Map<String, String> {
         if (profiles.isEmpty()) return emptyMap()

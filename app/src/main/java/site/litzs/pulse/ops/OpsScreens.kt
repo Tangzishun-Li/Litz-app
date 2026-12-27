@@ -313,7 +313,8 @@ internal fun OpsDeskContent(
                             }
                             Small("最近 30 天按小时聚合，缺失指标保持未记录，不用 0 填充。", lines = 3)
                             Spacer(Modifier.height(6.dp))
-                            Options(listOf("负载", "内存", "磁盘"), metric) { metric = it }
+                            Options(listOf(if (currentHost.id == "ca") "CPU" else "每核负载", "内存", "磁盘"), metric) { metric = it }
+                            if (metric == 0 && currentHost.id != "ca") Small("5 分钟平均负载 ÷ 核数，单位 ×/核")
                             if (!historyLoading && history.isEmpty()) {
                                 Small("暂无 30 天历史，或本次读取失败。", Copper, lines = 3)
                             } else if (history.isNotEmpty()) {
@@ -446,7 +447,7 @@ internal fun OpsHostCard(
         }
         Spacer(Modifier.height(7.dp))
         OpsLine("可用容量", opsCapacityLabel(host))
-        OpsLine(if (host.id == "ca") "负载" else "每核负载", opsLoadLabel(host))
+        OpsLine(if (host.id == "ca") "CPU" else "5 分钟每核负载", opsLoadLabel(host))
         host.mem?.let { OpsLine("内存", opsMiB(it)) }
         host.avail?.let { OpsLine("可用内存", opsMiB(it)) }
         if (host.logs != null || host.journal != null) {
@@ -465,6 +466,7 @@ internal fun OpsHostCard(
                 OpsLine("待处理 / 轮转", opsCount(host.pending) + " / " + opsCount(host.rotated))
             }
             OpsLine("服务", opsServicesLabel(host))
+            OpsLine("本次巡检可用业务", opsAvailable(host))
         }
         if (host.id == "ca") {
             val defender = host.defender
@@ -514,6 +516,7 @@ private fun OpsHostDetails(host: OpsHost, health: OpsHostHealth) {
         OpsLine("释放空间", opsBytes(host.freedBytes))
         OpsLine("保留", opsCount(host.retained))
         OpsLine("服务", opsServicesLabel(host))
+        OpsLine("本次巡检可用业务", opsAvailable(host))
         if (host.services.isNotEmpty()) {
             host.services.entries.sortedBy { it.key }.forEach { (id, state) ->
                 OpsLine("  " + opsServiceLabel(id), opsServiceStateLabel(state))
@@ -724,7 +727,7 @@ private fun OpsSettings(
         Small("默认关闭。开启后按当前账号读取摘要；通知权限只在开启通知时请求。", lines = 3)
         Spacer(Modifier.height(8.dp))
         OpsToggle("启用巡检", "允许读取巡检摘要并按间隔检查", enabled) { enabled = it }
-        OpsToggle("显示巡检摘要卡", "在工作台的设备分区显示可关闭摘要卡", card) { card = it }
+        OpsToggle("显示巡检摘要卡", "仅在首页显示当前巡检异常", card) { card = it }
         OpsToggle("巡检通知", "持续故障和恢复提醒使用通知渠道", notify) { changeNotify(it) }
         OpsToggle(
             "重要故障提醒",

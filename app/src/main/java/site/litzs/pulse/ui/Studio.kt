@@ -641,6 +641,6 @@ internal fun minuteTime(t: Long?): String {
 internal fun value(v: Double?) = v?.let { it.roundToInt().toString() + "%" } ?: "—"
 
 internal fun formatTraffic(k: Double) =
-    if (k >= 1024) "%.1f MB/s".format(k / 1024) else k.roundToInt().toString() + " KB/s"
+    String.format(java.util.Locale.ROOT, "%.1f KiB/s", k)
 
 internal val screenPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 9.dp, bottom = 26.dp)

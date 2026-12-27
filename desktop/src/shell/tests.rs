@@ -100,6 +100,7 @@ fn native_views_fit_compact_zoomed_and_wide_windows() {
             (Settings, settings::Section::Modules),
             (Settings, settings::Section::Cards),
             (Settings, settings::Section::Keys),
+            (Settings, settings::Section::Updates),
             (Tools, settings::Section::General),
         ] {
             shell.go(page);
@@ -129,7 +130,7 @@ fn native_views_fit_compact_zoomed_and_wide_windows() {
             layouts += 1;
         }
     }
-    assert_eq!(layouts, 35);
+    assert_eq!(layouts, 40);
 }
 
 #[test]

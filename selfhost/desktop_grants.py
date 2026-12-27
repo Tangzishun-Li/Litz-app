@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import stat
 import tempfile
 import threading
@@ -25,7 +26,10 @@ import desktop
 FILE = "desktop-devices.v1.json"
 BASE = ("monitor", "usage", "unread", "netease")
 EXTENDED = ("details", "processes", "ops", "nas")
-SUPPORTED = BASE + EXTENDED
+# Previous phones reject unknown entries in extraSupported / extraGrants.
+# Keep the new opt-in separate so they can still list and revoke devices.
+SAMPLE = ("flow",)
+SUPPORTED = BASE + EXTENDED + SAMPLE
 # Known read-only project without a desktop endpoint on this gateway. It is
 # reported as unsupported instead of being silently dropped or granted.
 UNSUPPORTED = ("nodes",)
@@ -84,12 +88,22 @@ def _grant_list(value):
         raise InvalidGrant("unknown")
     if len(set(value)) != len(value):
         raise InvalidGrant("duplicate")
-    if ("details" in value or "processes" in value) and "monitor" not in value:
+    if {"details", "processes", "flow"}.intersection(value) and "monitor" not in value:
         raise InvalidGrant("requires_monitor")
     unsupported = sorted(item for item in value if item in UNSUPPORTED)
     if unsupported:
         raise InvalidGrant("unsupported", unsupported)
     return tuple(sorted(value))
+
+
+def _books_only(body):
+    # A positive capability handshake, not another data grant. Keep v2's
+    # existing empty set on disk so older devices and stores remain readable.
+    if "booksOnly" not in body:
+        return False
+    if body["booksOnly"] is not True or body.get("grants") != []:
+        raise InvalidGrant("invalid_fields")
+    return True
 
 
 def _is_v2(obj):
@@ -195,6 +209,29 @@ def _locked(root):
         yield
 
 
+@contextmanager
+def _link_locked(root, phone):
+    # Desktop lock first, then the same write transaction as pair/revoke.
+    # Keep both through the snapshot or atomic replacement, never over HTTP.
+    with _locked(root):
+        if phone is None:  # Direct local helpers only. The gateway requires a receipt.
+            yield True
+            return
+        access, binding = phone
+        with closing(sqlite3.connect(access.db, timeout=2)) as db, db:
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                policy = json.loads(access.policy.read_text(encoding="utf-8-sig"))
+                row = db.execute("SELECT generation,fingerprint FROM binding WHERE id=1").fetchone()
+                generation, fingerprint = binding
+                current = (policy.get("mode") == "pinned" and policy.get("generation") == generation
+                           and row is not None and row[0] == generation
+                           and hmac.compare_digest(row[1], fingerprint))
+            except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
+                current = False
+            yield current
+
+
 def _digest(value):
     return sha256(value.encode("ascii")).hexdigest()
 
@@ -230,7 +267,8 @@ def _legacy_grants(root):
 def _device_rows(root, state, legacy_active=None):
     rows = [
         {"device": device, "grants": [g for g in row["grants"] if g in BASE],
-         "extraGrants": [g for g in row["grants"] if g in EXTENDED], "legacy": False}
+         "extraGrants": [g for g in row["grants"] if g in EXTENDED],
+         "sampleGrants": [g for g in row["grants"] if g in SAMPLE], "legacy": False}
         for device, row in sorted(state["devices"].items())
     ]
     if legacy_active is None:
@@ -272,6 +310,21 @@ def _validate_scope(scope):
     return scope
 
 
+def _sync_link_scope_locked(root, state, scope):
+    # None means no options to reconcile. An empty scope explicitly invalidates
+    # old music grants, even when the saved scope is already empty.
+    if scope is None or (scope == "" and not (Path(root) / FILE).is_file()):
+        return
+    _validate_scope(scope)
+    changed = state.get("neteaseScope") != scope
+    if scope and not changed:
+        return
+    removed = _shrink_netease(state)
+    if changed or removed:
+        state["neteaseScope"] = scope
+        _write_state(root, state)
+
+
 def _new_ticket_id(state):
     used = {row.get("ticketId") for row in state["pending"].values() if "ticketId" in row}
     while True:
@@ -296,7 +349,7 @@ def _issue_code():
             return text
 
 
-def handle_link(root, raw):
+def handle_link(root, raw, *, phone=None, netease_scope=None):
     """Handle phone-signed v2 desktop management after caller verification."""
 
     try:
@@ -314,7 +367,7 @@ def handle_link(root, raw):
             "revoke": {"v", "action", "device"},
         }[action]
         if action == "issue":
-            if not allowed <= set(body) or not set(body) <= allowed | {"replaceId"}:
+            if not allowed <= set(body) or not set(body) <= allowed | {"replaceId", "booksOnly"}:
                 raise InvalidGrant("invalid_fields")
         elif action == "cancel":
             if not allowed <= set(body) or not set(body) <= allowed | {"ticketId"}:
@@ -331,9 +384,12 @@ def handle_link(root, raw):
             cancel_ticket = body["ticketId"]
             if not isinstance(cancel_ticket, str) or not re.fullmatch("[0-9a-f]{32}", cancel_ticket):
                 raise InvalidGrant("invalid_fields")
-        now = int(time.time())
-        with _locked(root):
+        with _link_locked(root, phone) as current:
+            if not current:
+                return 401, None
+            now = int(time.time())
             state = _read_state(root)
+            _sync_link_scope_locked(root, state, netease_scope)
             dirty = _prune(state, now)
             if action in ("status", "devices"):
                 active_legacy, pending_legacy = _legacy_active(root, now)
@@ -350,15 +406,18 @@ def handle_link(root, raw):
                     "pendingIds": sorted(
                         row["ticketId"] for row in state["pending"].values()
                         if "ticketId" in row),
+                    "bookRequests": True,
                     "legacy": active_legacy,
                     "devices": devices,
                     "supported": list(BASE), "extraSupported": list(EXTENDED),
+                    "sampleSupported": list(SAMPLE),
                     "unsupported": list(UNSUPPORTED),
                 }
                 if dirty:
                     _write_state(root, state)
                 return 200, reply
             if action == "issue":
+                books_only = _books_only(body)
                 grants = _grant_list(body.get("grants"))
                 if "netease" in grants and not state.get("netease", True):
                     return 403, _error("netease_disabled")
@@ -384,7 +443,10 @@ def handle_link(root, raw):
                 return 200, {
                     "v": 2, "code": code, "expiresAt": until,
                     "ticketId": ticket_id, "grants": list(grants),
+                    "bookRequests": True,
+                    **({"booksOnly": True} if books_only else {}),
                     "supported": list(BASE), "extraSupported": list(EXTENDED),
+                    "sampleSupported": list(SAMPLE),
                     "unsupported": list(UNSUPPORTED),
                 }
             if action == "cancel":
@@ -424,7 +486,8 @@ def handle_pair(root, raw):
 
     try:
         body = _decode(raw)
-        if not (set(body) == {"v", "code", "grants"}
+        books_only = _books_only(body)
+        if not (set(body) - {"booksOnly"} == {"v", "code", "grants"}
                 and type(body.get("v")) is int and body["v"] == 2):
             raise InvalidGrant("invalid_fields")
         code = body.get("code")
@@ -459,6 +522,7 @@ def handle_pair(root, raw):
             return 200, {
                 "v": 2, "token": token, "device": device,
                 "grants": list(requested),
+                **({"booksOnly": True} if books_only else {}),
             }
     except InvalidGrant as exc:
         extra = {"unsupported": list(exc.unsupported)} if exc.unsupported else {}

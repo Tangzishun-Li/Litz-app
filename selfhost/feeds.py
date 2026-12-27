@@ -15,6 +15,8 @@ from sampler import http
 AGENT = "Litz/5.0"
 API = "/reader/api/0/"
 NUM = r"[1-9][0-9]{0,12}"
+INBOX_BYTES = 3 * 1024 * 1024  # RssRequests.call response cap, including the JSON envelope.
+INLINE_IMAGE_LIMIT = 32
 
 
 def secure(address):
@@ -302,10 +304,21 @@ class ArticleBody(Excerpt):
     allowed = {"p", "div", "li", "br", "hr", "blockquote", "ol", "ul", "h1", "h2", "h3", "h4",
                "h5", "h6", "strong", "b", "em", "i", "s", "del", "pre", "code", "table", "tr", "td", "th"}
 
-    def __init__(self, image_base=None):
+    def __init__(self, image_base=None, *, image_limit=16):
         super().__init__()
         self.image_base = image_base
+        self.image_limit = image_limit
         self.images = []
+
+    @classmethod
+    def parse(cls, body, image_base, image_limit=16):
+        parser = cls(image_base, image_limit=image_limit)
+        parser.feed(body[:96000])
+        parser.close()
+        return parser
+
+    def structure(self):
+        return self.text.count("<h2>"), self.text.count("<strong>") + self.text.count("<b>"), len(self.images)
 
     def handle_starttag(self, tag, attrs):
         before = len(self.text)
@@ -313,7 +326,7 @@ class ArticleBody(Excerpt):
         del self.text[before:]
         if not self.hidden and tag in self.allowed:
             self.text.append("<" + tag + ">")
-        elif not self.hidden and tag == "img" and self.image_base is not None and len(self.images) < 16:
+        elif not self.hidden and tag == "img" and self.image_base is not None and len(self.images) < self.image_limit:
             ref = image_reference(dict(attrs), self.image_base)
             if ref:
                 self.text.append(self.marker)
@@ -450,6 +463,44 @@ def reader_flags(api, request, rows, account):
     return {"account": account, "accepted": list(expected)}
 
 
+def keep_figures(content, count):
+    """Keep only the first count placeholders without changing adjacent paragraphs."""
+    parts = content.split(ArticleBody.marker)
+    return ArticleBody.marker.join(parts[:count + 1]) + "".join(parts[count + 1:])
+
+
+def fit_inbox(page):
+    """Reserve the text and IDs of every entry before adding unusually large image URLs."""
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False).encode())
+
+    items = page["items"]
+    if not items:
+        return
+    # Match the gateway's JSON encoding, including the separators between list entries.
+    available = INBOX_BYTES - size(dict(page, items=[])) - 2 * (len(items) - 1)
+    sizes = [size(row) for row in items]
+    if sum(sizes) <= available:
+        return
+    budget = available // len(items)
+    marker = ArticleBody.marker
+    for row, length in zip(items, sizes):
+        if length <= budget:
+            continue
+        # Remove only trailing references and their placeholders. Never shift an
+        # image into an earlier paragraph or drop a whole article from the cursor.
+        images = row["images"]
+        while images and length > budget:
+            length -= size(images.pop()) + len(marker)
+        row["content"] = keep_figures(row["content"], len(images))
+        if length > budget:
+            # Only JSON-escaped text alone can now exceed the row allowance.
+            # A Unicode character needs at most six bytes with ensure_ascii=False.
+            room = budget - size(dict(row, content=""))
+            row["content"] = row["content"][:max(0, room // 6)]
+            row["truncated"] = True
+
+
 def preview(api, request, rows, account, *, inbox=False, icons=None):
     # Only a subscribed numeric feed ID can select a stream. No caller-supplied URL or API path.
     feed = request.get("feed")
@@ -472,6 +523,9 @@ def preview(api, request, rows, account, *, inbox=False, icons=None):
     data = json.loads(api("stream/contents/" + stream + "?" + urlencode(query)))
     items, seen = [], set()
     media = inbox and request.get("includeMedia") is True
+    inline = inbox and request.get("inlineImages") is True
+    requested = request.get("inlineImageLimit")
+    expanded = inline and type(requested) is int and requested == INLINE_IMAGE_LIMIT
     for entry in data["items"][:limit]:
         source = entry.get("origin", {}).get("streamId")
         if source not in allowed or (feed is not None and source != stream):
@@ -495,6 +549,7 @@ def preview(api, request, rows, account, *, inbox=False, icons=None):
         if solidot_link(link):
             raw = solidot_body(raw)
         secondary = ""
+        same_text = False
         if media:
             richer = entry.get("content")
             if isinstance(richer, dict) and isinstance(richer.get("content"), str):
@@ -502,22 +557,32 @@ def preview(api, request, rows, account, *, inbox=False, icons=None):
                 if solidot_link(link):
                     html = solidot_body(html)
                 if html and html != raw:
-                    if len(plain(html, 48000)) > len(plain(raw, 48000)):
+                    full_text, excerpt = plain(html, 48000), plain(raw, 48000)
+                    if len(full_text) > len(excerpt):
                         secondary, raw = raw, html
                     else:
                         secondary = html
+                        same_text = expanded and full_text == excerpt and len(full_text) <= 48000
         row = dict(id=key, feed=allowed[source], title=plain(entry.get("title"), 240) or "无标题",
                    published=published if type(published) is int and 0 < published < 253402300800 else 0,
                    unread=unread, starred=starred, summary=plain(raw, 480 if inbox else 4000))
         if inbox:
-            inline = request.get("inlineImages") is True
-            parser = ArticleBody(link if inline or media else None)
-            body = str(raw or "")
-            parser.feed(body[:96000])
-            parser.close()
+            body = raw
+            parser = ArticleBody.parse(body, link if inline or media else None, INLINE_IMAGE_LIMIT if expanded else 16)
+            other = None
+            if same_text:
+                # Equal excerpts can differ in section boundaries and inline illustrations.
+                other = ArticleBody.parse(secondary, link, INLINE_IMAGE_LIMIT)
+                if other.structure() > parser.structure():
+                    parser, other = other, parser
+                    body, secondary = secondary, body
             safe = "".join(parser.text)
             if not inline:
                 safe = safe.replace(ArticleBody.marker, "")
+            elif expanded and len(safe) > 48000 and len(parser.images) > 16:
+                # Additional placeholders cannot consume the existing article text allowance.
+                room = 48000 - len(safe) + len(parser.images) * len(ArticleBody.marker)
+                safe = keep_figures(safe, max(16, room // len(ArticleBody.marker)))
             row.update(content=safe[:48000], link=link,
                        truncated=len(body) > 96000 or len(safe) > 48000)
             if inline:
@@ -529,10 +594,7 @@ def preview(api, request, rows, account, *, inbox=False, icons=None):
                 # Some feeds keep the cover only in summary and the longer article in content.
                 images = row.get("images", parser.images)
                 if not images and isinstance(secondary, str) and secondary:
-                    extra = ArticleBody(link)
-                    extra.feed(secondary[:96000])
-                    extra.close()
-                    images = extra.images
+                    images = (other or ArticleBody.parse(secondary, link)).images
                 thumb = images[0]["src"] if images else enclosure_image(entry, link)
                 if thumb:
                     row["thumbnail"] = thumb
@@ -544,7 +606,10 @@ def preview(api, request, rows, account, *, inbox=False, icons=None):
     after = data.get("continuation")
     if not isinstance(after, str) or not re.fullmatch(r"[0-9]{1,64}", after) or after == cursor:
         after = None
-    return {"account": account, "feed": feed, "items": items, "next": after}
+    page = {"account": account, "feed": feed, "items": items, "next": after}
+    if expanded:
+        fit_inbox(page)
+    return page
 
 
 def collect(items, counts, tags=()):

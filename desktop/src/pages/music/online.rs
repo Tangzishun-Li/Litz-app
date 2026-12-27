@@ -1,5 +1,6 @@
 //! A bound playlist is a transient listening session. Never put stream keys,
 //! account metadata or its playback position in Library, history or handoff.
+use super::play::Lane;
 use super::{
     bridge::{Matching, Song},
     views::*,
@@ -86,6 +87,29 @@ struct Entry {
     song: Song,
     local: Option<String>,
     manual: Option<String>,
+}
+
+// A playlist mapping can predate library edits. Re-check the current account,
+// uniqueness and full version metadata before comparing two audio sources.
+fn same_recording(song: &Song, track: &Track, db: &Library) -> bool {
+    let labels = [&song.title, &song.artist, &song.album].map(|v| library::fold(v));
+    if labels.iter().any(String::is_empty) || song.seconds == 0 {
+        return false;
+    }
+    let matches = |candidate: &Track| {
+        candidate.duration > 0
+            && candidate
+                .duration
+                .abs_diff(song.seconds.saturating_mul(1000))
+                <= 2000
+            && candidate.accessible(db.nas_account.as_deref())
+            && library::fold(&candidate.title) == labels[0]
+            && library::fold(&candidate.artist) == labels[1]
+            && library::fold(&candidate.album) == labels[2]
+    };
+    matches(track)
+        && db.tracks.get(&track.id) == Some(track)
+        && !db.tracks.values().any(|t| t.id != track.id && matches(t))
 }
 
 pub(super) struct Session {
@@ -192,6 +216,24 @@ impl Session {
             metadata(&self.item().song, self.queue.active().unwrap().uid.clone())
         };
     }
+
+    fn auto_relay(&self, db: &Library, profile: Option<&Profile>, input: &Track) -> bool {
+        db.music_route == Route::Auto
+            && !self.access.catalog
+            && self.item().manual.is_none()
+            && matches!(input.source, Source::Nas { .. })
+            && profile.is_some_and(|p| p.relay)
+    }
+
+    fn verified_relay(&self, db: &Library, profile: Option<&Profile>, input: &Track) -> bool {
+        self.auto_relay(db, profile, input)
+            && profile.is_some_and(|p| p.can_relay(input))
+            && netease_cloud::hex(&self.access.scope, 32)
+            && netease_cloud::hex(&self.access.key, 24)
+            && netease_cloud::hex(&self.item().key, 24)
+            && self.item().local.as_ref() == Some(&input.id)
+            && same_recording(&self.item().song, input, db)
+    }
     pub fn switch_local(&mut self, id: String) {
         self.items[self.queue.index].manual = Some(id);
         self.queue.ms = 0;
@@ -246,6 +288,10 @@ impl Music {
         self.online.as_ref().map_or(&self.db.queue, |s| &s.queue)
     }
     pub(super) fn start_online(&mut self, force_cloud: bool) {
+        self.launch_online(force_cloud, None, false);
+    }
+
+    fn launch_online(&mut self, force_cloud: bool, retry: Option<Lane>, paused: bool) {
         let Some(s) = &mut self.online else {
             return;
         };
@@ -254,14 +300,38 @@ impl Music {
             self.tell("已切换到本机曲库队列");
             return;
         }
-        s.retried = force_cloud;
         if force_cloud {
             s.items[s.queue.index].manual = None;
         }
         s.choose(&self.db, force_cloud || self.db.music_route == Route::Cloud);
-        let input = s.track.clone();
-        let online = matches!(input.source, Source::Online);
-        let req = online.then(|| s.request(self.db.music_ipv4));
+        if s.item().manual.is_some() && matches!(s.track.source, Source::Online) {
+            self.player = None;
+            self.tell("手选录音已不可用，请重新选择播放来源");
+            return;
+        }
+        let mut input = s.track.clone();
+        if !matches!(input.source, Source::Online) {
+            if let Some((path, _)) = self.offline.saved(&input) {
+                input.source = Source::Local(path);
+            }
+        }
+        let profile = self.remote.profile.as_ref();
+        let verified = s.verified_relay(&self.db, profile, &input);
+        if retry == Some(Lane::Relay) && !verified {
+            self.tell("飞牛连接或录音已变化，请重新核对播放来源");
+            return;
+        }
+        if s.auto_relay(&self.db, profile, &input) && !verified {
+            s.choose(&self.db, true);
+            input = s.track.clone();
+        }
+        let race = verified && retry.is_none();
+        s.retried = force_cloud || retry.is_some() || race;
+        let req =
+            (race || matches!(input.source, Source::Online)).then(|| s.request(self.db.music_ipv4));
+        let profile = profile
+            .filter(|_| matches!(input.source, Source::Nas { .. }))
+            .cloned();
         let pos = s.queue.ms;
         s.offset = 0;
         self.player = None;
@@ -270,17 +340,14 @@ impl Music {
         self.follow = true;
         self.drag_ms = None;
         self.begin_playback();
-        let profile = self
-            .remote
-            .profile
-            .clone()
-            .filter(|_| matches!(input.source, Source::Nas { .. }));
-        let input = if online {
-            input
-        } else {
-            self.decoder_input(input)
-        };
-        self.player = Some(Player::launch(input, profile, req, pos, self.db.volume));
+        self.player = Some(Player::launch(
+            input,
+            profile,
+            req,
+            pos,
+            self.db.volume,
+            paused,
+        ));
     }
 
     pub(super) fn advance_online(&mut self, back: bool, automatic: bool) {
@@ -300,20 +367,29 @@ impl Music {
         };
         s.queue.ms = p.position().min(library::MAX_MS);
         self.started |= p.ready();
-        let Some(result) = p.ended() else {
+        let result = p.ended();
+        if p.lane() == Some(Lane::Cloud) && !matches!(s.track.source, Source::Online) {
+            s.choose(&self.db, true);
+            self.words = Default::default();
+        }
+        let Some(result) = result else {
             return;
         };
+        let initial_library =
+            !self.started && !s.retried && !matches!(s.track.source, Source::Online);
+        let alternate = result
+            .err()
+            .filter(|_| self.db.music_route == Route::Auto && s.item().manual.is_none())
+            .and_then(|error| p.fallback(error, initial_library));
         self.player = None;
-        match result {
-            Err(_)
-                if !self.started
-                    && !s.retried
-                    && self.db.music_route == Route::Auto
-                    && !matches!(s.track.source, Source::Online) =>
-            {
-                self.start_online(true);
-                self.tell("曲库录音不可用，正在切换至网易云在线");
+        if let Some((lane, paused)) = alternate {
+            self.launch_online(lane == Lane::Cloud, Some(lane), paused);
+            if self.player.is_some() {
+                self.tell(format!("当前线路中断，正在切换至{}", lane.label()));
             }
+            return;
+        }
+        match result {
             Err(error) => self.tell(format!("播放中断 · {error}。可以重试或切换播放来源。")),
             Ok(()) if matches!(self.timer, Timer::End) => {
                 self.timer = Timer::Off;
@@ -380,7 +456,7 @@ impl Music {
         }
         ui.add(
             Label::new(
-                "自动模式先用已匹配的曲库录音，缺少音频时尝试在线。仅曲库模式不会新建在线队列。",
+                "自动模式保留本地、离线和飞牛直连优先。已核实同一录音时，比较网易云与飞牛中转的首段，选用先就绪的线路。优先在线和仅曲库均关闭比较。",
             )
             .wrap(),
         );
@@ -420,6 +496,100 @@ pub(super) fn route_picker(ui: &mut Ui, route: &mut Route) -> bool {
         }
     });
     before != *route
+}
+
+#[test]
+fn only_a_single_verified_relay_recording_can_compete_for_the_current_row() {
+    let mut db = Library::default();
+    let mut profile = Profile::default();
+    profile.account = "d".repeat(32);
+    profile.address = "https://relay.example.invalid".into();
+    profile.password = "fixture".into();
+    profile.gate = "e".repeat(32);
+    profile.relay = true;
+    let track = Track {
+        id: library::hash(format!("nas|{}|song", profile.scope())),
+        title: "  Version A".into(),
+        artist: "Artist".into(),
+        album: "Studio".into(),
+        duration: 62000,
+        source: Source::Nas {
+            account: profile.account.clone(),
+            song: "song".into(),
+            cover: String::new(),
+            album_art: String::new(),
+        },
+    };
+    db.nas_account = Some(profile.account.clone());
+    db.tracks.insert(track.id.clone(), track.clone());
+    let access = Access {
+        catalog: false,
+        auth: Arc::new(DesktopRead {
+            origin: "https://example.invalid".into(),
+            token: Zeroizing::new("fixture".into()),
+            identity: "fixture".into(),
+        }),
+        scope: "a".repeat(32),
+        key: "b".repeat(24),
+    };
+    let song = Song::station(
+        "version a".into(),
+        "Artist".into(),
+        "Studio".into(),
+        60,
+        "netease".into(),
+    )
+    .unwrap();
+    let row = Entry {
+        row: 0,
+        key: "c".repeat(24),
+        song,
+        local: Some(track.id.clone()),
+        manual: None,
+    };
+    let mut session = Session::from_items(access, vec![row], 0, Mode::default()).unwrap();
+    session.choose(&db, false);
+    assert!(session.verified_relay(&db, Some(&profile), &track));
+    assert_eq!(
+        session.request(false).body("play"),
+        json!({
+            "op":"play", "scope":"a".repeat(32),"key":"b".repeat(24),"track":"c".repeat(24)
+        })
+    );
+    for route in [Route::Cloud, Route::Library] {
+        db.music_route = route;
+        assert!(!session.verified_relay(&db, Some(&profile), &track));
+    }
+    db.music_route = Route::Auto;
+    let mut cached = track.clone();
+    cached.source = Source::Local("fixture".into());
+    assert!(!session.verified_relay(&db, Some(&profile), &cached));
+    assert!(!session.verified_relay(&db, None, &track));
+    profile.relay = false;
+    assert!(!session.verified_relay(&db, Some(&profile), &track));
+    profile.relay = true;
+    profile.account = "f".repeat(32);
+    assert!(!session.verified_relay(&db, Some(&profile), &track));
+    profile.account = db.nas_account.clone().unwrap();
+    session.access.catalog = true;
+    assert!(!session.verified_relay(&db, Some(&profile), &track));
+    session.access.catalog = false;
+    for album in ["", "Live"] {
+        session.items[0].song.album = album.into();
+        assert!(!session.verified_relay(&db, Some(&profile), &track));
+    }
+    session.items[0].song.album = "Studio".into();
+    session.items[0].song.seconds = 59;
+    assert!(!session.verified_relay(&db, Some(&profile), &track));
+    session.items[0].song.seconds = 60;
+    let mut duplicate = track.clone();
+    duplicate.id = "another".into();
+    db.tracks.insert(duplicate.id.clone(), duplicate);
+    assert!(!session.verified_relay(&db, Some(&profile), &track));
+    db.tracks.remove("another");
+    assert!(session.verified_relay(&db, Some(&profile), &track));
+    session.switch_local(track.id.clone());
+    assert!(!session.verified_relay(&db, Some(&profile), &track));
 }
 
 #[test]

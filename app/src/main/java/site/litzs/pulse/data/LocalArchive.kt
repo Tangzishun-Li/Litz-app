@@ -311,6 +311,7 @@ internal object LocalArchive {
     }
 
     fun reap(c:Context){
+        DesktopBookFiles.reap(c.cacheDir)
         val before=System.currentTimeMillis()-24*3600_000L
         c.cacheDir.listFiles()?.filter{it.isFile && it.lastModified()<before &&
             it.name.matches(Regex("litz-(inspect|library|upload)-[0-9-]+[.](tmp|zip)"))}?.forEach{it.delete()}

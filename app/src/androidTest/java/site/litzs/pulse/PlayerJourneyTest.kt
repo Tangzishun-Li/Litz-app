@@ -56,13 +56,38 @@ class PlayerJourneyTest {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
+    private fun stopWithLateNotification(service: LitzPlaybackService) {
+        driver.runOnMainSync {
+            val before = LitzPlayer.state.value
+            val player = service.sessions.single().player
+            assertFalse(player.currentTimeline.isEmpty)
+            LitzPlayer.stop(c)
+            // Exercise a pending Media3 refresh and a redundant stop in the same main-loop turn.
+            service.triggerNotificationUpdate()
+            LitzPlayer.stop(c)
+            assertTrue(player.currentTimeline.isEmpty)
+            assertFalse(player.playWhenReady)
+            assertNull(LitzPlayer.service)
+            assertFalse(LitzPlayer.state.value.playing)
+            assertEquals(before.ids, LitzPlayer.state.value.ids)
+            assertEquals(before.currentId, LitzPlayer.state.value.currentId)
+            assertEquals(before.position, LitzPlayer.state.value.position)
+        }
+        val manager = c.getSystemService(android.app.NotificationManager::class.java)
+        until("the stopped session removes its media notification") {
+            manager.activeNotifications.none {
+                it.packageName == c.packageName && it.id == DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
+            }
+        }
+    }
     private fun uri(f: File) = FileProvider.getUriForFile(c, c.packageName + ".install", f).toString()
 
     @Before fun setup() {
         check(Build.VERSION.SDK_INT == 37 && Build.HARDWARE in setOf("ranchu", "goldfish"))
         check(InstrumentationRegistry.getArguments().getString("hosted") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
-        ui.waitUntil(15_000) { ui.onAllNodesWithText("今日时光").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(15_000) { ui.onAllNodesWithTag("home-date").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
         file.parentFile!!.mkdirs()
         val n = 16000 * 120
         val buf = ByteBuffer.allocate(44+n).order(ByteOrder.LITTLE_ENDIAN)
@@ -212,7 +237,7 @@ class PlayerJourneyTest {
             runBlocking { ListeningLibrary.register(c, listOf(first, second)) }
             val deck = Deck(listOf(first, songs[1], first), 2, 31_000L, 120_000L)
             ui.runOnIdle { LitzPlayer.adopt(c, deck) }
-            ui.onNodeWithContentDescription("继续播放").performClick()
+            ui.onNode(hasContentDescription("继续播放") and hasAnyAncestor(hasTestTag("music-strip"))).performClick()
             until("play before replacing a source") {
                 val live = LitzPlayer.state.value
                 live.currentId == deck.currentId && live.playing && live.position >= 31_000L
@@ -245,12 +270,13 @@ class PlayerJourneyTest {
                 assertTrue(after.position in (before.position - 100L)..(before.position + tolerance))
             }
             switchTo(second, playing = true)
-            ui.onNodeWithContentDescription("暂停播放").performClick()
+            ui.onNode(hasContentDescription("暂停播放") and hasAnyAncestor(hasTestTag("player-stage"))).performClick()
             until("pause on the alternate recording") { !LitzPlayer.state.value.playing }
             ui.runOnIdle { LitzPlayer.seek(c, 67_000L) }
             until("seek on the paused recording") { LitzPlayer.state.value.position in 66_900L..67_100L }
             switchTo(first, playing = false)
             assertTrue(LitzPlayer.state.value.position in 66_900L..67_100L)
+            stopWithLateNotification(service)
         } finally {
             driver.runOnMainSync { LitzPlayer.stop(c, true) }
             copy.delete()
@@ -374,9 +400,10 @@ class PlayerJourneyTest {
 
     @Test fun oneDockAcrossTabsQueueBackCancelAndLyricsOwnTheirScroll() {
         val id = LitzPlayer.state.value.currentId
-        for (label in listOf("工具组","音乐","工作台")) {
-            ui.onNodeWithText(label).performClick()
+        for ((tag, label) in listOf("dock-LIBRARY" to "工具组", "dock-MUSIC" to "音乐", "dock-HOME" to "首页")) {
+            ui.onNodeWithTag(tag).assertTextContains(label).performClick()
             ui.waitForIdle()
+            ui.onNodeWithTag(tag).assertIsSelected()
             ui.onAllNodesWithTag("music-strip").assertCountEquals(1)
             assertEquals(id, LitzPlayer.state.value.currentId)
         }
@@ -601,7 +628,7 @@ class PlayerJourneyTest {
         ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("收起播放器").performClick()
         waitTag("player-stage", false)
-        ui.onNodeWithText("工具组").performClick()
+        ui.onNodeWithTag("dock-LIBRARY").assertTextContains("工具组").performClick()
         ui.onNodeWithContentDescription("下一首").performClick()
         until("the other tab controls the same queue") {
             LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
@@ -749,7 +776,7 @@ class PlayerJourneyTest {
             ListeningLibrary.save(c, "雨后循环", listOf(songs[2], songs[0], songs[2]))
         }
         try {
-            ui.onNodeWithText("音乐").performClick()
+            ui.onNodeWithTag("dock-MUSIC").assertTextContains("音乐").performClick()
             waitTag("music-tab-1")
             ui.onNodeWithTag("music-tab-1").performClick()
             ui.onNodeWithText("歌单").performScrollTo().performClick()
@@ -861,7 +888,7 @@ class PlayerJourneyTest {
     }
 
     @Test fun transientAudioFocusAndScreenOffTransportKeepOneSession() {
-        ui.onNodeWithContentDescription("继续播放").performClick()
+        ui.onNode(hasContentDescription("继续播放") and hasAnyAncestor(hasTestTag("music-strip"))).performClick()
         until("local audio started") { LitzPlayer.state.value.playing }
         val service = requireNotNull(LitzPlayer.service)
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -914,5 +941,20 @@ class PlayerJourneyTest {
         assertEquals(android.app.Notification.CATEGORY_TRANSPORT, posted.category)
         val actions = requireNotNull(posted.actions)
         assertTrue("real media controls must remain", actions.isNotEmpty())
+        val service = requireNotNull(LitzPlayer.service)
+        val occurrence = LitzPlayer.state.value.currentId
+        stopWithLateNotification(service)
+        driver.runOnMainSync { LitzPlayer.toggle(c) }
+        until("explicit resume restores a single foreground notification for the same occurrence") {
+            val live = LitzPlayer.state.value
+            val notification = manager.activeNotifications.singleOrNull { matches(it) }?.notification
+            live.playing && live.currentId == occurrence && notification != null &&
+                (notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE) != 0
+        }
+        ui.runOnIdle {
+            val restarted = requireNotNull(LitzPlayer.service)
+            assertNotSame(service, restarted)
+            assertEquals(1, restarted.sessions.size)
+        }
     }
 }

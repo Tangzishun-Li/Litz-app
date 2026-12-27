@@ -40,6 +40,8 @@ groups["transport17"] += " SyncMappingTest"
 groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit"
 # Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
+groups["feeds"] += " BriefFiguresTest"
+groups["screens"] += " RssWorkflowTest#briefRadarShowsWholeIssueAndSeparatesLocalScoresFromConfirmedVotes"
 groups["feeds17"] = groups["feeds"]
 groups["music17"] += " CloudPlaylistTest"
 groups["music17"] += " DesktopActionsTest RealtimeSyncTest"
@@ -52,6 +54,8 @@ groups["transport17"] += " ReadingPerformanceTest#previewOnTheRealPageThenResetC
 groups["transport17"] += " ReadingPerformanceTest#keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter"
 groups["transport17"] += " ReadingPerformanceTest#compactEditionPickerKeepsMatchAndActionsAtReducedHeight"
 groups["transport17"] += " LanExchangeTest"
+groups["transport17"] += " RepoTopicTest"
+groups["tools"] += " RepoTopicTest"
 
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.
@@ -105,6 +109,26 @@ def selected(name):
 hosted = set().union(*(selected(group) for group in groups))
 if found != hosted | manual or hosted & manual:
     raise SystemExit(f"Unregistered or conflicting tests: {sorted((found ^ (hosted | manual)) | (hosted & manual))}")
+
+# Development-only selectors are deliberately defined AFTER full-suite coverage
+# checks. They cannot register new methods or satisfy a missing Verify Litz group.
+if sys.argv[1:2] == ["preview"]:
+    sys.argv.pop(1)
+    groups = {
+        "identity": groups["identity"],
+        "screenFixtures": groups["screenFixtures"],
+        "previewGallery": "GalleryTest#renderGallery",
+        "previewReader": "ReadingPerformanceTest#previewOnTheRealPageThenResetCancelAndSaveOnlyThisBook",
+    }
+    gallery = {"identity", "screenFixtures", "previewGallery"}
+    suites = {
+        "preview-workspace": gallery,
+        "preview-music": gallery,
+        "preview-reader": {"identity", "previewReader"},
+        "preview-all": gallery | {"previewReader"},
+    }
+    if not all(selected(group) <= hosted for group in groups):
+        raise SystemExit("A preview can select only registered hosted methods")
 
 
 def verify_switches(reports):

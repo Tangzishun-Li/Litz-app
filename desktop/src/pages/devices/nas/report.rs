@@ -70,7 +70,7 @@ pub(super) fn routes(
         let summary = match (&*mode, current) {
             (Mode::Manual(_), None) => "指定线路当前不可用，未切换到其他线路".to_string(),
             (_, None) => "暂无可用快照线路".to_string(),
-            (_, Some(r)) => format!("当前线路  ·  {}", r.name),
+            (_, Some(r)) => format!("设备快照线路  ·  {}", r.name),
         };
         ui.label(RichText::new(summary).color(accent(ui)).strong());
         muted(

@@ -36,9 +36,11 @@ internal object CloudAudioRoute {
 
     fun setEnabled(c: Context, enabled: Boolean) {
         MusicRoutes.prefs(c).edit().putBoolean(OPTION, enabled).apply()
+        NasAccess.notifyRoutes()
         if (!enabled) {
             forget()
             LitzPlayer.service?.reloadOnlineAudio()
+            LitzPlayer.service?.reloadMatched()
         }
     }
 

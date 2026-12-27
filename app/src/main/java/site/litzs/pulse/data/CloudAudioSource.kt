@@ -86,7 +86,7 @@ internal class CloudAudioSource(
                 route.open(request, 4000) { response ->
                     accepted = verify(response, dataSpec, base, pinned, route, key)
                     val bytes = response.peekBody(if (dataSpec.position == 0L) 16L else 1L).bytes()
-                    require(bytes.isNotEmpty() && (dataSpec.position != 0L || audioPrefix(bytes) ||
+                    require(bytes.isNotEmpty() && (dataSpec.position != 0L || playablePrefix(bytes) ||
                         pinned != null && response.body.contentLength() < 8))
                 }
             } catch (failure: Exception) {
@@ -211,11 +211,13 @@ internal class CloudAudioSource(
             return AudioRecording(route, key, base, type, size, tag)
         }
 
-        fun audioPrefix(bytes: ByteArray): Boolean {
-            if (bytes.size < 8) return false
-            val head = bytes.decodeToString(0, 8)
-            return head.startsWith("ID3") || head.startsWith("fLaC") || head.startsWith("OggS") ||
-                head.endsWith("ftyp") || bytes[0] == 0xff.toByte() && (bytes[1].toInt() and 0xe0) == 0xe0
-        }
     }
+}
+
+internal fun playablePrefix(bytes: ByteArray): Boolean {
+    if (bytes.size < 8) return false
+    val head = bytes.decodeToString(0, 8)
+    return head.startsWith("ID3") || head.startsWith("fLaC") || head.startsWith("OggS") ||
+        head.endsWith("ftyp") || bytes[0] == 0xff.toByte() && (bytes[1].toInt() and 0xe0) == 0xe0 ||
+        head.startsWith("RIFF") && bytes.size >= 12 && bytes.decodeToString(8, 12) == "WAVE"
 }

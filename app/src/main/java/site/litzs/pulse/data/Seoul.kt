@@ -42,15 +42,19 @@ internal object Seoul {
 
     suspend fun playlists(p: Pairing?, json: String) = playlistRequest(p, "/music/search", json)
 
-    suspend fun followPlaylist(p: Pairing?, json: String) = playlistRequest(p, "/music/follow", json)
+    suspend fun followPlaylist(p: Pairing?, json: String, detailed: Boolean = false) =
+        playlistRequest(p, "/music/follow", json, detailed)
 
     // Uses the same no-redirect, non-replaying client as other signed phone actions.
     internal fun desktopCall(request: okhttp3.Request) = post.newCall(request)
 
-    internal fun gatewayCall(routes: ServiceRoutes) =
-        post.newCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
+    internal fun deliveryCall(routes: ServiceRoutes) =
+        post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/delivery"))
 
-    private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
+    internal fun gatewayCall(routes: ServiceRoutes) =
+        post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
+
+    private suspend fun playlistRequest(p: Pairing?, path: String, json: String, detailed: Boolean = false): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             require(supports(p)) { "请先验证手机" }
             val request = PhoneIdentity.request(PhoneIdentity.EDGE, path, json.toByteArray())
@@ -62,7 +66,7 @@ internal object Seoul {
                         wait.resumeWith(Result.failure(e))
                     }
                     override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                        wait.resumeWith(runCatching { answer(path, response) })
+                        wait.resumeWith(runCatching { answer(path, response, detailed) })
                     }
                 })
             }
@@ -93,9 +97,9 @@ internal object Seoul {
      * `seen` sample. Use the HTTP Date header as the partial snapshot's
      * server time; leave it unknown if the header is absent or malformed.
      */
-    internal fun readNode(p: Pairing?): NodeRead {
-        require(p != null && supports(p)) { "请先验证手机" }
-        val request = PhoneIdentity.request(PhoneIdentity.EDGE, "/node")
+    internal fun readNode(p: Pairing?, routes: ServiceRoutes = ServiceProfile.routes): NodeRead {
+        require(p != null && supports(p) && routes == ServiceProfile.routes) { "请先验证手机" }
+        val request = PhoneIdentity.request(routes.edge, "/node")
         var serverNow: Long? = null
         val raw =
             answer("/node", fast.newCall(request).execute()) { response ->
@@ -107,6 +111,7 @@ internal object Seoul {
     private fun answer(
         path: String,
         response: okhttp3.Response,
+        detailed: Boolean = false,
         onResponse: ((okhttp3.Response) -> Unit)? = null,
     ): String {
         return response.use {
@@ -161,12 +166,15 @@ internal object Seoul {
                             429 -> "官方查询过于频繁，请稍后重试"
                             503 -> if (path == "/codex") "请检查服务器的 Codex 登录和网络" else "服务器正在启动"
                             else -> "服务器查询失败（HTTP ${it.code}）"
-                        }
+                        },
+                    fleetDenied = path == "/node" && (it.code == 401 || it.code == 403),
                 )
             }
             onResponse?.invoke(it)
             val source = it.body?.source() ?: error("服务器未返回数据")
-            require(!source.request(524289)) { "服务器响应过大" }
+            // Only an explicit per-track inspection can contain 3,000 song summaries.
+            val limit = if (detailed && path == "/music/follow") 4L shl 20 else 524288L
+            require(!source.request(limit + 1)) { "服务器响应过大" }
             source.readUtf8()
         }
     }

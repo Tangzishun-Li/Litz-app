@@ -8,6 +8,10 @@ import kotlin.math.*
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.SettingsState
 import site.litzs.pulse.data.savedPcMetrics
+import site.litzs.pulse.data.FleetClock
+import site.litzs.pulse.data.FleetWrites
+import site.litzs.pulse.data.Freshness
+import site.litzs.pulse.data.monitorClock
 import site.litzs.pulse.ui.*
 
 internal data class DeviceReading(
@@ -17,33 +21,50 @@ internal data class DeviceReading(
     val at: Long?,
     val history: List<Float>,
     val disk: Double? = null,
-)
+    val status: String = "",
+    val badge: String = "",
+) {
+    val displayName: String get() = if (badge.isBlank()) device.short else badge + "·" + device.short
+}
 
-internal fun widgetReadings(settings: SettingsState, devices: List<Device>) =
-    devices.map { device ->
-        if (device.node == "pc") {
-            val pc = settings.savedPcMetrics
-            DeviceReading(device, pc?.cpu, pc?.memoryPercent?.toDouble(), pc?.at, emptyList())
-        } else {
-            val n = settings.fleet?.nodes?.get(device.node)
-            // Omitted metrics stay unknown so cards render "—", never a fake 0%.
-            // Explicit zero values keep cpuKnown/memoryKnown/diskKnown and remain 0%.
-            DeviceReading(
-                device = device,
-                cpu = n?.takeIf { it.cpuKnown }?.cpu,
-                ram = n?.takeIf { it.memoryKnown }?.memory,
-                at = n?.seen?.takeIf { it > 0L },
-                history = n?.history.orEmpty(),
-                disk = n?.takeIf { it.diskKnown }?.disk,
-            )
-        }
+internal fun widgetReadings(
+    settings: SettingsState,
+    devices: List<Device>,
+    clock: FleetClock = settings.monitorClock(
+        if ((settings.fleet?.receivedElapsed ?: 0L) > 0L) android.os.SystemClock.elapsedRealtime() else 0L,
+        FleetWrites.failedReceipt.value,
+    ),
+): List<DeviceReading> = devices.map { device ->
+    val row = settings.monitorHost(device, clock)
+    val badge = when {
+        row.entry?.pending == true -> row.state
+        row.hostStatus == Freshness.Offline -> "离线"
+        row.sourceMissing -> if (row.at != null) "缓存" else "未知"
+        row.hostStatus == Freshness.Missing -> "未知"
+        row.stale -> "缓存"
+        row.hostStatus == Freshness.Stale -> "过期"
+        else -> ""
     }
+    // Keep the PC's on-demand metrics separate from its desktop reachability.
+    val pc = settings.savedPcMetrics.takeIf { row.pc }
+    DeviceReading(
+        device,
+        if (row.pc) pc?.cpu else row.cpu,
+        if (row.pc) pc?.memoryPercent?.toDouble() else row.ram,
+        if (row.pc) pc?.at else row.at,
+        if (row.pc) emptyList() else row.host?.history.orEmpty(),
+        disk = row.disk.takeUnless { row.pc },
+        status = row.state,
+        badge = badge,
+    )
+}
 
 private fun percent(v: Double?) = v?.roundToInt()?.toString()?.plus("%") ?: "—"
 
 internal fun deviceDescription(rows: List<DeviceReading>) =
     rows.joinToString("。") {
-        "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，磁盘 ${percent(it.disk)}，最近采样 ${pulseTime(it.at)}"
+        val status = listOf(it.badge, it.status).filter(String::isNotBlank).joinToString(" · ")
+        "${it.device.title}，$status，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，磁盘 ${percent(it.disk)}，最近采样 ${pulseTime(it.at)}"
     }
 
 /**
@@ -116,7 +137,7 @@ internal object WidgetPlate {
         rows: List<DeviceReading>,
         width: Float,
         height: Float,
-        now: Long = System.currentTimeMillis() / 1000,
+        @Suppress("UNUSED_PARAMETER") now: Long = 0L,
         style: PlateStyle = PlateStyle(),
         budget: Int = widgetPixels(context, 1),
         notice: RefreshNotice? = null,
@@ -267,10 +288,10 @@ internal object WidgetPlate {
             time(headerY, stamp, muted)
             fun age(r: DeviceReading): String {
                 val t = r.at ?: return "待采样"
-                return if (now - t > 75 || r.device.node == "pc") "上次 " + minuteTime(t)
+                return if (r.badge.isNotEmpty() || r.device.node == "pc") "上次 " + minuteTime(t)
                 else minuteTime(t)
             }
-            fun marker(r: DeviceReading) = if (r.at == null || now - r.at > 75) muted else accent
+            fun marker(r: DeviceReading) = if (r.at == null || r.badge.isNotEmpty()) muted else accent
             fun seg(x: Float, y: Float, l: Float, th: Float, v: Double?, color: Color, num: Int) {
                 val k = l / num
                 for (i in 0 until num) {
@@ -347,7 +368,7 @@ internal object WidgetPlate {
                                 compactFont(10f, radius * 1.5f, textScale), ink, radius * 2f, true,
                             )
                             center(
-                                r.device.short, cx, y + gridH * .16f,
+                                r.displayName, cx, y + gridH * .16f,
                                 nameBase, ink, cw - 4f, true,
                             )
                             center(
@@ -366,7 +387,7 @@ internal object WidgetPlate {
                             val cw = cellWidth(i, shown.size)
                             val x = cellX(i, shown.size)
                             val y = cellY(i)
-                            label(r.device.short, x + 3f, y + gridH * .16f, nameBase, ink, cw - 6f, true)
+                            label(r.displayName, x + 3f, y + gridH * .16f, nameBase, ink, cw - 6f, true)
                             val metricY = y + gridH * .50f
                             val (cpuText, ramText) =
                                 metricTexts(
@@ -395,7 +416,7 @@ internal object WidgetPlate {
                             val y = cellY(i)
                             val textW = (cw - 20f).coerceAtLeast(18f)
                             label(
-                                r.device.short, x + 3f, y + gridH * .18f, nameBase, ink,
+                                r.displayName, x + 3f, y + gridH * .18f, nameBase, ink,
                                 textW, true,
                             )
                             val metricY = y + gridH * .50f
@@ -432,7 +453,7 @@ internal object WidgetPlate {
                             val cw = cellWidth(i, shown.size)
                             val x = cellX(i, shown.size)
                             val y = cellY(i)
-                            label(r.device.short, x + 3f, y + gridH * .16f, nameBase, ink, cw - 6f, true)
+                            label(r.displayName, x + 3f, y + gridH * .16f, nameBase, ink, cw - 6f, true)
                             val wh = (gridH * .24f).coerceAtLeast(3f)
                             wave(r.history, x + 3f, y + gridH * .34f, cw - 6f, wh, tones[i % tones.size])
                             val metricY = y + gridH * .80f
@@ -464,7 +485,7 @@ internal object WidgetPlate {
                                 palette[i % palette.size], min(gridH * .25f, 10f),
                             )
                             val nameY = y + gridH * .28f
-                            label(r.device.short, x + 5f, nameY, nameBase, ink, cw - 9f, true)
+                            label(r.displayName, x + 5f, nameY, nameBase, ink, cw - 9f, true)
                             val metricY = y + gridH * .72f
                             val (cpuText, ramText) =
                                 metricTexts(
@@ -491,7 +512,7 @@ internal object WidgetPlate {
                             if (col > 0) line(x, y + 2f, x, y + gridH - 2f, face.surface, .7f)
                             val fontBase = compactFont(9.5f, gridH * .72f, textScale)
                             label(
-                                r.device.short, x + 3f, y + gridH * .5f, fontBase, ink,
+                                r.displayName, x + 3f, y + gridH * .5f, fontBase, ink,
                                 cw * .36f, true,
                             )
                             val colW = cw * .20f
@@ -570,7 +591,7 @@ internal object WidgetPlate {
                             }
                         }
                         label(
-                            r.device.short,
+                            r.displayName,
                             tx,
                             cy + cellH * .21f,
                             min(12f, cellH * .24f),
@@ -607,7 +628,7 @@ internal object WidgetPlate {
                         )
                         val inner = cw - 22
                         label(
-                            r.device.short,
+                            r.displayName,
                             l + 8,
                             cy + cellH * .2f,
                             min(14f, cellH * .21f),
@@ -677,7 +698,7 @@ internal object WidgetPlate {
                             val tx = cx + 1
                             val tw = cw * .49f
                             label(
-                                r.device.short,
+                                r.displayName,
                                 tx,
                                 cy + cellH * .15f,
                                 min(18f, cellH * .17f),
@@ -706,7 +727,7 @@ internal object WidgetPlate {
                             label(age(r), tx, cy + cellH * .85f, min(12f, cellH * .14f), muted, tw)
                         } else {
                             center(
-                                r.device.short,
+                                r.displayName,
                                 cx,
                                 cy + cellH * .09f,
                                 min(13.5f, cellH * .165f),
@@ -751,7 +772,7 @@ internal object WidgetPlate {
                         val dx = cx - cw * .41f
                         val bw = cw * .82f
                         label(
-                            r.device.short,
+                            r.displayName,
                             dx,
                             cy + cellH * .12f,
                             min(15f, cellH * .19f),
@@ -823,7 +844,7 @@ internal object WidgetPlate {
                     val origin = x + if (width > 184) 12f else 0f
                     val long = rowH >= 46 && width > 205
                     label(
-                        r.device.short,
+                        r.displayName,
                         origin,
                         if (long) l + rowH * .33f else cy,
                         txt,

@@ -45,7 +45,8 @@ class DesktopGrantTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.app = gateway.Gateway(self.root, monitor=False)
+        with patch.object(gateway.ops.Ops, "start"):
+            self.app = gateway.Gateway(self.root, monitor=False)
         self.phone = ec.generate_private_key(ec.SECP256R1())
         request = signed(self.phone, "/device/activate", manage.pair(self.root).encode())
         self.assertTrue(self.app.phone["hub"].verify(request))
@@ -102,6 +103,257 @@ class DesktopGrantTests(unittest.TestCase):
     def get(self, token):
         status, raw = self.send(HTTP_AUTHORIZATION="Bearer " + token)
         return status, json.loads(raw) if raw else None
+
+    def rebind_same_phone(self):
+        code = manage.pair(self.root, replace=True)
+        request = signed(self.phone, "/device/activate", code.encode())
+        self.assertTrue(self.app.phone["hub"].verify(request))
+
+    def test_link_rebind_after_scope_rejects_old_v2_management(self):
+        token, device = self.enroll(["monitor"])
+        status, offer = self.link(v=2, action="issue", grants=["monitor"])
+        self.assertEqual(200, status)
+        ticket = offer["ticketId"]
+        state = self.root / desktop_grants.FILE
+        before = state.read_bytes()
+        sync = desktop_music.sync_scope
+
+        def rotate(*args, **kwargs):
+            result = sync(*args, **kwargs)
+            self.rebind_same_phone()  # Same key and address, different generation.
+            return result
+
+        for payload in (dict(action="issue", grants=[], booksOnly=True),
+                        dict(action="cancel", ticketId=ticket),
+                        dict(action="status"), dict(action="devices"),
+                        dict(action="revoke", device=device)):
+            with self.subTest(action=payload["action"]):
+                with patch.object(desktop_music, "sync_scope", side_effect=rotate) as scope:
+                    status, raw = self.signed_link(field(v=2, **payload))
+                scope.assert_called_once()
+                self.assertIn(status, (401, 403))
+                self.assertFalse(raw)
+                self.assertTrue(before == state.read_bytes())
+                self.assertEqual([ticket], self.link(v=2, action="status")[1]["pendingIds"])
+
+        self.assertEqual(200, self.get(token)[0])
+        status, books = self.link(v=2, action="issue", grants=[], booksOnly=True)
+        self.assertEqual(200, status)
+        self.assertEqual(1, self.link(v=2, action="cancel", ticketId=books["ticketId"])[1]["cancelled"])
+        self.assertEqual(200, self.pair(v=2, code=offer["code"], grants=["monitor"])[0])
+
+    def test_link_revoke_after_verify_blocks_legacy_and_scope_side_effects(self):
+        legacy = desktop.issue(self.root)
+        self.assertEqual(200, self.link(action="issue")[0])
+        self.set_netease(self.app.db, "a" * 32)
+        self.issue(["netease"])
+        self.set_netease(self.app.db, "b" * 32)
+        files = (self.root / desktop.SECRET, self.root / desktop_grants.FILE)
+        before = [path.read_bytes() for path in files]
+        access = self.app.phone["seoul"]
+        verify = access.verify
+
+        def revoke(handler):
+            self.assertTrue(verify(handler))
+            manage.revoke(self.root)  # Policy disabled, old binding row still present.
+            return True
+
+        for payload in (dict(action="status"), dict(action="issue"), dict(action="cancel"),
+                        dict(action="revoke"), dict(v=2, action="status")):
+            with self.subTest(payload=payload):
+                with patch.object(access, "verify", side_effect=revoke) as verified:
+                    status, raw = self.signed_link(field(**payload))
+                self.rebind_same_phone()
+                verified.assert_called_once()
+                self.assertIn(status, (401, 403))
+                self.assertFalse(raw)
+                self.assertTrue(before == [path.read_bytes() for path in files])
+
+        self.assertTrue(self.link(action="status")[1]["enabled"])
+        self.assertEqual(200, self.get(legacy)[0])
+        # Only a current request may reconcile the changed scope.
+        self.assertEqual([], self.link(v=2, action="status")[1]["pendingIds"])
+
+    def test_link_requires_verified_generation_and_fingerprint(self):
+        access = self.app.phone["seoul"]
+        verify = access.verify
+
+        def mismatch(handler):
+            self.assertTrue(verify(handler))
+            generation, _ = handler.verified_binding
+            handler.verified_binding = (generation, "0" * 64) if present else None
+            return True
+
+        for present in (False, True):
+            with self.subTest(present=present), patch.object(access, "verify", side_effect=mismatch):
+                self.assertEqual((401, b""), self.signed_link(field(v=2, action="status")))
+
+    def test_link_holds_binding_lock_during_actual_read_and_write(self):
+        def check_locked(operation):
+            def checked(*args, **kwargs):
+                # A rotation uses this same transaction. No sleep or thread scheduling.
+                with closing(sqlite3.connect(self.app.phone["seoul"].db, timeout=0)) as other:
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        other.execute("BEGIN IMMEDIATE")
+                return operation(*args, **kwargs)
+            return checked
+
+        for module, read, write, body in (
+                (desktop, "_state", "_replace", field(action="issue")),
+                (desktop_grants, "_read_state", "_write_state",
+                 field(v=2, action="issue", grants=[], booksOnly=True))):
+            with self.subTest(module=module.__name__), \
+                    patch.object(module, read, side_effect=check_locked(getattr(module, read))) as reads, \
+                    patch.object(module, write, side_effect=check_locked(getattr(module, write))) as writes:
+                self.assertEqual(200, self.signed_link(body)[0])
+                reads.assert_called_once()
+                writes.assert_called_once()
+
+    def test_shared_monitor_fixture_signed_phone_two_desktops_and_late_revoke(self):
+        path = Path(__file__).resolve().parent / "qa/monitor-sample.fixture"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        expected = fixture["desktop"]
+        sample = fixture["phone"]["nodes"]["seoul"]
+        self.app.reading = sample
+        (self.root / "codex.json").write_text(json.dumps({"subscriptions": [fixture["quota"]]}))
+        with patch("time.time", return_value=expected["generatedAt"]):
+            windows, device = self.enroll(expected["grants"])
+            mac, other = self.enroll(expected["grants"])
+            old, _ = self.enroll(["monitor", "details"])
+            auth = desktop.issue(self.root)
+            status, state = self.link(v=2, action="status")
+            self.assertEqual(200, status)
+            self.assertEqual(["flow"], state["sampleSupported"])
+            self.assertIn("nodes", state["unsupported"])
+            self.assertEqual(["flow"], next(r for r in state["devices"]
+                                             if r["device"] == device)["sampleGrants"])
+            for token, key in ((windows, device), (mac, other)):
+                self.assertEqual((200, dict(expected, device=key)), self.get(token))
+            self.assertNotIn("traffic", self.get(old)[1]["nodes"][0])
+            self.assertEqual(fixture["legacy"]["nodes"], self.get(auth)[1]["nodes"])
+            headers = signed(self.phone, "/node", audience="seoul").headers
+            status, raw = self.send("/pulse-edge/node", **{
+                "HTTP_" + k.upper().replace("-", "_"): v for k, v in headers.items()
+                if k.startswith("X-")})
+            self.assertEqual(200, status)
+            self.assertEqual(sample["traffic"], json.loads(raw)["traffic"])
+            self.assertEqual(401, self.send("/pulse-edge/node", HTTP_AUTHORIZATION="Bearer " + mac)[0])
+
+            def revoke_before_delivery(data, nodes, principal):
+                project(data, nodes, principal)
+                self.assertTrue(self.link(v=2, action="revoke", device=device)[1]["revoked"])
+
+            project = desktop.include_monitor
+            with patch.object(desktop, "include_monitor", side_effect=revoke_before_delivery):
+                self.assertEqual((401, None), self.get(windows))
+            self.assertEqual((401, None), self.get(windows))
+            self.assertEqual((200, dict(expected, device=other)), self.get(mac))
+            self.assertEqual(200, self.get(old)[0])
+            self.assertEqual(200, self.get(auth)[0])
+
+    def test_shared_nas_requires_its_own_device_grant_until_delivery(self):
+        path = Path(__file__).resolve().parent / "qa/monitor-sample.fixture"
+        nas = json.loads(path.read_text(encoding="utf-8"))["nas"]
+        safe = gateway.gateway_status._status(json.dumps(dict(nas, private="omit")).encode())
+        self.assertEqual(nas, json.loads(safe))
+        allowed, device = self.enroll(["nas"])
+        other, _ = self.enroll(["nas"])
+        base, _ = self.enroll(["monitor", "details", "flow"])
+
+        def read_nas(token):
+            return self.send(PATH + "/insights/nas", HTTP_AUTHORIZATION="Bearer " + token)
+
+        with patch.object(gateway.gateway_status, "read", return_value=safe) as source:
+            self.assertEqual(403, read_nas(base)[0])
+            source.assert_not_called()
+            self.assertEqual((200, safe), read_nas(allowed))
+
+        def revoke_before_delivery():
+            self.assertTrue(self.link(v=2, action="revoke", device=device)[1]["revoked"])
+            return safe
+
+        with patch.object(gateway.gateway_status, "read", side_effect=revoke_before_delivery):
+            self.assertEqual(401, read_nas(allowed)[0])
+        with patch.object(gateway.gateway_status, "read", return_value=safe) as source:
+            self.assertEqual(401, read_nas(allowed)[0])
+            source.assert_not_called()
+            self.assertEqual((200, safe), read_nas(other))
+
+    def test_monitor_scopes_are_explicit_disjoint_and_bounded(self):
+        for grants in (["flow"], ["flow", "flow", "monitor"], ["monitor", "nodes"]):
+            self.assertEqual(400, self.link(v=2, action="issue", grants=grants)[0])
+        code = self.issue(["monitor"])
+        self.assertEqual(403, self.pair(v=2, code=code, grants=["monitor", "flow"])[0])
+        self.assertEqual(200, self.pair(v=2, code=code, grants=["monitor"])[0])
+        self.enroll(list(desktop_grants.SUPPORTED))
+        now = int(time.time())
+        self.app.reading = dict(seen=now, cpu=0, memory=0, disk=5, services=["private"],
+                                traffic=dict(rxBytes=0, txBytes=True, rxToday=1, since=now-3,
+                                             txToday=0, secret="discard"))
+        token, _ = self.enroll(["flow", "monitor"])
+        report = self.get(token)[1]
+        self.assertNotIn("subscriptions", report)
+        row = report["nodes"][0]
+        self.assertEqual({"rxBytes": 0}, row["traffic"])
+        self.assertNotIn("disk", row)
+        self.assertNotIn("services", row)
+        for key in ("QUERY_STRING", "HTTP_TRANSFER_ENCODING"):
+            self.assertEqual(400, self.send(HTTP_AUTHORIZATION="Bearer " + token, **{key: "x"})[0])
+        self.assertEqual(403, self.send(PATH + "/insights/summary",
+                                       HTTP_AUTHORIZATION="Bearer " + token)[0])
+        for delta, fields, state in ((35, {"cpu": 0}, "valid"), (36, {"cpu": 1}, "stale"),
+                                     (1, {"load": 0.7}, "missing"), (-10, {"cpu": 1}, "missing"),
+                                     (2, {"cpu": 1, "online": False}, "offline")):
+            with patch("time.time", return_value=now):
+                self.app.reading = dict(fields, seen=now-delta)
+                row = self.get(token)[1]["nodes"][0]
+                self.assertEqual(state, row["status"])
+                self.assertEqual(state == "valid", row["online"])
+                if "load" in fields:
+                    self.assertNotIn("cpuPercent", row)
+
+    def test_collector_counters_require_opt_in_and_use_measured_bytes(self):
+        import sampler
+        fake = SimpleNamespace(
+            net_io_counters=lambda: SimpleNamespace(bytes_recv=4096, bytes_sent=0),
+            cpu_percent=lambda interval: 0, cpu_count=lambda: 4, boot_time=lambda: 1000,
+            virtual_memory=lambda: SimpleNamespace(percent=37.5, total=16 * 2**30),
+            disk_usage=lambda path: SimpleNamespace(used=32 * 2**30, total=128 * 2**30))
+        with patch.object(sampler, "psutil", fake), patch.object(sampler, "Path") as path:
+            path.home.return_value.anchor = "/"
+            for setting in ("", "0", "1"):
+                with patch.dict(os.environ, LITZ_MONITOR_COUNTERS=setting):
+                    sample = next(sampler.samples())
+                self.assertEqual(0, sample["rx"])
+                if setting == "1":
+                    self.assertEqual((4096, 0), (sample["rx_bytes"], sample["tx_bytes"]))
+                else:
+                    self.assertNotIn("rx_bytes", sample)
+                    self.assertNotIn("tx_bytes", sample)
+
+    def test_observed_traffic_never_integrates_rates_or_spans_counter_resets(self):
+        from test_gateway import SAMPLE
+        start = 1735660800
+        def collect(offset, rx, tx, previous=None, uptime=350):
+            return self.app.db.telemetry(dict(SAMPLE, rx_bytes=rx, tx_bytes=tx, uptime=uptime,
+                                              traffic={"rxToday": 999}), previous, start + offset)
+        first = collect(1, 100, 100)
+        self.assertNotIn("rxToday", json.loads(first)["traffic"])
+        second = collect(11, 200, 100, first)
+        third = collect(21, 205, 101, second)
+        self.assertEqual(dict(rxBytes=205, txBytes=101, since=start+1, rxToday=105, txToday=1),
+                         json.loads(third)["traffic"])
+        for after in (collect(31, 100, 102, third), collect(31, 300, 102, third, 1),
+                      collect(86400, 305, 103, third), collect(11, 205, 101, third)):
+            self.assertNotIn("rxToday", json.loads(after)["traffic"])
+        for bad in (None, True, -1, 3.5, 2**63):
+            self.assertNotIn("traffic", json.loads(collect(1, bad, 100)))
+        for bad in (None, [], {"since": "bad"}, dict(json.loads(third)["traffic"], rxToday=-1)):
+            previous = json.dumps(dict(json.loads(third), traffic=bad))
+            self.assertNotIn("rxToday", json.loads(collect(31, 250, 101, previous))["traffic"])
+        self.assertNotIn("traffic", json.loads(self.app.db.telemetry(SAMPLE, third, start + 40)))
+        self.assertEqual({"rxBytes": 205, "txBytes": 101},
+                         desktop.traffic_fields(json.loads(third)["traffic"], start+21, start+86400))
 
     def test_extended_desktop_reads_are_separate_scoped_and_revocable(self):
         self.app.reading = dict(cpu=17, memory=45, disk=33, cores=8, memory_gb=12,
@@ -653,6 +905,8 @@ class DesktopGrantTests(unittest.TestCase):
             payload.update(fields)
             status, raw = self.send(NETEASE, "POST", field(**payload), HTTP_AUTHORIZATION="Bearer " + who)
             self.assertEqual(expected, status, action)
+            if status == 409:
+                self.assertEqual(b"", raw)
             if status == 200:
                 self.assertNotIn(b"private", raw)
                 return raw if action == "play" else json.loads(raw)
@@ -751,6 +1005,70 @@ class DesktopGrantTests(unittest.TestCase):
         self.set_netease(library, "d" * 32)
         request("search", 409)
 
+    def failed_catalog_job(self):
+        import desktop_catalog
+        library, request, device, _ = self.desktop_catalog()
+        desktop_catalog.allow(self.root, library, device)
+        receiver = library.pair(dict(kind="nas", name="Fixture"))
+        joined = library.worker("/agent/join", "", field(kind="nas", code=receiver["code"]))
+        desktop_music.allow_nas(self.root, library, device)
+        result = request("search", source="netease")
+        selected = dict(key=result["key"], track=result["items"][0]["key"])
+        proof = request("status", **selected)["proof"]
+        self.assertEqual("waiting", request("queue", proof=proof, **selected)["state"])
+        auth = "Bearer " + joined["token"]
+        claim = library.worker("/agent/claim", auth, field())
+        library.worker("/agent/finish", auth, field(job=claim["job"], lease=claim["lease"], detail="storage"))
+        return library, request, selected, claim["job"]
+
+    def test_desktop_catalog_cannot_read_or_retry_previous_account_jobs(self):
+        import desktop_catalog
+        library, request, original, job = self.failed_catalog_job()
+        old_proof = request("status", **original)["proof"]
+        library.personal.finish_change(library, True)
+        scope = library.personal.account_scope(library)
+        self.assertNotEqual("a" * 32, scope)
+        desktop_music.allow(self.root, library)
+        token, device = self.enroll(["netease"])
+        desktop_catalog.allow(self.root, library, device)
+        desktop_music.allow_nas(self.root, library, device)
+        fresh = request("search", who=token, scope=scope, source="netease")
+        self.assertEqual(original["track"], fresh["items"][0]["key"])
+        selected = dict(who=token, scope=scope, key=fresh["key"], track=original["track"])
+        for state in ("failed", "waiting", "working", "done"):
+            with self.subTest(state=state):
+                with library.connect() as c:
+                    c.execute("UPDATE jobs SET state=? WHERE id=?", (state, job))
+                request("status", 409, **selected)
+                request("queue", 409, proof=old_proof, **selected)
+                with library.connect() as c:
+                    self.assertEqual([(job, state, "a" * 32)], [tuple(row) for row in c.execute(
+                        "SELECT j.id,j.state,n.scope FROM jobs j LEFT JOIN nas_job_origin n ON n.job=j.id")])
+
+    def test_desktop_catalog_missing_origin_invalidates_an_existing_confirmation(self):
+        library, request, selected, job = self.failed_catalog_job()
+        proof = request("status", **selected)["proof"]
+        self.assertTrue(proof)
+        with library.connect() as c:
+            c.execute("DELETE FROM nas_job_origin WHERE job=?", (job,))
+        request("queue", 409, proof=proof, **selected)
+        request("status", 409, **selected)
+        with library.connect() as c:
+            self.assertEqual([(job, "failed", "storage")], [tuple(row) for row in c.execute(
+                "SELECT id,state,detail FROM jobs")])
+            self.assertEqual(0, c.execute("SELECT COUNT(*) FROM nas_job_origin").fetchone()[0])
+
+    def test_desktop_catalog_current_account_can_confirm_one_retry(self):
+        library, request, selected, job = self.failed_catalog_job()
+        failed = request("status", **selected)
+        self.assertEqual("failed", failed["state"])
+        self.assertTrue(failed["proof"])
+        for _ in range(2):
+            self.assertEqual("waiting", request("queue", proof=failed["proof"], **selected)["state"])
+        with library.connect() as c:
+            self.assertEqual([(job, "waiting", "a" * 32)], [tuple(row) for row in c.execute(
+                "SELECT j.id,j.state,n.scope FROM jobs j LEFT JOIN nas_job_origin n ON n.job=j.id")])
+
     def test_desktop_nas_requires_specific_opt_in_and_rechecks_after_fetch(self):
         from fnos import inventory
         from test_playlist_follow import card, song
@@ -841,6 +1159,78 @@ class DesktopGrantTests(unittest.TestCase):
         request("state", expected=409)
         desktop_music.disable(self.root)
         self.assertFalse((self.root / desktop_music.NAS).exists())
+
+    def test_desktop_selection_only_expands_the_authorized_repair_body(self):
+        from test_playlist_follow import card, song
+        from unittest.mock import Mock
+
+        library = self.app.db
+        scope = "c" * 32
+        self.set_netease(library, scope)
+        desktop_music.allow(self.root, library)
+        token, device = self.enroll(["netease"])
+        other, _ = self.enroll(["netease"])
+        pair = library.pair({"kind": "nas", "name": "Fixture"})
+        receiver = library.worker("/agent/join", "", field(kind="nas", code=pair["code"]))
+        auth = "Bearer " + receiver["token"]
+        library.worker("/agent/claim", auth, field(catalog=True))
+        songs = [song(i) for i in range(1, 102)]
+        key = card()["key"]
+
+        def upstream(op, _):
+            return [card(count=len(songs))] if op == "user_playlists" else songs
+
+        def request(data, expected=200, who=token):
+            status, raw = self.send(NETEASE, "POST", data, HTTP_AUTHORIZATION="Bearer " + who)
+            self.assertEqual(expected, status)
+            if status == 200:
+                self.assertNotIn(b"streams", raw)
+                self.assertNotIn(b"scope", raw)
+                self.assertNotIn(b"cookie", raw)
+                return json.loads(raw)
+
+        library.engine.query = Mock(side_effect=upstream)
+        library.preview_item = Mock()
+        base = dict(op="backup", key=key, scope=scope)
+        desktop_music.allow_nas(self.root, library, device)
+        initial = request(field(action="state", **base))
+        self.assertTrue(initial["selective"])
+        base["revision"] = initial["revision"]
+        request(field(action="scan", **base))
+        claim = library.worker("/agent/claim", auth, field(catalog=True))
+        library.worker("/agent/catalog", auth, field(scan=claim["scan"], offset=0, end=True))
+        preview = field(action="inspect", selective=True, **base)
+        request(preview.ljust(513), 400)
+        request(preview, 403, other)
+        library.engine.query.assert_not_called()
+        audit = request(preview)["audit"]
+        self.assertEqual(101, len(audit["items"]))
+        keys = [row["key"] for row in audit["items"][:100]]
+        selected = field(action="repair_selected", keys=keys, proof=audit["proof"], **base)
+        self.assertGreater(len(selected), 512)
+        self.assertLessEqual(len(selected), 4096)
+        request(selected.ljust(4097), 400)
+        request(selected, 403, other)
+        request(field(action="repair_selected", keys=keys, proof=audit["proof"],
+                      **dict(base, scope="d" * 32)), 409)
+
+        def revoke(op, params):
+            if op == "playlist":
+                desktop_music.disable_nas(self.root)
+            return upstream(op, params)
+
+        library.engine.query.side_effect = revoke
+        request(selected, 403)
+        with library.connect() as c:
+            self.assertEqual(0, c.execute("SELECT count(*) FROM jobs").fetchone()[0])
+        desktop_music.allow_nas(self.root, library, device)
+        library.engine.query.side_effect = upstream
+        result = request(selected)
+        self.assertEqual(("off", 100, 100), (result["state"], result["added"], result["audit"]["queued"]))
+        self.assertEqual(keys, [r["key"] for r in result["audit"]["items"] if r["reason"] == "queued"])
+        request(selected, 409)
+        request(field(op="play", key=key, scope=scope, track=keys[0]), 403)
+        library.preview_item.assert_not_called()
 
     def test_desktop_stream_requires_separate_grant_live_playlist_and_scope(self):
         from email.message import Message

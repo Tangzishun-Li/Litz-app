@@ -73,6 +73,7 @@ internal object InterestCodec {
         .put("saved", JSONArray(state.saved.sorted().take(6000)))
         .put("ignored", JSONArray(state.ignored.sorted().take(6000)))
         .put("seq", state.seq)
+        .put("scores", JSONObject(state.scores))
         .put("feedback", JSONArray(state.feedback.takeLast(48).map { feedbackJson(it) }))
         .put("history", JSONArray(state.history.takeLast(20).map { undoJson(it) }))
 
@@ -113,7 +114,15 @@ internal object InterestCodec {
         val history = j.optJSONArray("history")?.let { values ->
             (0 until minOf(values.length(), 20)).mapNotNull { undo(values.optJSONObject(it)) }
         }.orEmpty()
-        return BriefState(saved, ignored, events, history, j.optLong("seq").coerceAtLeast(0L))
+        val scores = mutableMapOf<String, Int>()
+        j.optJSONObject("scores")?.let { obj ->
+            for (key in obj.keys().asSequence().take(6000)) {
+                val repo = TopicSources.repo(key.removePrefix("g:")) ?: continue
+                val value = obj.opt(key) as? Int ?: continue
+                if (key == repoBriefKey(repo) && value in 1..10) scores[key] = value
+            }
+        }
+        return BriefState(saved, ignored, events, history, j.optLong("seq").coerceAtLeast(0L), scores)
     }
 
     fun encode(atlas: Atlas): String {

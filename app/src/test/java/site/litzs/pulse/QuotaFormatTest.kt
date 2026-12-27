@@ -473,6 +473,29 @@ class QuotaFormatTest {
         assertTrue(runCatching { QuotaAlertPrefs(threshold = 101).validated() }.isFailure)
     }
 
+    @Test fun quotaRedrawFollowsEachSourceAndPreservesTheNextBoundaryAfterExpiry() {
+        val now = 2_000_000L
+        val balance = Subscription("deepseek", "合成余额", "", balance = "5.00",
+            currency = "CNY", measuredAt = now - 86_400L)
+        val later = balance.copy(id = "second", measuredAt = now - 86_000L)
+        val codex = balance.copy(id = AiProvider.CODEX.id, measuredAt = now - 7_100L)
+        val rows = listOf(later, codex, balance)
+        assertEquals(Freshness.Valid, balance.quotaFreshness(now))
+        assertEquals(now + 1L, quotaRedrawSchedule(rows, now).at)
+        assertEquals(Freshness.Stale, balance.quotaFreshness(now + 1L))
+        assertTrue(quotaWidgetDescription(listOf(balance), now + 1L, emptySet()).contains("上次余额"))
+        val due = quotaRedrawSchedule(rows, now + 1L)
+        assertTrue(due.immediate)
+        assertEquals(now + 1L, due.at)
+        assertEquals(now + 101L, quotaRedrawSchedule(rows, now + 1L, afterReset = true).at)
+        assertEquals(now + 401L, quotaRedrawSchedule(rows, now + 101L, afterReset = true).at)
+        assertNull(quotaRedrawSchedule(rows, now + 401L, afterReset = true).at)
+        assertNull(quotaRedrawSchedule(listOf(balance.copy(measuredAt = null)), now).at)
+        assertNull(quotaRedrawSchedule(listOf(balance.copy(measuredAt = now + 30L)), now).at)
+        val document = balance.copy(id = "file", source = QUOTA_DOCUMENT_SOURCE, measuredAt = now)
+        assertEquals(now + 86_401L, quotaRedrawSchedule(listOf(document), now).at)
+    }
+
     @Test fun quotaWidgetRedrawsAtCodexStaleBoundaryAndExpiredSampleOnlyOnce() {
         val now = 2_000_000L
         val reset = now + 10_000L

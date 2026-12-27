@@ -42,6 +42,7 @@ class DeviceAccess:
         method, path = handler.command, handler.path
         headers = handler.headers
         handler.verified_body = b""
+        handler.verified_binding = None
         try:
             policy = json.loads(self.policy.read_text(encoding="utf-8-sig"))
             if policy.get("mode") != "pinned":
@@ -99,10 +100,29 @@ class DeviceAccess:
                 self._log(conn, now, event)
                 if ok:
                     handler.verified_body = body
+                    handler.verified_binding = (generation, fingerprint)
                 return ok
         except (ValueError, TypeError, OSError, KeyError, AttributeError, OverflowError,
                 InvalidSignature, UnsupportedAlgorithm, sqlite3.Error):
             return self._record(now, "denied", False)
+
+    def still_bound(self, handler):
+        """Recheck a verified request after slow I/O, without verifying the nonce twice."""
+        receipt = getattr(handler, "verified_binding", None)
+        if not receipt:
+            return False
+        generation, fingerprint = receipt
+        try:
+            with closing(sqlite3.connect(self.db, timeout=2)) as conn, conn:
+                # Provisioning and revocation take this same lock before replacing policy.
+                conn.execute("BEGIN IMMEDIATE")
+                policy = json.loads(self.policy.read_text(encoding="utf-8-sig"))
+                bound = conn.execute("SELECT generation,fingerprint FROM binding WHERE id=1").fetchone()
+                return (policy.get("mode") == "pinned" and policy.get("generation") == generation
+                        and bound is not None and bound[0] == generation
+                        and hmac.compare_digest(bound[1], fingerprint))
+        except (ValueError, TypeError, OSError, AttributeError, sqlite3.Error):
+            return False
 
     def _record(self, now, event, result):
         try:

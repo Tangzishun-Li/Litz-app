@@ -516,6 +516,12 @@ internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
     val prefs=remember {MusicRoutes.prefs(c)}
     var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
     var preferFast by remember { mutableStateOf(CloudAudioRoute.enabled(c)) }
+    val routeRevision by NasAccess.changes.collectAsStateWithLifecycle()
+    val comparison by produceState(MatchedMode.UNAVAILABLE, routeRevision) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { MatchedMode.read(c) }.getOrDefault(MatchedMode.UNAVAILABLE)
+        }
+    }
     val recent by CloudAudioRoute.recent.collectAsStateWithLifecycle()
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     var record by remember {mutableStateOf(prefs.getBoolean("record",true))}
@@ -544,6 +550,15 @@ internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
                 BookSwitch("网易云优先加速", preferFast, hint) {
                     preferFast = it
                     CloudAudioRoute.setEnabled(c, it)
+                }
+                if (!preferFast || comparison == MatchedMode.UNAVAILABLE) {
+                    Small(if (!preferFast) "同曲择快播放已随加速关闭。"
+                        else "同曲择快播放适用于仅配置中转，或已确认同一曲库并开启自动切换的连接。")
+                } else {
+                    val compare = remember(comparison, routeRevision) { comparison.enabled(c) }
+                    BookSwitch("同曲择快播放", compare,
+                        "仅比较已核对的飞牛中转副本和网易云原线路，先收到有效音频就播放。手机副本、直连和手选音源优先。",
+                        showFullText = true) { MatchedMode.set(c, it) }
                 }
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}

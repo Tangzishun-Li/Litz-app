@@ -10,7 +10,7 @@ pub(super) fn user_valid(user: &str) -> bool {
         && user.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-pub(super) fn repo_valid(name: &str) -> bool {
+pub(crate) fn repo_valid(name: &str) -> bool {
     let Some((user, repo)) = name.split_once('/') else {
         return false;
     };

@@ -36,7 +36,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import org.json.JSONObject
@@ -76,10 +76,13 @@ internal fun ShelfHeader(
     val web by site.litzs.pulse.reader.cast.WebLibrary.status.collectAsState()
     var range by remember {mutableStateOf(false)}
     var choose by rememberSaveable {mutableStateOf(false)}
-    val viewport=LocalConfiguration.current
-    val low=viewport.screenHeightDp < 480
-    val large=LocalDensity.current.fontScale>1.25f || viewport.screenWidthDp<350
-    val cloud=!large && viewport.screenWidthDp>=370
+    val viewport=LocalWindowInfo.current.containerSize
+    val density=LocalDensity.current
+    val width=with(density){ viewport.width.toDp() }
+    val low=with(density){ viewport.height.toDp() < 480.dp }
+    val large=density.fontScale>1.25f || width<350.dp
+    val cloud=!large && width>=370.dp
+    val showImportLabel=width>=360.dp || (width>=320.dp && density.fontScale<=1.5f)
     val keys=remember(shown){shown.map {it.id}}
     val visibleIds=remember(keys,managing){if(managing)keys.toHashSet() else emptySet()}
     val outside=remember(visibleIds,selected) {selected.count {it !in visibleIds}}
@@ -100,7 +103,8 @@ internal fun ShelfHeader(
             if(refinement.active)Small(refinement.choices.joinToString(" · "),Tide,lines=1)
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal=15.dp)) {
+    Column(Modifier.fillMaxWidth().testTag("shelf-header").semantics { paneTitle = "书房" }
+        .padding(horizontal=15.dp)) {
         if(managing) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(manage){Glyph(Mark.CLOSE,desc="退出多选")}
@@ -141,22 +145,27 @@ internal fun ShelfHeader(
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth().heightIn(min=if(low)44.dp else 57.dp),verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Strong("书房",if(low || large)21 else 27)
-                    if(!low)Small(if(category=="私密")"仅本机" else inventory.size.toString()+" 本藏书",lines=1)
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                val summary=when {
+                    category=="私密" -> "仅本机"
+                    large -> "${inventory.size} 本"
+                    else -> "${inventory.size} 本藏书"
                 }
+                Strong(summary,14,Quiet,Modifier.weight(1f))
                 if(cloud)IconButton({show(ShelfPanel.SYNC)}){Glyph(Mark.CLOUD,Quiet,21.dp,"云端书库")}
                 IconButton({keyword(!keywords)}) { Glyph(if(keywords)Mark.CLOSE else Mark.SEARCH,desc="搜索书架") }
                 IconButton(manage) {Glyph(Mark.EDIT,desc="管理书架")}
                 Row(Modifier.clip(RoundedCornerShape(14.dp)).clickable(role=Role.Button){show(ShelfPanel.ADD)}
-                    .heightIn(min=48.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    .sizeIn(minWidth=48.dp,minHeight=48.dp).padding(horizontal=8.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
                     Glyph(Mark.ADD,Tide,18.dp,"添加书籍")
-                    Spacer(Modifier.width(3.dp))
-                    Strong("导入",15,Tide)
+                    if(showImportLabel) {
+                        Spacer(Modifier.width(3.dp))
+                        Strong("导入",15,Tide)
+                    }
                 }
                 Box {
-                    IconButton({menu=true},Modifier.size(40.dp)){Glyph(Mark.MORE,desc="书架菜单")}
+                    IconButton({menu=true}){Glyph(Mark.MORE,desc="书架菜单")}
                     DropdownMenu(menu,{menu=false}) {
                         fun action(next:ShelfPanel){menu=false;show(next)}
                         DropdownMenuItem(text={Text("网页书架")},onClick={action(ShelfPanel.WEB_LIBRARY)},
@@ -308,7 +317,7 @@ internal fun BatchActions(
                 }
                 if(category=="私密")
                     Shortcut(Mark.EYE,"移回普通书架","仍在私密分组中的书继续隐藏，需另行移出该组"){authenticate {change("private",false)}}
-                else Shortcut(Mark.EYE,"转入私密书架","需系统锁屏验证。隐藏于工作台、桌面卡、普通搜索及后续同步。"){authenticate {change("private",true)}}
+                else Shortcut(Mark.EYE,"转入私密书架","需系统锁屏验证。隐藏于首页、桌面卡、普通搜索及后续同步。"){authenticate {change("private",true)}}
                 Shortcut(Mark.CLOSE,"临时下架","保留本机副本和笔记，在书架菜单的「已下架」恢复",Copper,SoftOrange){confirm=true}
             }
             TextButton({show(ShelfPanel.REMOVE)}) { Text("删除 "+count+" 本的本机副本与笔记",color=Copper) }

@@ -7,6 +7,8 @@ use super::{
     work::{Outcome, Stop},
 };
 use rodio::{buffer::SamplesBuffer, Decoder, OutputStream, Sink, Source};
+mod race;
+pub(super) use race::Lane;
 use std::{
     collections::VecDeque,
     fs::File,
@@ -191,6 +193,7 @@ fn description(
 
 struct Control {
     quality: std::sync::OnceLock<String>,
+    race: std::sync::OnceLock<Arc<race::Race>>,
     stop: Stop,
     sink: Mutex<Option<Arc<Sink>>>,
     paused: AtomicBool,
@@ -201,12 +204,13 @@ struct Control {
     waiting: AtomicBool,
 }
 impl Control {
-    fn new(ms: u64, volume: f32) -> Self {
+    fn new(ms: u64, volume: f32, paused: bool) -> Self {
         Self {
             quality: Default::default(),
+            race: Default::default(),
             stop: Stop::default(),
             sink: Mutex::new(None),
-            paused: AtomicBool::new(false),
+            paused: AtomicBool::new(paused),
             volume: AtomicU32::new(volume.to_bits()),
             seek: AtomicU64::new(if ms > 0 { ms } else { IDLE }),
             position: AtomicU64::new(ms),
@@ -258,12 +262,13 @@ impl Control {
 }
 
 pub(super) struct Player {
+    _proof: Arc<super::delivery::Proof>,
     ctrl: Arc<Control>,
     events: Receiver<Outcome<()>>,
 }
 impl Player {
     pub fn start(t: Track, profile: Option<Profile>, pos: u64, volume: f32) -> Self {
-        Self::launch(t, profile, None, pos, volume)
+        Self::launch(t, profile, None, pos, volume, false)
     }
     pub fn launch(
         t: Track,
@@ -271,22 +276,47 @@ impl Player {
         online: Option<super::online::Request>,
         pos: u64,
         volume: f32,
+        paused: bool,
     ) -> Self {
-        let ctrl = Arc::new(Control::new(pos, volume));
+        let proof = super::delivery::Proof::playing(&t.id);
+        let current = Arc::downgrade(&proof);
+        // A fallback must inherit pause before the decoder can open a sink.
+        let ctrl = Arc::new(Control::new(pos, volume, paused));
         let shared = ctrl.clone();
         let (tx, events) = mpsc::sync_channel(1);
         let _ = thread::Builder::new()
             .name("music-decoder".into())
             .spawn(move || {
-                let outcome = run(&t, profile, online, &shared);
+                let outcome = run(&t, profile, online, &shared, current);
+                if let Some(race) = shared.race.get() {
+                    race.cancel();
+                }
                 shared.detach();
                 shared.stop.cancel();
                 let _ = tx.send(outcome);
             });
-        Self { ctrl, events }
+        Self {
+            ctrl,
+            events,
+            _proof: proof,
+        }
     }
     pub fn quality(&self) -> Option<&str> {
         self.ctrl.quality.get().map(String::as_str)
+    }
+    pub fn lane(&self) -> Option<Lane> {
+        self.ctrl.race.get()?.winner()
+    }
+    pub fn fallback(&self, error: &str, initial_library: bool) -> Option<(Lane, bool)> {
+        if error == OUTPUT || error == super::work::CANCELLED {
+            return None;
+        }
+        let lane = match self.ctrl.race.get() {
+            Some(race) => race.alternate()?,
+            None if initial_library => Lane::Cloud,
+            None => return None,
+        };
+        Some((lane, self.paused()))
     }
     pub fn ready(&self) -> bool {
         self.ctrl.ready.load(Acquire)
@@ -325,6 +355,9 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.ctrl.stop.cancel();
+        if let Some(race) = self.ctrl.race.get() {
+            race.cancel();
+        }
         self.ctrl.detach();
     }
 }
@@ -334,6 +367,7 @@ fn run(
     profile: Option<Profile>,
     online: Option<super::online::Request>,
     ctrl: &Arc<Control>,
+    current: std::sync::Weak<super::delivery::Proof>,
 ) -> Outcome<()> {
     match &t.source {
         Location::Local(path) => {
@@ -342,21 +376,36 @@ fn run(
         }
         Location::Online | Location::Nas { .. } => {
             let buffer = Arc::new(BufferSlot::default());
-            let feed = buffer.clone();
-            let track = t.clone();
-            let stop = ctrl.stop.clone();
-            thread::Builder::new()
-                .name("music-stream".into())
-                .spawn(move || {
-                    let append = |part: &[u8], size| feed.extend(part, size);
-                    let status = match (online, profile) {
-                        (Some(request), _) => request.stream(&stop, append),
-                        (_, Some(user)) => user.stream(&track, &stop, append),
-                        _ => Err("请重新连接音乐服务"),
-                    };
-                    feed.finish(status);
-                })
-                .map_err(|_| NET)?;
+            match (online, profile) {
+                (Some(request), Some(user))
+                    if matches!(t.source, Location::Nas { .. }) && user.relay =>
+                {
+                    let race = ctrl.race.get_or_init(|| Arc::new(race::Race::default()));
+                    ctrl.stop.check()?;
+                    race.start(t.clone(), user, request, &buffer, current);
+                }
+                (online, profile) => {
+                    let feed = buffer.clone();
+                    let track = t.clone();
+                    let stop = ctrl.stop.clone();
+                    thread::Builder::new()
+                        .name("music-stream".into())
+                        .spawn(move || {
+                            let append = |part: &[u8], size| feed.extend(part, size);
+                            let status = match (online, profile) {
+                                (Some(request), _) => request.stream(&stop, append),
+                                (_, Some(user)) => user.stream(&track, &stop, append, |route| {
+                                    if let Some(owner) = current.upgrade() {
+                                        owner.record(super::delivery::Kind::Audio, route);
+                                    }
+                                }),
+                                _ => Err("请重新连接音乐服务"),
+                            };
+                            feed.finish(status);
+                        })
+                        .map_err(|_| NET)?;
+                }
+            }
             let source = RemoteReader {
                 data: buffer.clone(),
                 pos: 0,
@@ -391,9 +440,11 @@ fn render<R: Read + Seek + Send + Sync + 'static>(
     let duration_ms = decoder
         .total_duration()
         .map_or(duration, |d| d.as_millis() as u64);
-    let _ = ctrl
-        .quality
-        .set(description(header, bytes, duration_ms, &decoder));
+    let mut quality = description(header, bytes, duration_ms, &decoder);
+    if let Some(lane) = ctrl.race.get().and_then(|race| race.winner()) {
+        quality = format!("{}   ·   {quality}", lane.label());
+    }
+    let _ = ctrl.quality.set(quality);
     let (_stream, handle) = OutputStream::try_default().map_err(|_| OUTPUT)?;
     feed_audio(decoder, ctrl, remote, duration, || {
         Sink::try_new(&handle).map_err(|_| OUTPUT)
@@ -509,7 +560,7 @@ mod tests {
             pair.copy_from_slice(&8192_i16.to_le_bytes());
         }
         let decoder = Decoder::new(io::Cursor::new(wav)).unwrap();
-        let ctrl = Arc::new(Control::new(500, 0.5));
+        let ctrl = Arc::new(Control::new(500, 0.5, false));
         let output = ctrl.clone();
         let (send, receive) = mpsc::channel();
         let handle = thread::spawn(move || {
@@ -545,7 +596,7 @@ mod tests {
     }
     #[test]
     fn a_retired_sink_never_receives_late_audio() {
-        let ctrl = Control::new(0, 1.);
+        let ctrl = Control::new(0, 1., false);
         let sink = ctrl.open(&mut || Ok(Sink::new_idle().0)).unwrap();
         ctrl.detach();
         assert!(!ctrl
@@ -599,10 +650,35 @@ mod tests {
         assert!(r.read(&mut [0; 1]).is_err());
     }
     #[test]
+    fn an_early_library_failure_keeps_pause_before_the_next_sink_opens() {
+        let (_tx, events) = mpsc::sync_channel(1);
+        let player = Player {
+            _proof: Arc::default(),
+            ctrl: Arc::new(Control::new(6200, 0.5, false)),
+            events,
+        };
+        assert_eq!(player.fallback(NET, true), Some((Lane::Cloud, false)));
+        player.pause(true);
+        for error in [NET, BAD_FILE] {
+            let (lane, paused) = player.fallback(error, true).unwrap();
+            assert_eq!(lane, Lane::Cloud);
+            assert!(paused);
+            let next = Control::new(player.position(), 0.5, paused);
+            let sink = next.open(&mut || Ok(Sink::new_idle().0)).unwrap();
+            assert!(sink.is_paused());
+            assert_eq!(next.position.load(Acquire), 6200);
+        }
+        assert_eq!(player.fallback(OUTPUT, true), None);
+        assert_eq!(player.fallback(CANCELLED, true), None);
+        assert_eq!(player.fallback(NET, false), None);
+    }
+
+    #[test]
     fn stop_and_seek_do_not_need_a_device() {
-        let ctrl = Arc::new(Control::new(0, 0.5));
+        let ctrl = Arc::new(Control::new(0, 0.5, false));
         let (_tx, events) = mpsc::sync_channel(1);
         let p = Player {
+            _proof: Arc::default(),
             ctrl: ctrl.clone(),
             events,
         };

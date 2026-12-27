@@ -22,6 +22,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
@@ -30,6 +32,8 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import site.litzs.pulse.data.LocalParts
+import site.litzs.pulse.data.Part
 import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.ui.*
 
@@ -37,10 +41,21 @@ internal fun Long.whenImported(): String =
     Instant.ofEpochSecond(this).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 
 @Composable
-internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit, openRss: () -> Unit = {}) {
+internal fun InterestDesk(
+    active: Boolean,
+    shared: String?,
+    consumed: () -> Unit,
+    openRss: () -> Unit = {},
+    initialRepository: HomeUpdateTarget.Repository? = null,
+    onRepositoryOpen: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val model = remember(scope) { InterestDeskState(context, scope) }
+    var topics by remember { mutableStateOf(false) }
+    val canPlan = Part.BLOG in LocalParts.current
+    if (active && canPlan && topics) TopicDesk { topics = false }
+    LaunchedEffect(canPlan) { if (!canPlan) topics = false }
     LaunchedEffect(active) {
         if (active && model.gallery == null) model.load()
     }
@@ -53,26 +68,39 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
         }
     }
     val gallery = model.gallery
+    var repositoryHandled by remember(initialRepository) { mutableStateOf(false) }
+    if (active && initialRepository != null && !repositoryHandled &&
+        (shared != null || (model.busy.isEmpty() && (gallery != null || model.failed)))) {
+        LaunchedEffect(initialRepository) {
+            repositoryHandled = true
+            // Sharing takes precedence. A stale shortcut must never switch spaces or open another version.
+            if (shared == null && !model.failed && model.overlay == null && model.briefDocument == null) {
+                model.gallery?.atlas?.active?.homeRepository(initialRepository)?.let(model::details)
+            }
+            onRepositoryOpen()
+        }
+    }
     val sheet = model.overlay
     if (active && gallery != null && sheet != null) InterestSheet(model, gallery, sheet)
-    Column(Modifier.fillMaxSize().testTag("interests-desk").padding(horizontal = 18.dp)) {
-        Heading("兴趣馆", if (gallery == null) "本机收藏" else
-            "${model.cabinet.name}  ·  ${model.cabinet.entries.size} 条收藏") {
-            if (gallery != null) {
-                Tool(Mark.CLOCK, "来源与空间", Plum, SoftPlum) {
-                    model.hint("")
-                    model.overlay = Overlay.REPORT
-                }
-                Tool(Mark.ADD, "添加收藏", Panel, Navy) { model.openAdd() }
-            }
-        }
+    Column(Modifier.fillMaxSize().testTag("interests-desk").semantics { paneTitle = "兴趣馆" }
+        .padding(horizontal = 18.dp)) {
         if (gallery == null) {
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(8.dp))
             OperationLine(model)
             if (model.failed) TextButton(onClick = model::load) { Text("重新读取") }
             return@Column
         }
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).clip(CircleShape).background(Panel).padding(4.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val cabinet = gallery.atlas.active
+            Strong("${cabinet.name}  ·  ${cabinet.entries.size} 条收藏", 15, modifier = Modifier.weight(1f))
+            Tool(Mark.CLOCK, "来源与空间", Plum, SoftPlum) {
+                model.hint("")
+                model.overlay = Overlay.REPORT
+            }
+            Tool(Mark.ADD, "添加收藏", Panel, Navy) { model.openAdd() }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp).clip(CircleShape).background(Panel).padding(4.dp)) {
             Shelf.entries.forEach { view ->
                 val chosen = model.shelf == view
                 val tint by animateColorAsState(if (chosen) Navy else Panel, label = "兴趣分页")
@@ -86,10 +114,6 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
                     }.heightIn(min = 42.dp), horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically) {
                     Strong(view.label, 14, if (chosen) Panel else Quiet)
-                    if (view == Shelf.NEWS && gallery.atlas.active.entries.any { it.tracking && it.edition?.unseen == true }) {
-                        Spacer(Modifier.width(4.dp))
-                        Dot(if (chosen) Apricot else Copper)
-                    }
                 }
             }
         }
@@ -97,7 +121,7 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
         val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         holder.SaveableStateProvider(gallery.atlas.current.toString() + "-" + model.shelf.name) {
             when (model.shelf) {
-                Shelf.SAVED -> SavedShelf(model, gallery)
+                Shelf.SAVED -> SavedShelf(model, gallery, if (canPlan) ({ topics = true }) else null)
                 Shelf.EXPLORE -> DiscoverShelf(model, gallery.index, openRss)
                 Shelf.NEWS -> NewsShelf(model, gallery.atlas.active)
                 Shelf.TIME -> YearsShelf(model, gallery)
@@ -111,6 +135,13 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
             accountCurrent = { BriefSource.isCurrentAccount(context, document.account) },
             onAtlasChanged = { model.adoptBrief(it) },
         )
+    }
+}
+
+internal fun Cabinet.homeRepository(target: HomeUpdateTarget.Repository): Keepsake? {
+    if (github != target.space || target.key.isBlank() || target.tag.isBlank()) return null
+    return entries.singleOrNull { it.key == target.key }?.takeIf {
+        it.origin == Origin.GITHUB && it.tracking && !it.unavailable && it.edition?.tag == target.tag
     }
 }
 
@@ -132,7 +163,7 @@ internal fun OperationLine(state: InterestDeskState) {
 }
 
 @Composable
-private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
+private fun SavedShelf(model: InterestDeskState, gallery: Gallery, plan: (() -> Unit)?) {
     val cabinet = gallery.atlas.active
     val filter = model.filter
     val focus = LocalFocusManager.current
@@ -144,6 +175,9 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
     LaunchedEffect(filter) { if (filter != Browse()) list.scrollToItem(0) }
     LazyColumn(Modifier.fillMaxSize().testTag("interest-list"), state = list,
         contentPadding = PaddingValues(bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (plan != null && filter == Browse()) item {
+            Shortcut(Mark.EDIT, "选题工作台", "从 GitHub 星标和项目雷达挑选下期内容", Tide, SoftSea, click = plan)
+        }
         if (cabinet.entries.isEmpty()) {
             item {
                 AtlasCover("从一条收藏开始", "把项目、视频和笔记放进同一段记忆", "开始导入") { model.openAdd() }

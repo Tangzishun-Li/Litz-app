@@ -24,11 +24,14 @@ from device_access import DeviceAccess
 from device_profile import profile
 import desktop
 import desktop_grants
+import desktop_books
 import desktop_music
 import gateway_status
+import gateway_delivery
 import update_cache
 import library_store
 import ops
+import radar_feedback
 from music_stream import AudioStream
 from manage import state_dir, digest
 from sampler import samples, http
@@ -126,6 +129,7 @@ class Gateway:
         self.root=Path(root)
         self.reading=None
         self.db=Library(self.root/"collection.sqlite3")
+        self.delivery = gateway_delivery.Delivery()
         self.phone={k:DeviceAccess(self.root,self.root,k) for k in ("hub","seoul")}
         self.feeds=Feeds(self.root)
         self.desktop_count = desktop.UnreadCount(lambda: self.feeds.settings()[0])
@@ -174,14 +178,16 @@ class Gateway:
         if not principal.legacy:
             if not monitor:
                 data.pop("nodes", None)
-            elif principal.allows("details"):
-                desktop.include_resources(data["nodes"], nodes)
+            else:
+                desktop.include_monitor(data, nodes, principal)
             if not usage_allowed:
                 data.pop("subscriptions", None)
             if not unread_allowed:
                 data.pop("rssUnread", None)
             data["device"] = principal.device
             data["grants"] = list(principal.grants)
+            if principal.allows("nas"):
+                data["gatewayDelivery"] = True
         # A token could have been rotated while the optional RSS service was busy.
         check(desktop_grants.authenticate(self.root, auth) == principal, 401)
         return result(start, 200, data)
@@ -290,13 +296,17 @@ class Gateway:
         uri=env["PATH_INFO"]
         if uri.startswith("/pulse-edge/desktop/insights/"):
             return self.desktop_insights(env, start, uri[len("/pulse-edge/desktop/insights/"):])
+        if uri.startswith(desktop_books.PREFIX):
+            check(secure_entry(env), 401)
+            data = desktop_books.receive(self.root, env)
+            return result(start, 200, data, "application/octet-stream" if isinstance(data, bytes) else "application/json")
         if uri == "/pulse-edge/desktop/netease":
             auth = env.get("HTTP_AUTHORIZATION", "")
             check(secure_entry(env) and desktop_grants.authenticate(self.root, auth) is not None, 401)
             check(method == "POST", 405)
             check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"))
             length = env.get("CONTENT_LENGTH", "")
-            check(re.fullmatch("[1-9][0-9]{0,2}", length) and int(length) <= desktop_music.LIMIT)
+            check(re.fullmatch("[1-9][0-9]{0,3}", length) and int(length) <= desktop_music.SELECTION_LIMIT)
             body = env["wsgi.input"].read(int(length))
             check(isinstance(body, bytes) and len(body) == int(length))
             status, data = desktop_music.handle(
@@ -324,6 +334,9 @@ class Gateway:
         audience="hub" if prefix=="pulse" else "seoul"
         path="/"+suffix
         handler=SimpleNamespace(headers=headers(env),command=method,path=path,rfile=env["wsgi.input"])
+        if audience == "seoul" and path == "/gateway/delivery":
+            body = self.delivery.authorized(env, handler, self.root, self.phone[audience], secure_entry(env))
+            return result(start, 204 if body is None else 200, body)
         if audience=="seoul" and path.startswith("/ops/"):
             return self.ops_route(env,start,handler,path,method)
         if audience=="seoul" and (path in WORKER or path == "/agent/audio") and method=="POST":
@@ -346,6 +359,9 @@ class Gateway:
             code,data=library_store.route(self.root,path.replace("/copy/","/",1),method,
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
+        if audience == "seoul" and path == desktop_books.PHONE:
+            check(secure_entry(env), 401)
+            return result(start, 200, desktop_books.phone(self.root, self.phone[audience], handler))
         check(self.phone[audience].verify(handler),401)
         if audience == "seoul" and path == "/gateway/status":
             check(method == "GET", 405)
@@ -353,9 +369,13 @@ class Gateway:
             return result(start, 200, gateway_status.read())
         if audience == "seoul" and path == "/desktop/link":
             check(secure_entry(env) and method == "POST", 401)
+            binding = getattr(handler, "verified_binding", None)
+            check(binding is not None, 401)
+            scope = None
             if desktop_grants.is_v2_body(handler.verified_body):
-                desktop_music.sync_scope(self.root, self.db)
-            status, reply = desktop.link(self.root, handler.verified_body)
+                scope = desktop_music.sync_scope(self.root, self.db, defer=True)
+            status, reply = desktop.link(self.root, handler.verified_body,
+                                         phone=(self.phone[audience], binding), netease_scope=scope)
             return result(start, status, reply)
         if audience=="seoul" and path.startswith("/library/"):
             code,data=library_store.route(self.root,path,method,handler.verified_body)
@@ -399,6 +419,16 @@ class Gateway:
             return result(start,200,codex(self.root))
         if path.startswith("/quota/") and body is not None:
             return result(start,200,quota(path[7:],body))
+        if path == "/rss/radar":
+            check(method == "POST", 405)
+            def current():
+                return self.feeds.settings()[1]
+            try:
+                owner = current()
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, Problem):
+                return result(start, 404, {"code": "radar_unavailable"})
+            status, reply = radar_feedback.handle(self.root / "radar", owner, body, current=current)
+            return result(start, status, reply)
         if path=="/rss" or path.startswith("/rss/"):
             status,reply=self.feeds.route(path,body)
             return result(start,status,reply)

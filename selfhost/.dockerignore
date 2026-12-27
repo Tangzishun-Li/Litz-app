@@ -2,9 +2,12 @@
 !requirements.txt
 !gateway.py
 !gateway_status.py
+!gateway_delivery.py
 !desktop.py
 !desktop_grants.py
+!desktop_books.py
 !desktop_music.py
+!desktop_catalog.py
 !device_access.py
 !device_profile.py
 !update_cache.py
@@ -23,5 +26,6 @@
 !monitor_node.py
 !manage.py
 !feeds.py
+!radar_feedback.py
 !library_store.py
 !ops.py

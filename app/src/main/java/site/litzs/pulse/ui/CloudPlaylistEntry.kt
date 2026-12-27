@@ -183,7 +183,11 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
         if (current != null) {
             key(current) {
                 CloudSongs(api, current, play, submitted, working, ::operate,
-                    current.key != null && current.key == catalog?.heart, reloadSongs) { tracksAt = it }
+                    current.key != null && current.key == catalog?.heart, reloadSongs,
+                    repaired = { keys ->
+                        submitted = submitted + keys
+                        queued(keys)
+                    }) { tracksAt = it }
             }
         } else {
             val red = Color(0xff9a3e3d)
@@ -291,12 +295,15 @@ private fun ColumnScope.CloudSongs(
     api: AccountLibrary, card: AccountCard, play: (List<Track>, Track?) -> Unit,
     submitted: Set<String>, busy: Boolean,
     act: (String, List<Track>, String?) -> Unit,
-    fromHearts: Boolean, reload: Int, displayedAt: (Long) -> Unit,
+    fromHearts: Boolean, reload: Int, repaired: suspend (List<String>) -> Unit,
+    displayedAt: (Long) -> Unit,
 ) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val copies = rememberCloudCopies()
     var approve by remember { mutableStateOf<List<Track>?>(null) }
+    val personal = api.supportsFollow && card.key != null && card.scope?.matches(CLOUD_SCOPE) == true
+    var backup by remember { mutableStateOf<List<Track>?>(null) }
     var review by remember { mutableStateOf<Track?>(null) }
     var savingLike by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -314,7 +321,8 @@ private fun ColumnScope.CloudSongs(
     val hearts by api.cache.hearts.collectAsState()
     var pending by remember { mutableStateOf<CloudSongsPage?>(null) }
     // Do not silently redirect a selected index or an open action to a different recording.
-    val hold by rememberUpdatedState(picking || more != null || approve != null || review != null || save != null)
+    val hold by rememberUpdatedState(picking || more != null || approve != null || review != null ||
+        save != null || backup != null)
     fun publish(page: CloudSongsPage) {
         rows = page.rows
         total = page.total
@@ -369,6 +377,7 @@ private fun ColumnScope.CloudSongs(
         }
     }
     PlaylistFollow(api, card, chooseHistory = if (rows.isEmpty()) null else ({ picking = true }),
+        chooseBackup = if (personal) ({ backup = emptyList() }) else null,
         queued = { refresh++ })
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (issue.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -423,7 +432,16 @@ private fun ColumnScope.CloudSongs(
                 IconButton(enabled = !busy && subset.size in 1..100, onClick = { act("save", subset, null) }) {
                     Glyph(Mark.CLOUD, Tide, 22.dp, "服务器收藏所选")
                 }
-                FilledTonalButton(enabled = !busy && subset.isNotEmpty(), onClick = { approve = subset }) { Text("交给飞牛") }
+                if (!personal) FilledTonalButton(enabled = !busy && subset.isNotEmpty(), onClick = { approve = subset }) {
+                    Text("交给飞牛")
+                }
+            }
+            if (personal) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ approve = subset }, Modifier.weight(1f), enabled = !busy && subset.isNotEmpty()) {
+                    Text("交给飞牛")
+                }
+                FilledTonalButton({ backup = subset }, Modifier.weight(1f).testTag("cloud-backup-selection"),
+                    enabled = !busy && subset.isNotEmpty()) { Text("核库补入") }
             }
             if (subset.size > 100) Small("服务器收藏和飞牛入库一次最多 100 首，Litz 歌单可直接保存全部。", Copper)
         }
@@ -452,8 +470,11 @@ private fun ColumnScope.CloudSongs(
                     Column(Modifier.weight(1f)) {
                         Strong(song.name, 17)
                         Small(listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · "), lines = 1)
+                        val preferred = if (copy != null) copies?.preferred(song) else null
                         val hint = when {
-                            copy != null -> if (copies?.preferred(song) != null) "飞牛播放" else "手机离线 · 飞牛可选"
+                            preferred?.matched != null -> "已核对同曲 · 可择快播放"
+                            preferred != null -> "飞牛播放"
+                            copy != null -> "保留原音源 · 飞牛可选"
                             song.state == "done" -> "已写入 · 核对飞牛版本"
                             song.state == "failed" -> "入库未完成 · " + song.issue + " · 在任务中重试"
                             song.key in submitted || song.state in setOf("waiting", "working") -> "已有入库任务"
@@ -499,6 +520,10 @@ private fun ColumnScope.CloudSongs(
                     more = null
                     review = song
                 }
+                if (personal) Shortcut(Mark.SERVER, "核库补入", "检查飞牛文件和旧任务，确认后只补这一首") {
+                    more = null
+                    backup = listOf(song)
+                }
                 Shortcut(Mark.PLAY, "下一首播放", "保留当前播放进度") {
                     note = LitzPlayer.queueNext(c, copies?.preferred(song) ?: song).hint
                     more = null
@@ -522,6 +547,12 @@ private fun ColumnScope.CloudSongs(
         DownloadReviewSheet(song, copies?.verified(song), { review = null }, {}) { value ->
             review = null
             play(listOf(value), value)
+        }
+    }
+    backup?.let { chosen ->
+        SelectedBackup(api, card, chosen.takeIf { it.isNotEmpty() }, { backup = null }) { keys ->
+            refresh++
+            repaired(keys)
         }
     }
     approve?.let { selected ->

@@ -86,14 +86,21 @@ internal fun decodeInbox(json: JSONObject, owner: String, query: RssQuery): RssB
         val images = row.optJSONArray("images")
         var thumbnail: String? = null
         var ordinal = 0
+        var remaining = 96000 - raw.length
         // Match by ordinal before validating. A rejected address cannot shift later pictures.
-        val html = if (images == null) raw else Regex("<figure></figure>").replace(raw) {
+        val html = if (images == null) raw else Regex("<figure></figure>").replace(raw) { marker ->
             val index = ordinal++
-            val image = images.optJSONObject(index)?.takeIf { index < 16 } ?: return@replace ""
+            if (index >= INLINE_FEED_IMAGE_LIMIT) return@replace ""
+            val image = images.optJSONObject(index) ?: return@replace ""
             val ref = readerFigure("image", image.optString("src"), image.optString("alt"), gateway = true)
                 ?: return@replace ""
+            // Long escaped attributes must never displace the text at the end of an issue.
+            val figure = ref.element().outerHtml()
+            val extra = figure.length - marker.value.length
+            if (extra > remaining) return@replace ""
+            remaining -= extra
             if (thumbnail == null) thumbnail = ref.url
-            ref.element().outerHtml()
+            figure
         }
         RssEntry(id, feed, GatewayImages.visible(row.getString("title")).take(500), articleUrl(row.optString("link")),
             row.optLong("published").takeIf { it in 1..253402300799L } ?: 0,
@@ -132,7 +139,8 @@ internal class GatewayReader(
         check(current() && bound.supports("inbox"))
         val request = JSONObject().put("account", owner).put("feed", query.feed)
             .put("view", query.streamName).put("cursor", query.cursor).put("limit", query.limit)
-            .put("inlineImages", true).put("includeAuthor", true).put("includeMedia", true)
+            .put("inlineImages", true).put("inlineImageLimit", INLINE_FEED_IMAGE_LIMIT)
+            .put("includeAuthor", true).put("includeMedia", true)
             .put("includePrivateImages", true)
         val result = RssRequests.call(context, profile, "/rss/inbox", request, ticket, reader = true, transport = transport)
         return decodeInbox(JSONObject(result), owner, query)

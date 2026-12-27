@@ -554,7 +554,7 @@ impl Music {
                 if paired {
                     backup = ui
                         .add(filter_button(ui, "飞牛备份", false))
-                        .on_hover_text("核对整张歌单和飞牛上的文件，确认后补齐缺歌")
+                        .on_hover_text("查看每首歌的入库情况，选曲补入或整单补齐")
                         .clicked();
                 }
             });

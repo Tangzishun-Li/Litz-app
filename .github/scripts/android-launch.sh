@@ -232,14 +232,25 @@ run_tests() {
         adb shell cmd wifi status | head -1 || true
     fi
     # ADB exits 0 for assertion failures, ignored methods and some test crashes.
-    if ! timeout 480 adb shell am instrument -w -r -e sandbox 1 -e fixtureFrames 1 "$@" -e class "$classes" \
-        "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$log" ||
+    # On API 37 the large music group can outlast an eight-minute runner
+    # budget. Keep every test deadline and all other group limits unchanged.
+    local group_limit=480 instrument_status=0
+    if [[ "$SUITE" == music17 && "$group" == music17 ]]; then
+        group_limit=600
+    fi
+    timeout "$group_limit" adb shell am instrument -w -r -e sandbox 1 -e fixtureFrames 1 "$@" -e class "$classes" \
+        "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$log" || instrument_status=$?
+    if ((instrument_status != 0)) ||
         ! python3 .github/scripts/test-plan.py verify "$group" "$log" ||
         ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$log" ||
         grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|shortMsg=' "$log"; then
         tail -n 90 "$log"
         echo "::endgroup::"
-        echo "::error::$group on $SUITE — missing, skipped, timed out or failed instrumentation"
+        if ((instrument_status == 124)); then
+            echo "::error::$group on $SUITE — instrumentation exceeded the ${group_limit}s group limit (exit 124)"
+        else
+            echo "::error::$group on $SUITE — missing, skipped or failed instrumentation"
+        fi
         echo "| $group | 失败 | 见 $group.log |" >> "$GITHUB_STEP_SUMMARY"
         if [[ "$group" == performance ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery" || true
@@ -421,7 +432,7 @@ case "$SUITE" in
             test -s "$report/cloud-fixtures/songs.png"
         fi
         # Run the full RSS suite in its own process on the same offline API 37 device.
-        # Keep the per-invocation limit and require both complete logs.
+        # Keep the RSS limit independent and require both complete logs.
         seed
         if ! run_with_appwidget_bind run_tests feeds17; then
             save_music_failure feeds

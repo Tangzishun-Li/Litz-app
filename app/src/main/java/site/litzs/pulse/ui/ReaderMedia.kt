@@ -321,7 +321,7 @@ internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: Re
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Strong(if (photo.error) "图片暂时不可用" else "载入这张图片？", 20, Color.White)
                             Small(if (session.gateway && GatewayImages.id(url) != null)
-                                "从已配对网关读取，最多 2 MiB，按账号暂存。"
+                                "从已配对网关读取，最多 5 MiB，按账号暂存。"
                             else "会直连 " + url.toHttpUrlOrNull()?.host + "，最多 5 MiB，按账号暂存。", Cloud, lines = 4)
                             Button(photo::load) { Text(if (photo.error) "重试" else "载入图片") }
                         }
