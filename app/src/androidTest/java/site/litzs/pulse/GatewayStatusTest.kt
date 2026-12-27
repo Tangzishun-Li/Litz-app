@@ -14,7 +14,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.File
 import java.io.IOException
@@ -218,25 +220,51 @@ class GatewayStatusTest {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun actualPlayerBufferHitAndCoverHeaderCannotProvePlayback() {
         val bytes = ByteArray(NasReadBuffer.BLOCK) { 7 }
+        val changed = ByteArray(bytes.size) { 9 }
+        val opened = AtomicInteger()
         val network = OkHttpClient.Builder().addInterceptor { chain ->
+            val updated = opened.incrementAndGet() == 3
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
-                .code(200).header("Content-Length", bytes.size.toString()).header("ETag", "\"one\"")
+                .code(200).header("Content-Length", bytes.size.toString())
+                .header("ETag", if (updated) "\"two\"" else "\"one\"")
                 .header("Content-Type", "audio/mpeg").header("X-Litz-Cover-Route", "east")
-                .header("X-Litz-Route", "north").body(bytes.toResponseBody()).build()
+                .header("X-Litz-Route", if (updated) "south" else "north")
+                .body((if (updated) changed else bytes).toResponseBody()).build()
         }.build()
         val cache = NasReadBuffer()
         try {
             deliveryEvidence.select("1", "song", restart = true)
-            repeat(2) { attempt ->
+            repeat(3) { attempt ->
                 val ticket = requireNotNull(deliveryEvidence.begin(Transfer.AUDIO, "song", "1"))
                 val spec = DataSpec.Builder().setUri("https://north.invalid/rest/stream.view")
                     .setHttpMethod(DataSpec.HTTP_METHOD_POST).setHttpBody(byteArrayOf(1))
                     .setHttpRequestHeaders(mapOf("X-Litz-Gate" to "fixture")).setKey("nas-window/test")
                     .setCustomData(DeliveryStream(ticket, false)).build()
-                val source = NasBufferSource(DeliveryAudioSource(
-                    OkHttpDataSource.Factory(network).createDataSource()), cache) {}
+                val transferred = AtomicInteger()
+                val http = OkHttpDataSource.Factory(network).createDataSource()
+                http.addTransferListener(object : TransferListener {
+                    override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                    override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                    override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                    override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean,
+                                                    bytesTransferred: Int) {
+                        assertTrue(isNetwork)
+                        transferred.addAndGet(bytesTransferred)
+                    }
+                })
+                val buffered = NasBufferSource(DeliveryAudioSource(http), cache) {}
+                val source = RelayAudioSource(buffered)
                 try {
-                    source.open(spec)
+                    assertEquals(bytes.size.toLong(), source.open(spec))
+                    // A cache hit still requires a fresh authorized open with a matching representation.
+                    assertEquals(attempt + 1, opened.get())
+                    fun header(name: String) = buffered.responseHeaders.entries
+                        .single { it.key.equals(name, true) }.value.single()
+                    assertEquals(if (attempt == 2) "\"two\"" else "\"one\"", header("ETag"))
+                    assertEquals(bytes.size.toString(), header("Content-Length"))
+                    assertEquals(listOf("audio/mpeg"), source.responseHeaders["Content-Type"])
+                    assertNull(source.responseHeaders["X-Litz-Route"])
+                    assertNull(source.responseHeaders["X-Litz-Cover-Route"])
                     assertNull(deliveryEvidence.actual(Transfer.AUDIO))
                     val result = ByteArray(bytes.size)
                     var done = 0
@@ -245,7 +273,11 @@ class GatewayStatusTest {
                         check(count > 0)
                         done += count
                     }
-                    assertEquals(if (attempt == 0) "north" else null, deliveryEvidence.actual(Transfer.AUDIO))
+                    assertEquals(if (attempt == 1) 0 else bytes.size, transferred.get())
+                    assertArrayEquals(if (attempt == 2) changed else bytes, result)
+                    assertEquals(if (attempt == 2) bytes.size * 2 else bytes.size, cache.allocatedBytes())
+                    if (attempt == 2) assertEquals("south", deliveryEvidence.actual(Transfer.AUDIO))
+                    else assertEquals(if (attempt == 0) "north" else null, deliveryEvidence.actual(Transfer.AUDIO))
                     assertNull(deliveryEvidence.actual(Transfer.COVER))
                 } finally { source.close() }
             }

@@ -43,6 +43,18 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
     private var used=0
     private var padding=0
 
+    // Preserve media metadata for the decoder and matched-stream MIME check. The internal
+    // validators and delivery headers are consumed below this boundary.
+    override fun getResponseHeaders(): Map<String, List<String>> {
+        val headers = java.util.TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER)
+        for ((name, values) in source.responseHeaders) {
+            when (name.lowercase()) {
+                "content-type", "content-length", "content-range", "accept-ranges" -> headers[name] = values
+            }
+        }
+        return headers
+    }
+
     private fun header(name:String) = source.responseHeaders.entries
         .firstOrNull { it.key.equals(name,true) }?.value?.firstOrNull()
     private fun validator()=header("ETag")?.takeUnless { it.startsWith("W/") } ?: header("Last-Modified")

@@ -147,6 +147,10 @@ internal class DeliveryStream(
 internal class DeliveryAudioSource(private val http: HttpDataSource) : DataSource by http {
     private var pending: DeliveryStream? = null
 
+    // DataSource has a Java default returning an empty map. The read buffer above this
+    // wrapper needs the actual validator, length, range and cache policy on every open.
+    override fun getResponseHeaders(): Map<String, List<String>> = http.responseHeaders
+
     override fun open(dataSpec: DataSpec): Long {
         pending = null
         val stream = dataSpec.customData as? DeliveryStream
