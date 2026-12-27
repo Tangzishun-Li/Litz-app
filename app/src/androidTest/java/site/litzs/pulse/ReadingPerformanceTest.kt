@@ -1162,7 +1162,16 @@ class ReadingPerformanceTest {
                     onSources={},onRules={},onEdit={},onAccess={_,_->},onLogin={},discover={_,_->})
             }
         }
-        ui.waitUntil(8000){ui.onAllNodesWithTag("result-work").fetchSemanticsNodes().size==1}
+        // The second page is indexed off the UI thread. Observe publication on
+        // main before inspecting semantics, so a poll cannot race relayout.
+        fun awaitEditions(count: Int) {
+            ui.waitUntil(8000) {
+                ui.runOnUiThread { search.lastResults.singleOrNull()?.editions?.size == count }
+            }
+            ui.waitForIdle()
+        }
+        awaitEditions(1)
+        ui.onAllNodesWithTag("result-work").assertCountEquals(1)
         val work=ui.onNodeWithTag("result-work")
         val resume=ui.onNodeWithTag("result-on-shelf")
         work.assertTextContains(sources.first().name,substring=true)
@@ -1170,7 +1179,8 @@ class ReadingPerformanceTest {
             search.pages[sources.last().id]=SearchPage(sources.last(),Listing(listOf(hit)))
             search.revision++
         }
-        ui.waitUntil(8000){ui.onAllNodesWithText("2 个版本",substring=true).fetchSemanticsNodes().size==1}
+        awaitEditions(2)
+        ui.onAllNodesWithText("2 个版本",substring=true).assertCountEquals(1)
         work.assertIsDisplayed().assertTextContains(hit.title).performTouchInput {click(center)}
         val alternate=ui.onNodeWithTag("result-edition-"+sources.last().id)
         alternate.assertIsDisplayed()
