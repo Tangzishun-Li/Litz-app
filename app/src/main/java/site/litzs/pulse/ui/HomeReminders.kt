@@ -47,7 +47,13 @@ internal fun HomeUtilities(settings: SettingsState, ai: Boolean, reminders: Bool
     val caption = when {
         failed -> "同步失败"
         window != null && reading?.freshness == Freshness.Valid ->
-            "剩余 " + quotaPercent(window.remaining) + " · " + quotaPeriod(window.label)
+            when (window.label) {
+                "7d" -> "7 天剩余 "
+                "5h" -> "5 小时剩余 "
+                "月度" -> "每月剩余 "
+                "周期" -> "本期剩余 "
+                else -> "剩余 "
+            } + quotaPercent(window.remaining)
         reading?.freshness == Freshness.Stale -> "采样已过期"
         else -> subscriptions.joinToString(" · ") { it.name }
     }
@@ -80,18 +86,21 @@ internal fun HomeUtilities(settings: SettingsState, ai: Boolean, reminders: Bool
             }
         }
     }
-    @Composable fun Tiles(modifier: Modifier) {
-        if (ai) Tile(modifier, "home-quota", "AI 订阅", caption, Mark.QUOTA,
+    @Composable fun Tiles(modifier: Modifier, compact: Boolean = false) {
+        val summary = if (compact && !failed && window != null && reading?.freshness == Freshness.Valid)
+            "剩余 " + quotaPercent(window.remaining) else caption
+        if (ai) Tile(modifier, "home-quota", "AI 订阅", summary, Mark.QUOTA,
             subscriptions.isNotEmpty(), Destination.AI)
         if (first != null) Tile(modifier, "home-reminders", "今日提醒",
             first.time + " " + first.title, Mark.CLOCK, true, Destination.TOOLS)
     }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth / LocalDensity.current.fontScale < 304.dp && ai && reminders) {
+            val usable = maxWidth / LocalDensity.current.fontScale
+            if (usable < 304.dp && ai && reminders) {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { Tiles(Modifier.fillMaxWidth()) }
             } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Tiles(Modifier.weight(1f))
+                Tiles(Modifier.weight(1f), compact = usable < 360.dp && ai && first != null)
             }
         }
         if (detail == "home-quota" && subscriptions.isNotEmpty()) {

@@ -382,14 +382,33 @@ class GalleryTest {
             ui.runOnIdle{target=screen}
             if (screen == Destination.HOME) {
                 val demo = HomeGallery(c)
+                val initialDeck = LitzPlayer.state.value
                 try {
                     demo.show()
+                    val art = c.resources.openRawResource(R.drawable.art_coast).use { ReleaseLookup.store(c, it.readBytes()) }
+                    val first = Track("816721478144508331956771", "潮汐信笺", "十二月的回声", "海边三重奏",
+                        "本机", 245, "song", "", "", 0, "", pressing = Pressing(art = art))
+                    val second = first.copy(key = "816721478144508331956772", name = "小城夜航",
+                        album = "夜航", pressing = Pressing())
+                    val deck = Deck(songs = listOf(first, second), position = 91_000L, duration = 245_000L)
+                    ui.runOnIdle { LitzPlayer.publish(c, deck) }
                     awaitHome()
+                    ui.waitUntil(8_000) {
+                        ui.onAllNodesWithTag("home-song-art", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                    }
+                    ui.onNodeWithTag("home-music").assertTextContains(first.name)
+                    ui.onNodeWithTag("home-music-action").assertIsDisplayed().assertHasClickAction()
+                    ui.onNodeWithContentDescription("首页下一首").assertIsDisplayed()
                     val viewport = ui.onNodeWithTag("home-list").getUnclippedBoundsInRoot()
                     val bottom = ui.onNodeWithTag("home-activity").assertIsDisplayed().getUnclippedBoundsInRoot()
                     Assert.assertTrue("Default overview should fit above the dock", bottom.bottom <= viewport.bottom + 1.dp)
                     ui.onNodeWithTag("home-reminders").assertIsDisplayed()
                     capture(name)
+                    // Advance the paused fixture without starting audio or touching a device library.
+                    ui.runOnIdle { LitzPlayer.publish(c, deck.at(1)) }
+                    ui.onNodeWithTag("home-music").assertTextContains(second.name)
+                    ui.onNodeWithTag("home-song-art", useUnmergedTree = true).assertDoesNotExist()
+                    ui.onNodeWithTag("home-sleeve-print", useUnmergedTree = true).assertIsDisplayed()
                     for ((tag, article) in listOf("home-radar-1" to "sample-7", "home-radar-0" to "sample-4",
                         "home-digest-1" to "sample-6", "home-digest-0" to "sample-5")) {
                         ui.onNodeWithTag(tag).assertIsDisplayed().performClick()
@@ -412,6 +431,7 @@ class GalleryTest {
                     ui.onNodeWithTag("home-activity").performScrollTo().assertIsDisplayed()
                     capture("home-reminders")
                 } finally {
+                    ui.runOnIdle { LitzPlayer.publish(c, initialDeck) }
                     demo.close()
                 }
                 continue
