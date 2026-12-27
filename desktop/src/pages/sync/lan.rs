@@ -511,7 +511,7 @@ impl Panel {
                         }
                     }
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(if bytes == 0 {
                         "等待配对".into()
@@ -524,83 +524,99 @@ impl Panel {
                 });
                 return;
             }
-            ui.label("在电脑选择地址和传输方向，再用手机的跨设备同步页扫码。接收时请选择新文件名并带正确扩展名。");
-            super::controls(ui, !preview, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(self.lookup.is_none(), egui::Button::new("查找本机地址"))
-                        .clicked()
-                    {
-                        self.find_addresses();
-                    }
-                    if self.lookup.is_some() {
-                        ui.spinner();
-                    }
-                    for ip in &self.addresses {
-                        let label = ip.to_string();
-                        if ui
-                            .selectable_label(self.ip == label, label.as_str())
-                            .clicked()
-                        {
-                            self.ip = label;
-                        }
-                    }
-                })
-            });
-            ui.label("只读取本机网卡地址。选择与手机同一网络的地址，也可手动填写。");
-            super::controls(ui, !preview, |ui| {
-                super::private_edit(
-                    ui,
-                    egui::TextEdit::singleline(&mut self.ip)
-                        .char_limit(32)
-                        .hint_text("本机局域网 IPv4"),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    for (sending, label) in [(true, "选择文件发送"), (false, "选择位置接收")]
-                    {
-                        if ui.button(label).clicked() {
-                            let ip = self
-                                .ip
-                                .trim()
-                                .parse::<Ipv4Addr>()
-                                .ok()
-                                .filter(|&ip| private(ip));
-                            if ip.is_none_or(|ip| self.begin(Route::Local(ip, sending)).is_err()) {
-                                self.message =
-                                    "请填写本机私网地址，选择支持的文件或空白位置。".into()
-                            }
-                        }
-                    }
+            if ui.available_width() >= 760. {
+                ui.columns(2, |cols| {
+                    self.local_transfer(&mut cols[0], preview);
+                    self.join_transfer(&mut cols[1], preview);
                 });
-            });
-            ui.label("支持 EPUB、TXT、CBZ、PDF、MP3、FLAC、WAV、M4A、OGG、AAC、OPUS。");
-            ui.separator();
-            ui.label("或加入另一台电脑的传输");
-            super::controls(ui, !preview, |ui| {
-                super::private_edit(
-                    ui,
-                    egui::TextEdit::singleline(&mut self.pasted)
-                        .password(true)
-                        .char_limit(2048)
-                        .hint_text("粘贴临时配对串"),
-                );
-                if let Ok(peer) = Link::parse(self.pasted.trim()) {
-                    ui.label(format!("{} · {}", peer.addr, peer.ext.to_ascii_uppercase()));
+            } else {
+                self.local_transfer(ui, preview);
+                ui.separator();
+                self.join_transfer(ui, preview);
+            }
+        });
+    }
+    fn local_transfer(&mut self, ui: &mut egui::Ui, preview: bool) {
+        ui.strong("从本机发起");
+        ui.label("在电脑选择地址和传输方向，再用手机的跨设备同步页扫码。接收时请选择新文件名并带正确扩展名。");
+        super::controls(ui, !preview, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(self.lookup.is_none(), egui::Button::new("查找本机地址"))
+                    .clicked()
+                {
+                    self.find_addresses();
+                }
+                if self.lookup.is_some() {
+                    ui.spinner();
+                }
+                for ip in &self.addresses {
+                    let label = ip.to_string();
                     if ui
-                        .button(if peer.sending {
-                            "选择位置并接收"
-                        } else {
-                            "选择文件并发送"
-                        })
+                        .selectable_label(self.ip == label, label.as_str())
                         .clicked()
-                        && self.begin(Route::Peer(peer)).is_err()
                     {
-                        self.message = "请核对文件类型和保存位置。".into()
+                        self.ip = label;
                     }
-                } else if !self.pasted.is_empty() {
-                    ui.weak("配对串或地址无效。");
+                }
+            })
+        });
+        ui.label("只读取本机网卡地址。选择与手机同一网络的地址，也可手动填写。");
+        super::controls(ui, !preview, |ui| {
+            super::private_edit(
+                ui,
+                egui::TextEdit::singleline(&mut self.ip)
+                    .char_limit(32)
+                    .hint_text("本机局域网 IPv4")
+                    .desired_width(ui.available_width().min(340.)),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (sending, label) in [(true, "选择文件发送"), (false, "选择位置接收")]
+                {
+                    if ui.button(label).clicked() {
+                        let ip = self
+                            .ip
+                            .trim()
+                            .parse::<Ipv4Addr>()
+                            .ok()
+                            .filter(|&ip| private(ip));
+                        if ip.is_none_or(|ip| self.begin(Route::Local(ip, sending)).is_err()) {
+                            self.message = "请填写本机私网地址，选择支持的文件或空白位置。".into()
+                        }
+                    }
                 }
             });
+        });
+        ui.label("支持 EPUB、TXT、CBZ、PDF、MP3、FLAC、WAV、M4A、OGG、AAC、OPUS。");
+    }
+    fn join_transfer(&mut self, ui: &mut egui::Ui, preview: bool) {
+        ui.strong("加入另一台电脑的传输");
+        ui.label("在发起端复制临时配对串，粘贴后核对地址与文件类型。");
+        super::controls(ui, !preview, |ui| {
+            super::private_edit(
+                ui,
+                egui::TextEdit::singleline(&mut self.pasted)
+                    .password(true)
+                    .char_limit(2048)
+                    .hint_text("粘贴临时配对串")
+                    .desired_width(ui.available_width().min(420.)),
+            );
+            if let Ok(peer) = Link::parse(self.pasted.trim()) {
+                ui.label(format!("{} · {}", peer.addr, peer.ext.to_ascii_uppercase()));
+                if ui
+                    .button(if peer.sending {
+                        "选择位置并接收"
+                    } else {
+                        "选择文件并发送"
+                    })
+                    .clicked()
+                    && self.begin(Route::Peer(peer)).is_err()
+                {
+                    self.message = "请核对文件类型和保存位置。".into()
+                }
+            } else if !self.pasted.is_empty() {
+                ui.weak("配对串或地址无效。");
+            }
         });
     }
 }

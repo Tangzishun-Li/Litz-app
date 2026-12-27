@@ -27,7 +27,6 @@ use windows_sys::Win32::{
 };
 
 const SEA: C = C::from_rgb(16, 121, 105);
-const NAVY: C = C::from_rgb(17, 41, 64);
 const MINT: C = C::from_rgb(133, 224, 198);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -370,38 +369,8 @@ impl LocalHost {
         };
     }
     pub(super) fn tabs(&mut self, ui: &mut Ui) {
-        ui.add_space(5.);
-        egui::Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .corner_radius(16)
-            .inner_margin(4)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    for (val, label) in [(true, "本机管理"), (false, "连接其他电脑")] {
-                        let active = self.local == val;
-                        let ink = if active {
-                            C::WHITE
-                        } else {
-                            ui.visuals().text_color()
-                        };
-                        let fill = if active { SEA } else { C::TRANSPARENT };
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(label).color(ink))
-                                    .stroke(egui::Stroke::NONE)
-                                    .fill(fill)
-                                    .corner_radius(13)
-                                    .min_size(vec2(if val { 100. } else { 130. }, 31.)),
-                            )
-                            .clicked()
-                        {
-                            self.local = val;
-                        }
-                    }
-                });
-            });
-        ui.add_space(12.);
+        ui.selectable_value(&mut self.local, true, "本机管理");
+        ui.selectable_value(&mut self.local, false, "连接其他电脑");
     }
     fn begin_restore(&mut self, ctx: egui::Context, preview: bool) {
         let Some(status) = self.state else {
@@ -496,28 +465,42 @@ impl LocalHost {
             }
             return;
         };
+        if ui.available_width() >= 768. {
+            ui.columns(2, |cols| {
+                self.receiver(&mut cols[0], status, preview);
+                self.services_panel(&mut cols[1], status);
+            });
+        } else {
+            self.receiver(ui, status, preview);
+            self.services_panel(ui, status);
+        }
+    }
+
+    fn receiver(&mut self, ui: &mut Ui, status: Snapshot, preview: bool) {
+        let ink = if ui.visuals().dark_mode { MINT } else { SEA };
         egui::Frame::new()
-            .fill(NAVY)
-            .corner_radius(17)
-            .inner_margin(20)
+            .fill(ui.visuals().window_fill)
+            .stroke(ui.visuals().window_stroke)
+            .corner_radius(10)
+            .inner_margin(16)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
                     ui.painter().circle_filled(
                         r.center(),
                         5.,
                         if status.ready == Some(true) {
-                            MINT
+                            ink
                         } else {
-                            C::from_rgb(255, 189, 122)
+                            ui.visuals().warn_fg_color
                         },
                     );
                     ui.label(
                         RichText::new(status.title())
-                            .size(22.)
+                            .size(19.)
                             .strong()
-                            .color(C::WHITE),
+                            .color(ui.visuals().text_color()),
                     );
                 });
                 ui.add_space(4.);
@@ -531,7 +514,7 @@ impl LocalHost {
                     _ => "检查本机配对和 Tailscale 连接，然后刷新状态。",
                 };
                 ui.add(
-                    egui::Label::new(RichText::new(caption).color(C::from_rgb(192, 211, 225)))
+                    egui::Label::new(RichText::new(caption).color(ui.visuals().weak_text_color()))
                         .wrap(),
                 );
                 if status.installed {
@@ -539,11 +522,11 @@ impl LocalHost {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("手机与 Mac 配对").strong().color(NAVY),
+                                RichText::new("手机与 Mac 配对").strong().color(C::WHITE),
                             )
-                            .fill(MINT)
+                            .fill(SEA)
                             .stroke(egui::Stroke::NONE)
-                            .corner_radius(12)
+                            .corner_radius(9)
                             .min_size(vec2(175., 35.)),
                         )
                         .clicked()
@@ -558,11 +541,13 @@ impl LocalHost {
                 if restore_offer(&status) {
                     ui.add_space(9.);
                     let button = egui::Button::new(
-                        RichText::new("恢复并启动 RustDesk").strong().color(NAVY),
+                        RichText::new("恢复并启动 RustDesk")
+                            .strong()
+                            .color(C::WHITE),
                     )
-                    .fill(MINT)
+                    .fill(SEA)
                     .stroke(egui::Stroke::NONE)
-                    .corner_radius(12)
+                    .corner_radius(9)
                     .min_size(vec2(ui.available_width().min(220.), 35.))
                     .wrap();
                     let allowed = restore_allowed(
@@ -579,7 +564,7 @@ impl LocalHost {
                         } else {
                             "恢复服务登记时可能重新打开 RustDesk 窗口。"
                         })
-                        .color(C::from_rgb(210, 224, 239)),
+                        .color(ui.visuals().weak_text_color()),
                     );
                 }
                 if let Some(outcome) = self.restore_result {
@@ -608,25 +593,27 @@ impl LocalHost {
                 "本机接收组件未能打开，请检查本机安装。",
             );
         }
-        ui.add_space(16.);
-        ui.horizontal(|ui| {
-            ui.strong("本机服务");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(self.pending.is_none(), egui::Button::new("刷新状态"))
-                    .clicked()
-                {
-                    self.last = None;
-                }
-            });
-        });
-        ui.add_space(5.);
+    }
+    fn services_panel(&mut self, ui: &mut Ui, status: Snapshot) {
         egui::Frame::new()
-            .fill(ui.visuals().extreme_bg_color)
-            .corner_radius(16)
-            .inner_margin(18)
+            .fill(ui.visuals().window_fill)
+            .stroke(ui.visuals().window_stroke)
+            .corner_radius(10)
+            .inner_margin(16)
             .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
+                ui.set_width(ui.available_width().max(1.));
+                ui.horizontal(|ui| {
+                    ui.strong("本机服务");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(self.pending.is_none(), egui::Button::new("刷新状态"))
+                            .clicked()
+                        {
+                            self.last = None;
+                        }
+                    });
+                });
+                ui.add_space(5.);
                 for (i, (name, sub)) in [
                     ("RustDesk", "远程桌面服务"),
                     ("Bettbox", "代理与虚拟网卡辅助服务"),
@@ -654,9 +641,7 @@ impl LocalHost {
                             ui.colored_label(color, state.text());
                         });
                     });
-                    if ui.ctx().screen_rect().height() > 650. {
-                        ui.weak(sub);
-                    }
+                    ui.weak(sub);
                 }
             });
         ui.add_space(8.);

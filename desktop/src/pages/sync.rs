@@ -544,9 +544,8 @@ impl SyncPage {
         }
     }
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
-        ui.heading(egui::RichText::new("同步与互传").size(26.0));
-        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
+            ui.heading(egui::RichText::new("同步与互传").size(26.0));
             ui.selectable_value(&mut self.show_lan, false, "服务器与内容");
             let label = if self.lan.busy() {
                 "局域网互传 · 进行中"
@@ -561,7 +560,6 @@ impl SyncPage {
                 self.invite = None;
             }
         });
-        ui.add_space(8.0);
         crate::scroll::vertical()
             .id_salt(("sync.scroll", self.show_lan))
             .auto_shrink([false, false])
@@ -649,38 +647,54 @@ impl SyncPage {
         Ok(())
     }
     fn scope_choices(ui: &mut egui::Ui, grants: &mut Vec<String>) {
-        ui.horizontal_wrapped(|ui| {
-            for (kind, _, label) in schema::KINDS {
-                let mut checked = grants.iter().any(|g| g.as_str() == kind);
-                if ui.checkbox(&mut checked, label).changed() {
-                    if checked {
-                        grants.push(kind.to_owned());
-                        grants.sort();
-                    } else {
-                        grants.retain(|g| g.as_str() != kind);
+        let columns = (ui.available_width() / 124.).floor().clamp(1., 3.) as usize;
+        for row in schema::KINDS.chunks(columns) {
+            ui.columns(columns, |cols| {
+                for (col, &(kind, _, label)) in cols.iter_mut().zip(row) {
+                    let mut checked = grants.iter().any(|g| g.as_str() == kind);
+                    if col.checkbox(&mut checked, label).changed() {
+                        if checked {
+                            grants.push(kind.to_owned());
+                            grants.sort();
+                        } else {
+                            grants.retain(|g| g.as_str() != kind);
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
     }
     fn server_scope(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            "新邀请/新配对设备允许的同步类别（不预选；请显式勾选；旧绑定仅显示，保留九类兼容）",
-        );
+        ui.strong("新设备允许同步的内容");
+        ui.weak("请按需勾选。旧绑定保留原有九类权限，以下选择只用于新的配对或邀请。");
         Self::scope_choices(ui, &mut self.server_grants);
         if self.server_grants.is_empty() {
-            ui.weak("未选择任何类别：新设备不会获得同步读写权限。");
+            ui.weak("未勾选任何类别，新设备将没有同步读写权限。");
         }
     }
     fn recovery_scope(&mut self, ui: &mut egui::Ui) {
-        ui.label("恢复后允许的同步类别（独立显式选择，不预选；不会自动全选）");
+        ui.label("恢复后允许同步的内容需单独勾选。");
         Self::scope_choices(ui, &mut self.recovery_grants);
         if self.recovery_grants.is_empty() {
-            ui.weak("未选择任何类别：恢复配对不会默认全选；非空邀请或要求权限的服务端会拒绝，请按原邀请核对。");
+            ui.weak(
+                "尚未勾选类别。请按原邀请核对授权，已有类别的邀请或要求权限的服务端会拒绝空选。",
+            );
         }
     }
     fn pair_form(&mut self, ui: &mut egui::Ui, store: &mut Store) -> Result<()> {
         let interactive = !store.is_preview() || cfg!(test);
+        if ui.available_width() >= 820. {
+            ui.columns(2, |cols| {
+                self.pair_address(&mut cols[0], interactive)?;
+                self.pair_access(&mut cols[1], store, interactive)
+            })
+        } else {
+            self.pair_address(ui, interactive)?;
+            self.pair_access(ui, store, interactive)
+        }
+    }
+
+    fn pair_address(&mut self, ui: &mut egui::Ui, interactive: bool) -> Result<()> {
         card(ui, "首台设备", |ui| {
             ui.label("粘贴自建服务生成的两行配对信息，核对地址后再连接。已有管理设备可直接填写下方邀请。");
             controls(ui, interactive, |ui| self.first_device_input(ui))
@@ -688,6 +702,7 @@ impl SyncPage {
         card(ui, "连接自建服务", |ui| {
             ui.label("配对只登记这台电脑。新成员需要一次邀请码和同一份同步密钥。");
             controls(ui, interactive, |ui| -> Result<()> {
+                ui.strong("服务地址");
                 if private_edit(
                     ui,
                     egui::TextEdit::singleline(&mut self.root)
@@ -699,9 +714,11 @@ impl SyncPage {
                 {
                     self.saved = false
                 }
+                ui.strong("配对码或邀请");
                 if private_edit(
                     ui,
                     egui::TextEdit::singleline(&mut self.code)
+                        .desired_width(420.0_f32.min(ui.available_width()))
                         .char_limit(64)
                         .hint_text("一次配对码")
                         .password(true),
@@ -719,8 +736,19 @@ impl SyncPage {
                     self.reveal = true;
                 }
                 Ok(())
-            })?;
+            })
+        })
+    }
+
+    fn pair_access(
+        &mut self,
+        ui: &mut egui::Ui,
+        store: &mut Store,
+        interactive: bool,
+    ) -> Result<()> {
+        card(ui, "授权与密钥", |ui| {
             self.server_scope(ui);
+            ui.separator();
             ui.label("同步密钥仅在设备间传递。请先离线备份，服务无法代为找回。");
             controls(ui, interactive, |ui| -> Result<()> {
                 if private_edit(
@@ -760,10 +788,20 @@ impl SyncPage {
         let Some(s) = self.session.clone() else {
             return Ok(());
         };
+        if ui.available_width() >= 938. {
+            ui.columns(2, |cols| {
+                self.sync_scope(&mut cols[0], store, &s)?;
+                self.invites(&mut cols[1], store, &s)
+            })
+        } else {
+            self.sync_scope(ui, store, &s)?;
+            self.invites(ui, store, &s)
+        }
+    }
+
+    fn sync_scope(&mut self, ui: &mut egui::Ui, store: &mut Store, s: &Session) -> Result<()> {
         card(ui, "加密同步范围", |ui| -> Result<()> {
-            ui.label(
-                "应用后，在已配对设备间双向同步勾选的内容和删除记录。切换账号后需重新确认范围。",
-            );
+            ui.label("应用后，已配对设备会双向同步所选内容和删除记录。切换账号后请重新确认范围。");
             match &s.grants {
                 Some(grants) if grants.is_empty() => {
                     ui.weak("当前设备未获任何服务端同步授权；不会自动开启同步，本机内容保留。")
@@ -871,7 +909,10 @@ impl SyncPage {
             }
             Ok(())
         })?;
-        self.conflicts(ui, store)?;
+        self.conflicts(ui, store)
+    }
+
+    fn invites(&mut self, ui: &mut egui::Ui, store: &mut Store, s: &Session) -> Result<()> {
         card(ui, "设备与邀请", |ui| {
             ui.label(format!(
                 "本机 {}  ·  {}",
@@ -890,7 +931,7 @@ impl SyncPage {
                 None => ui.weak("本机为旧绑定：服务端保留原有九类兼容（不会自动填入下方选择）"),
             };
             if s.owner {
-                ui.label("新邀请/新配对设备允许的服务端同步类别（显式选择，不预选）");
+                ui.separator();
                 self.server_scope(ui);
             }
             ui.horizontal_wrapped(|ui| {
@@ -925,18 +966,21 @@ impl SyncPage {
                 if d.device == s.device {
                     continue;
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.monospace(&d.device);
-                    ui.weak(if d.owner { "管理员" } else { "成员" });
-                    if let Some(grants) = &d.grants {
-                        ui.weak(format!("类别：{}", grants.join("、")));
-                        if d.legacy {
-                            ui.weak("旧绑定（保留九类兼容）");
+                ui.separator();
+                ui.push_id(&d.device, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(&d.device);
+                        ui.weak(if d.owner { "管理员" } else { "成员" });
+                        if let Some(grants) = &d.grants {
+                            ui.weak(format!("类别：{}", grants.join("、")));
+                            if d.legacy {
+                                ui.weak("旧绑定（保留九类兼容）");
+                            }
                         }
-                    }
-                    if s.owner && !d.owner && ui.button("撤销").clicked() {
-                        self.confirm = Some(d.device.clone());
-                    }
+                        if s.owner && !d.owner && ui.button("撤销").clicked() {
+                            self.confirm = Some(d.device.clone());
+                        }
+                    })
                 });
             }
             ui.separator();
@@ -1114,16 +1158,21 @@ fn controls<R>(ui: &mut egui::Ui, enabled: bool, draw: impl FnOnce(&mut egui::Ui
 fn card<R>(ui: &mut egui::Ui, title: &str, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let response = egui::Frame::new()
         .fill(ui.visuals().window_fill)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(15.0)
-        .inner_margin(16.0)
+        .stroke(ui.visuals().window_stroke)
+        .corner_radius(10)
+        .inner_margin(if ui.available_width() < 400. { 12 } else { 16 })
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 9.0;
-            ui.label(egui::RichText::new(title).size(18.0).strong());
+            ui.set_width(ui.available_width().max(1.));
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(
+                egui::RichText::new(title)
+                    .size(18.)
+                    .strong()
+                    .color(ui.visuals().hyperlink_color),
+            );
             draw(ui)
         });
-    ui.add_space(14.0);
+    ui.add_space(3.);
     response.inner
 }
 #[cfg(test)]

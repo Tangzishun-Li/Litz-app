@@ -1,10 +1,10 @@
 use super::{
-    accent, error, field,
+    accent, error, field, filters,
     gateway::Window,
-    grid, json_box, load, matched, muted, now, page, primary,
+    json_box, load, matched, muted, now, page, primary,
     providers::{Provider, Reading},
-    save, stamp, sub, summary, tile, title, valid_text, valid_time, Context, Job, RemoteQuota,
-    Result, Store, CODEX_CACHE,
+    records, save, stamp, sub, summary, tile, title, valid_text, valid_time, Column, Context, Job,
+    RemoteQuota, Result, Store, CODEX_CACHE,
 };
 use chrono::{Local, NaiveDate};
 use egui::{RichText, Ui};
@@ -190,7 +190,8 @@ impl Editor {
                     ui,
                     "此电脑将直连下方官方地址，验证成功后替换该服务的本机密钥。不会通过手机网关。",
                 );
-                ui.label(self.provider.url());
+                ui.add(egui::Label::new(self.provider.url()).wrap());
+                ui.strong("API Key");
                 field(ui, &mut self.api_key, "API Key", 4096, true);
                 if primary(ui, "验证并保存") {
                     if self.api_key.trim().is_empty() {
@@ -211,10 +212,24 @@ impl Editor {
             }
             Tab::Manual => {
                 let a = &mut self.account;
-                field(ui, &mut a.name, "服务名称", 80, false);
-                field(ui, &mut a.expiry, "到期日 · YYYY-MM-DD，可留空", 10, false);
+                if ui.available_width() >= 630. {
+                    ui.columns(2, |cols| {
+                        cols[0].strong("服务名称");
+                        field(&mut cols[0], &mut a.name, "服务名称", 80, false);
+                        cols[1].strong("到期日");
+                        field(&mut cols[1], &mut a.expiry, "YYYY-MM-DD，可留空", 10, false);
+                    });
+                } else {
+                    ui.strong("服务名称");
+                    field(ui, &mut a.name, "服务名称", 80, false);
+                    ui.strong("到期日");
+                    field(ui, &mut a.expiry, "YYYY-MM-DD，可留空", 10, false);
+                }
+                ui.strong("备注");
                 field(ui, &mut a.note, "备注", 400, false);
                 ui.columns(2, |cols| {
+                    cols[0].strong("余额");
+                    cols[1].strong("币种");
                     field(
                         &mut cols[0],
                         &mut a.reading.balance,
@@ -271,8 +286,30 @@ enum Action {
     Cancel,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Source {
+    #[default]
+    All,
+    Direct,
+    Offline,
+    Due,
+}
+
+impl Source {
+    fn includes(self, account: &Account) -> bool {
+        match self {
+            Self::All => true,
+            Self::Direct => account.direct.is_some(),
+            Self::Offline => account.direct.is_none(),
+            Self::Due => account.due(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Ai {
+    query: String,
+    source: Source,
     initialized: bool,
     blocked: bool,
     items: Vec<Account>,
@@ -328,7 +365,10 @@ impl Ai {
         let mut updated = self.items.clone();
         merge(&mut updated, records)?;
         self.commit(store, updated)?;
-        self.edit = None;
+        if self.edit.take().is_some() {
+            self.query.clear();
+            self.source = Source::All;
+        }
         Ok(())
     }
 
@@ -421,8 +461,13 @@ impl Ai {
             self.pending = None;
             self.problem = None;
             true
+        } else if self.remove.take().is_some() {
+            true
         } else {
-            self.remove.take().is_some()
+            let active = !self.query.is_empty() || self.source != Source::All;
+            self.query.clear();
+            self.source = Source::All;
+            active
         }
     }
 
@@ -452,6 +497,69 @@ impl Ai {
             Action::Cancel => self.remove = None,
         }
         Ok(())
+    }
+
+    fn providers(&mut self, ui: &mut Ui) {
+        tile(ui, |ui| {
+            super::guide(
+                ui,
+                super::Mark::Meter,
+                "选择用量来源",
+                "查看账户余额或套餐剩余额度。选择服务后，核对官方地址并填写密钥。",
+            );
+            for provider in Provider::ALL {
+                ui.separator();
+                ui.push_id(provider.name(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(provider.name());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let connect = ui.button("连接服务").on_hover_text(provider.url());
+                            connect.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    ui.is_enabled(),
+                                    format!("连接 {}", provider.name()),
+                                )
+                            });
+                            if connect.clicked() {
+                                self.edit = Some(Editor {
+                                    provider,
+                                    ..Editor::default()
+                                });
+                                self.problem = None;
+                            }
+                        });
+                    });
+                });
+            }
+        });
+    }
+
+    fn offline_sources(&mut self, ui: &mut Ui) {
+        use super::{options, Mark};
+        if let Some(index) = options(
+            ui,
+            [
+                (
+                    Mark::Pen,
+                    "离线记录",
+                    "手动填写余额、额度周期或到期日，无需提供密钥。",
+                    "手动添加",
+                ),
+                (
+                    Mark::Import,
+                    "已有用量快照",
+                    "粘贴 v1 JSON，一次导入多项订阅，只更新同一来源的记录。",
+                    "导入快照",
+                ),
+            ],
+        ) {
+            self.edit = Some(Editor {
+                tab: if index == 0 { Tab::Manual } else { Tab::Import },
+                ..Editor::default()
+            });
+            self.problem = None;
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
@@ -528,70 +636,53 @@ impl Ai {
                 return;
             }
             if first {
-                use super::{guide, options, Mark};
-                tile(ui, |ui| {
-                    guide(
-                        ui,
-                        Mark::Meter,
-                        "选择用量来源",
-                        "查看账户余额或套餐剩余额度。选择服务后，核对官方地址并填写密钥。",
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        for provider in Provider::ALL {
-                            let tone = accent(ui);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(provider.name()).color(tone).strong(),
-                                    )
-                                    .fill(tone.gamma_multiply(0.10))
-                                    .stroke(egui::Stroke::new(1_f32, tone.gamma_multiply(0.35)))
-                                    .corner_radius(9)
-                                    .min_size(egui::vec2(72., 34.)),
-                                )
-                                .clicked()
-                            {
-                                self.edit = Some(Editor {
-                                    provider,
-                                    ..Editor::default()
-                                });
-                                self.problem = None;
-                            }
-                        }
+                if ui.available_width() >= 776. {
+                    ui.columns(2, |cols| {
+                        self.providers(&mut cols[0]);
+                        self.offline_sources(&mut cols[1]);
                     });
-                });
-                if let Some(index) = options(
-                    ui,
-                    [
-                        (
-                            Mark::Pen,
-                            "离线记录",
-                            "手动填写余额、额度周期或到期日，无需提供密钥。",
-                            "手动添加",
-                        ),
-                        (
-                            Mark::Import,
-                            "已有用量快照",
-                            "粘贴 v1 JSON，一次导入多项订阅，只更新同一来源的记录。",
-                            "导入快照",
-                        ),
-                    ],
-                ) {
-                    self.edit = Some(Editor {
-                        tab: if index == 0 { Tab::Manual } else { Tab::Import },
-                        ..Editor::default()
-                    });
-                    self.problem = None;
+                } else {
+                    self.providers(ui);
+                    self.offline_sources(ui);
                 }
             }
+            let query = if first {
+                cx.query.to_owned()
+            } else {
+                ui.add_enabled_ui(self.remove.is_none(), |ui| {
+                    filters(
+                        ui,
+                        &mut self.query,
+                        cx.query,
+                        "查找服务名称或备注",
+                        |ui| {
+                            for (kind, label) in [
+                                (Source::All, "全部"),
+                                (Source::Direct, "官方直连"),
+                                (Source::Offline, "手动与导入"),
+                                (Source::Due, "临期与到期"),
+                            ] {
+                                ui.selectable_value(&mut self.source, kind, label);
+                            }
+                            if self.items.iter().any(|i| i.hidden) {
+                                ui.checkbox(&mut self.show_hidden, "显示已隐藏服务");
+                            }
+                        },
+                    )
+                })
+                .inner
+            };
             if quota.is_none()
+                && self.source == Source::All
                 && cx.store.enabled("devices")
-                && matched(cx.query, "Codex")
+                && matched(&query, "Codex")
                 && cx.store.get::<RemoteQuota>(CODEX_CACHE).is_some()
             {
                 muted(ui, "Codex 采样已过期或时间异常，请在设备页刷新。");
             }
-            let codex = quota.as_ref().filter(|r| matched(cx.query, &r.name));
+            let codex = quota
+                .as_ref()
+                .filter(|r| self.source == Source::All && matched(&query, &r.name));
             if let Some(r) = codex {
                 tile(ui, |ui| {
                     header(
@@ -621,92 +712,105 @@ impl Ai {
                     muted(ui, format!("最近采样  {}", stamp(r.measured_at)));
                 });
             }
-            if self.items.iter().any(|i| i.hidden) {
-                ui.checkbox(&mut self.show_hidden, "显示已隐藏服务");
-            }
             let visible: Vec<_> = self
                 .items
                 .iter()
                 .enumerate()
-                .filter(|(_, a)| {
+                .filter(|(i, a)| {
                     (self.show_hidden || !a.hidden)
-                        && (matched(cx.query, &a.name) || matched(cx.query, &a.note))
+                        && (self.remove == Some(*i)
+                            || (self.source.includes(a)
+                                && (matched(&query, &a.name) || matched(&query, &a.note))))
                 })
                 .collect();
             let mut action = None;
-            grid(ui, &visible, |ui, _, &(i, a)| {
-                sub(ui, &a.name);
-                muted(
-                    ui,
-                    format!(
-                        "{}  ·  {}",
-                        a.source(),
-                        a.reading.measured_at.map_or_else(|| "无采样".into(), stamp)
-                    ),
-                );
-                if a.hidden {
-                    muted(ui, "已隐藏 · 不参与自动刷新");
-                }
-                let r = &a.reading;
-                let time = now();
-                let fresh = quota_fresh(&a.id, r.measured_at, time);
-                if !r.balance.is_empty() {
-                    let prefix = if fresh { "" } else { "上次余额  " };
-                    ui.label(
-                        RichText::new(format!("{prefix}{}  {}", r.balance, r.currency))
-                            .size(23.)
-                            .strong()
-                            .color(accent(ui)),
-                    );
-                }
-                if !r.windows.is_empty() {
-                    if fresh {
-                        show_windows(ui, &r.windows, time);
-                    } else {
-                        muted(ui, "采样已过期或时间未知，请更新读数");
+            records(
+                ui,
+                &visible,
+                |(_, a)| egui::Id::new(("subscription", &a.id)),
+                |ui, &(i, a), column| match column {
+                    Column::Name => {
+                        sub(ui, &a.name);
+                        muted(
+                            ui,
+                            format!(
+                                "{}  ·  {}",
+                                a.source(),
+                                a.reading.measured_at.map_or_else(|| "无采样".into(), stamp)
+                            ),
+                        );
+                        if a.hidden {
+                            muted(ui, "已隐藏 · 不参与自动刷新");
+                        }
+                        if !a.note.is_empty() {
+                            muted(ui, &a.note);
+                        }
                     }
-                }
-                if !r.detail.is_empty() {
-                    ui.label(&r.detail);
-                }
-                if !a.expiry.is_empty() {
-                    if a.due() {
-                        error(ui, &format!("请核对到期日  {}", a.expiry));
-                    } else {
-                        ui.label(format!("到期  {}", a.expiry));
+                    Column::Usage => {
+                        let r = &a.reading;
+                        let time = now();
+                        let fresh = quota_fresh(&a.id, r.measured_at, time);
+                        if !r.balance.is_empty() {
+                            let prefix = if fresh { "" } else { "上次余额  " };
+                            ui.label(
+                                RichText::new(format!("{prefix}{}  {}", r.balance, r.currency))
+                                    .size(23.)
+                                    .strong()
+                                    .color(accent(ui)),
+                            );
+                        }
+                        if !r.windows.is_empty() {
+                            if fresh {
+                                show_windows(ui, &r.windows, time);
+                            } else {
+                                muted(ui, "采样已过期或时间未知，请更新读数");
+                            }
+                        }
+                        if !r.detail.is_empty() {
+                            ui.label(&r.detail);
+                        }
+                        if r.balance.is_empty() && r.windows.is_empty() && r.detail.is_empty() {
+                            muted(ui, "暂无用量读数");
+                        }
                     }
-                }
-                if !a.note.is_empty() {
-                    muted(ui, &a.note);
-                }
-                if self.remove == Some(i) {
-                    ui.label("删除这项订阅和本机保存的密钥？");
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("确认删除").clicked() {
-                            action = Some(Action::Delete(i));
+                    Column::Manage => {
+                        if !a.expiry.is_empty() {
+                            if a.due() {
+                                error(ui, &format!("请核对到期日  {}", a.expiry));
+                            } else {
+                                ui.label(format!("到期  {}", a.expiry));
+                            }
                         }
-                        if ui.button("取消").clicked() {
-                            action = Some(Action::Cancel);
+                        if self.remove == Some(i) {
+                            ui.label("删除这项订阅和本机保存的密钥？");
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("确认删除").clicked() {
+                                    action = Some(Action::Delete(i));
+                                }
+                                if ui.button("取消").clicked() {
+                                    action = Some(Action::Cancel);
+                                }
+                            });
+                        } else if self.remove.is_none() && !busy && self.queue.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                if a.direct.is_some() && ui.button("刷新").clicked() {
+                                    action = Some(Action::Refresh(i));
+                                }
+                                if a.id.starts_with("local/") && ui.button("编辑").clicked() {
+                                    action = Some(Action::Edit(i));
+                                }
+                                if ui.button(if a.hidden { "显示" } else { "隐藏" }).clicked() {
+                                    action = Some(Action::Hidden(i));
+                                }
+                                if ui.button("删除").clicked() {
+                                    action = Some(Action::Remove(i));
+                                }
+                            });
                         }
-                    });
-                } else if self.remove.is_none() && !busy && self.queue.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        if a.direct.is_some() && ui.button("刷新").clicked() {
-                            action = Some(Action::Refresh(i));
-                        }
-                        if a.id.starts_with("local/") && ui.button("编辑").clicked() {
-                            action = Some(Action::Edit(i));
-                        }
-                        if ui.button(if a.hidden { "显示" } else { "隐藏" }).clicked() {
-                            action = Some(Action::Hidden(i));
-                        }
-                        if ui.button("删除").clicked() {
-                            action = Some(Action::Remove(i));
-                        }
-                    });
-                }
-            });
-            if !first && codex.is_none() && visible.is_empty() && !cx.query.is_empty() {
+                    }
+                },
+            );
+            if !first && codex.is_none() && visible.is_empty() {
                 muted(ui, "没有匹配的订阅");
             }
             if let Some(act) = action {

@@ -281,8 +281,9 @@ impl Insights {
         };
         Frame::new()
             .fill(ui.visuals().window_fill.lerp_to_gamma(ink, 0.09))
-            .inner_margin(18)
-            .corner_radius(16)
+            .stroke(ui.visuals().window_stroke)
+            .inner_margin(14)
+            .corner_radius(10)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(1.));
                 ui.horizontal_wrapped(|ui| {
@@ -598,6 +599,8 @@ impl Insights {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.by_service, false, "按服务器");
             ui.selectable_value(&mut self.by_service, true, "按业务");
+            ui.checkbox(&mut self.backup_issues, "只看需关注")
+                .on_hover_text("失败、待传或尚无书籍归档");
             quiet(
                 ui,
                 format!(
@@ -612,10 +615,16 @@ impl Insights {
         }
         let mut groups: BTreeMap<&str, Vec<&Backup>> = BTreeMap::new();
         for b in &r.backups {
+            if self.backup_issues && !b.failed && b.pending == 0 && !(b.empty && b.mode == "book") {
+                continue;
+            }
             groups
                 .entry(if self.by_service { &b.group } else { &b.host })
                 .or_default()
                 .push(b);
+        }
+        if groups.is_empty() && !r.backups.is_empty() {
+            quiet(ui, "没有符合筛选条件的备份。");
         }
         for (group, items) in groups {
             sub(
@@ -630,8 +639,11 @@ impl Insights {
                     items.len()
                 ),
             );
-            for b in items {
-                tile(ui, |ui| {
+            tile(ui, |ui| {
+                for (i, b) in items.into_iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
                     let status = if b.failed {
                         "失败"
                     } else if b.pending > 0 {
@@ -683,7 +695,6 @@ impl Insights {
                             ),
                         );
                     });
-                    ui.separator();
                     let steps = [
                         ("采集", b.collected_at),
                         ("上传", b.uploaded_at),
@@ -708,8 +719,8 @@ impl Insights {
                             }
                         });
                     }
-                });
-            }
+                }
+            });
         }
     }
     fn events(&self, ui: &mut Ui) {
@@ -717,24 +728,17 @@ impl Insights {
             quiet(ui, "尚未同步事件");
             return;
         };
-        for (heading, items) in [
-            (
-                "持续中",
-                s.events
-                    .iter()
-                    .rev()
-                    .filter(|e| e.active())
-                    .collect::<Vec<_>>(),
-            ),
-            ("最近恢复", self.cache.recovered.iter().collect()),
-        ] {
-            sub(ui, format!("{heading}  ·  {}", items.len()));
-            if items.is_empty() {
-                quiet(ui, "暂无记录")
-            }
-            for e in items {
-                let seconds = if e.active() { s.now + delta } else { e.at } - e.since;
-                tile(ui, |ui| {
+        let active: Vec<_> = s.events.iter().rev().filter(|e| e.active()).collect();
+        let recovered: Vec<_> = self.cache.recovered.iter().collect();
+        let list = |ui: &mut Ui, heading: &str, items: &[&Event]| {
+            tile(ui, |ui| {
+                sub(ui, format!("{heading}  ·  {}", items.len()));
+                if items.is_empty() {
+                    quiet(ui, "暂无记录");
+                }
+                for e in items {
+                    ui.separator();
+                    let seconds = if e.active() { s.now + delta } else { e.at } - e.since;
                     ui.colored_label(if e.active() { warn(ui) } else { accent(ui) }, e.title());
                     quiet(
                         ui,
@@ -749,13 +753,21 @@ impl Insights {
                             seconds.max(0) / 60
                         ),
                     );
-                });
-            }
+                }
+            });
+        };
+        if ui.available_width() >= 824. {
+            ui.columns(2, |cols| {
+                list(&mut cols[0], "持续中", &active);
+                list(&mut cols[1], "最近恢复", &recovered);
+            });
+        } else {
+            list(ui, "持续中", &active);
+            list(ui, "最近恢复", &recovered);
         }
     }
-    fn settings(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        let allowed = self.allows("ops");
-        let p = self.editing.get_or_insert_with(|| self.cache.prefs.clone());
+
+    fn reminders(ui: &mut Ui, p: &mut Prefs, allowed: bool) {
         tile(ui, |ui| {
             sub(ui, "巡检与提醒");
             ui.add_enabled_ui(allowed, |ui| {
@@ -769,6 +781,9 @@ impl Insights {
             });
             quiet(ui,"Litz 运行时在应用内提醒并请求系统关注。重要故障使用持续提醒，恢复消息使用普通提醒。退出应用后停止检查。");
         });
+    }
+
+    fn timing(ui: &mut Ui, p: &mut Prefs) {
         tile(ui, |ui| {
             sub(ui, "后台检查与静默");
             ui.horizontal_wrapped(|ui| {
@@ -804,6 +819,20 @@ impl Insights {
             }
             quiet(ui,"使用电脑本地时间，可跨午夜。两栏都留空即关闭。静默暂停全部提醒，预期离线只暂停断报提醒。");
         });
+    }
+
+    fn settings(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        let allowed = self.allows("ops");
+        let p = self.editing.get_or_insert_with(|| self.cache.prefs.clone());
+        if ui.available_width() >= 832. {
+            ui.columns(2, |cols| {
+                Self::reminders(&mut cols[0], p, allowed);
+                Self::timing(&mut cols[1], p);
+            });
+        } else {
+            Self::reminders(ui, p, allowed);
+            Self::timing(ui, p);
+        }
         let valid = p.valid() && (!p.enabled || allowed);
         if !p.valid() {
             error(
@@ -925,27 +954,38 @@ impl Insights {
                 }
             ),
         );
-        grid(ui, &s.containers, |ui, _, c| {
-            sub(ui, &c.name);
-            quiet(
-                ui,
-                format!(
-                    "{}  ·  {}",
-                    label(&c.state),
-                    c.health.as_deref().map(label).unwrap_or("未记录健康状态")
-                ),
-            );
-            row(ui, "CPU", value(c.cpu, "%"));
-            row(
-                ui,
-                "内存",
-                format!("{} / {}", size(c.memory), size(c.memory_limit)),
-            );
-            row(ui, "累计接收", size(c.rx));
-            row(ui, "累计发送", size(c.tx));
-            quiet(ui, "流量从容器启动时累计，多核 CPU 可超过 100%。");
-            row(ui, "重启次数", count(c.restarts));
-            row(ui, "启动时间", time(c.started_at));
-        });
+        records(
+            ui,
+            &s.containers,
+            |c| egui::Id::new(&c.name),
+            |ui, c, column| match column {
+                Column::Name => {
+                    sub(ui, &c.name);
+                    quiet(
+                        ui,
+                        format!(
+                            "{}  ·  {}",
+                            label(&c.state),
+                            c.health.as_deref().map(label).unwrap_or("未记录健康状态")
+                        ),
+                    );
+                }
+                Column::Usage => {
+                    row(ui, "CPU", value(c.cpu, "%"));
+                    row(
+                        ui,
+                        "内存",
+                        format!("{} / {}", size(c.memory), size(c.memory_limit)),
+                    );
+                    row(ui, "累计接收", size(c.rx));
+                    row(ui, "累计发送", size(c.tx));
+                    quiet(ui, "流量从容器启动时累计，多核 CPU 可超过 100%。");
+                }
+                Column::Manage => {
+                    row(ui, "重启次数", count(c.restarts));
+                    row(ui, "启动时间", time(c.started_at));
+                }
+            },
+        );
     }
 }

@@ -29,6 +29,7 @@ pub(super) struct Settings {
     login: Option<Result<Login, &'static str>>,
     clear: bool,
     reveal_startup: bool,
+    module_search: String,
 }
 
 impl Settings {
@@ -42,50 +43,76 @@ impl Settings {
 impl Shell {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui) {
         ui.heading("设置");
-        let narrow = ui.available_width() < 530.;
-        let fill = ui.visuals().window_fill;
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(ui.visuals().window_stroke)
-            .corner_radius(13)
-            .inner_margin(5)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.;
-                    if narrow {
-                        ui.spacing_mut().button_padding.x = 8.;
-                    }
-                    for (section, title) in [
-                        (Section::General, "常规"),
-                        (Section::Updates, "应用更新"),
-                        (Section::Modules, if narrow { "模块" } else { "模块与入口" }),
-                        (
-                            Section::Cards,
-                            if narrow {
-                                "工作台"
-                            } else {
-                                "工作台与统一小组件"
-                            },
-                        ),
-                        (
-                            Section::Keys,
-                            if narrow {
-                                "快捷键"
-                            } else {
-                                "快捷键与关于"
-                            },
-                        ),
-                    ] {
-                        if ui
-                            .selectable_value(&mut self.settings.section, section, title)
-                            .changed()
-                        {
-                            self.settings.login = None;
-                            self.settings.clear = false;
-                        }
-                    }
+        // Keep the section picker in view while a long settings group scrolls.
+        if ui.available_width() >= 786. && ui.available_height() >= 260. {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(172.);
+                    egui::Frame::new()
+                        .fill(ui.visuals().window_fill)
+                        .stroke(ui.visuals().window_stroke)
+                        .corner_radius(10)
+                        .inner_margin(6)
+                        .show(ui, |ui| {
+                            ui.with_layout(
+                                egui::Layout::top_down_justified(egui::Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.;
+                                    ui.spacing_mut().interact_size.y = 38.;
+                                    self.settings_sections(ui, false);
+                                },
+                            );
+                        });
                 });
+                ui.vertical(|ui| self.settings_body(ui));
             });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().button_padding.x = 8.;
+                let compact = ui.available_width() < 580.;
+                self.settings_sections(ui, compact);
+            });
+            self.settings_body(ui);
+        }
+    }
+
+    fn settings_sections(&mut self, ui: &mut Ui, compact: bool) {
+        for (section, title) in [
+            (Section::General, "常规"),
+            (Section::Updates, "应用更新"),
+            (
+                Section::Modules,
+                if compact { "模块" } else { "模块与入口" },
+            ),
+            (
+                Section::Cards,
+                if compact {
+                    "工作台"
+                } else {
+                    "工作台与小组件"
+                },
+            ),
+            (
+                Section::Keys,
+                if compact {
+                    "快捷键"
+                } else {
+                    "快捷键与关于"
+                },
+            ),
+        ] {
+            if ui
+                .selectable_value(&mut self.settings.section, section, title)
+                .changed()
+            {
+                self.settings.login = None;
+                self.settings.clear = false;
+            }
+        }
+    }
+
+    fn settings_body(&mut self, ui: &mut Ui) {
         let mut scroll = crate::scroll::vertical()
             .auto_shrink([false, false])
             .id_salt(("settings", self.settings.section as u8));
@@ -102,17 +129,20 @@ impl Shell {
     }
 
     fn general(&mut self, ui: &mut Ui) {
-        group(ui, "从服务器接入", |ui| {
-            #[cfg(windows)]
-            if !self.store.is_preview()
-                && crate::local_windows::has_enrollment()
-                && ui.button("接入手机和 Mac").clicked()
-                && !crate::local_windows::open_enrollment()
-            {
-                self.settings.setup.message = "无法打开接入工具，请检查本机安装。".into();
-            }
-            self.setup_ui(ui);
-        });
+        if ui.available_width() >= 908. {
+            ui.columns(2, |cols| {
+                self.startup_preferences(&mut cols[0]);
+                self.connection_preferences(&mut cols[0]);
+                self.appearance_preferences(&mut cols[1]);
+            });
+        } else {
+            self.startup_preferences(ui);
+            self.connection_preferences(ui);
+            self.appearance_preferences(ui);
+        }
+    }
+
+    fn startup_preferences(&mut self, ui: &mut Ui) {
         group(ui, "启动与登录", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("起始页面");
@@ -184,6 +214,58 @@ impl Shell {
                 );
             }
         });
+    }
+
+    fn connection_preferences(&mut self, ui: &mut Ui) {
+        group(ui, "从服务器接入", |ui| {
+            #[cfg(windows)]
+            if !self.store.is_preview()
+                && crate::local_windows::has_enrollment()
+                && ui.button("接入手机和 Mac").clicked()
+                && !crate::local_windows::open_enrollment()
+            {
+                self.settings.setup.message = "无法打开接入工具，请检查本机安装。".into();
+            }
+            self.setup_ui(ui);
+        });
+        group(ui, "本机与连接", |ui| {
+            ui.label("无需账户即可使用本机功能，连接和同步按需设置。每台设备需独立授权。");
+            ui.horizontal_wrapped(|ui| {
+                for (p, title) in [
+                    (Devices, "设备与巡检"),
+                    (
+                        Tools,
+                        if cfg!(windows) {
+                            "本机管理与配对"
+                        } else {
+                            "配对电脑助手"
+                        },
+                    ),
+                    (Sync, "同步与设备"),
+                    (Feeds, "RSS 订阅"),
+                ] {
+                    if p == Devices
+                        && ui
+                            .add_enabled(live(&self.store, p), egui::Button::new("巡检设置"))
+                            .clicked()
+                    {
+                        if let Some(d) = self.sessions.devices.as_mut() {
+                            d.ops_settings();
+                        }
+                        self.go(Devices);
+                    }
+                    if ui
+                        .add_enabled(live(&self.store, p), egui::Button::new(title))
+                        .clicked()
+                    {
+                        self.go(p);
+                    }
+                }
+            });
+        });
+    }
+
+    fn appearance_preferences(&mut self, ui: &mut Ui) {
         group(ui, "外观", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("主题");
@@ -226,41 +308,6 @@ impl Shell {
             }
             ui.separator();
             self.icon_picker(ui);
-        });
-        group(ui, "本机与连接", |ui| {
-            ui.label("无需账户即可使用本机功能，连接和同步按需设置。每台设备需独立授权。");
-            ui.horizontal_wrapped(|ui| {
-                for (p, title) in [
-                    (Devices, "设备与巡检"),
-                    (
-                        Tools,
-                        if cfg!(windows) {
-                            "本机管理与配对"
-                        } else {
-                            "配对电脑助手"
-                        },
-                    ),
-                    (Sync, "同步与设备"),
-                    (Feeds, "RSS 订阅"),
-                ] {
-                    if p == Devices
-                        && ui
-                            .add_enabled(live(&self.store, p), egui::Button::new("巡检设置"))
-                            .clicked()
-                    {
-                        if let Some(d) = self.sessions.devices.as_mut() {
-                            d.ops_settings();
-                        }
-                        self.go(Devices);
-                    }
-                    if ui
-                        .add_enabled(live(&self.store, p), egui::Button::new(title))
-                        .clicked()
-                    {
-                        self.go(p);
-                    }
-                }
-            });
         });
     }
 
@@ -328,18 +375,57 @@ impl Shell {
             ui.weak(
                 "停用会停止任务并隐藏入口和小组件，保留本机资料。已经送达服务的操作仍可能完成。",
             );
+            let width = ui.available_width().min(360.);
+            ui.horizontal_wrapped(|ui| {
+                crate::desktop_ui::search(
+                    ui,
+                    &mut self.settings.module_search,
+                    "查找模块或功能",
+                    width,
+                );
+                let enabled = MODULES.iter().filter(|&&p| live(&self.store, p)).count();
+                ui.weak(format!("已启用 {enabled} / {}", MODULES.len()));
+            });
+            let mut found = false;
             for p in MODULES {
+                if !p.matches(&self.settings.module_search) {
+                    continue;
+                }
+                found = true;
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
+                ui.push_id(p.id(), |ui| {
+                    let wide = ui.available_width() >= 498.;
                     let mut enabled = live(&self.store, p);
-                    if ui.checkbox(&mut enabled, p.title()).changed() {
-                        self.enable(p, enabled);
+                    let hint = RichText::new(p.hint()).size(14.).color(quiet(ui));
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui(egui::vec2(132., 34.), |ui| {
+                            ui.set_width(132.);
+                            if ui.checkbox(&mut enabled, p.title()).changed() {
+                                self.enable(p, enabled);
+                            }
+                        });
+                        if wide {
+                            let w = (ui.available_width() - 84.).max(1.);
+                            ui.allocate_ui(egui::vec2(w, 34.), |ui| {
+                                ui.add(egui::Label::new(hint.clone()).wrap());
+                            });
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(live(&self.store, p), egui::Button::new("打开"))
+                                .clicked()
+                            {
+                                self.go(p);
+                            }
+                        });
+                    });
+                    if !wide {
+                        ui.label(hint);
                     }
-                    if enabled && ui.small_button("打开").clicked() {
-                        self.go(p);
-                    }
-                    ui.label(RichText::new(p.hint()).size(14.).color(quiet(ui)));
                 });
+            }
+            if !found {
+                ui.weak("没有匹配的模块。试试功能名称或清空搜索。");
             }
         });
     }
@@ -438,6 +524,18 @@ impl Shell {
     }
 
     fn keys(&mut self, ui: &mut Ui) {
+        if ui.available_width() >= 780. {
+            ui.columns(2, |cols| {
+                self.keyboard_help(&mut cols[0]);
+                self.about(&mut cols[1]);
+            });
+        } else {
+            self.keyboard_help(ui);
+            self.about(ui);
+        }
+    }
+
+    fn keyboard_help(&self, ui: &mut Ui) {
         group(ui, "键盘导航", |ui| {
             for (key, action) in [
                 ("K", "搜索模块与内容"),
@@ -450,12 +548,24 @@ impl Shell {
                 (",", "设置"),
             ] {
                 ui.horizontal(|ui| {
-                    ui.monospace(format!("{MOD}{key}"));
+                    ui.allocate_ui(egui::vec2(92., 28.), |ui| {
+                        egui::Frame::new()
+                            .fill(ui.visuals().faint_bg_color)
+                            .stroke(ui.visuals().window_stroke)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.monospace(format!("{MOD}{key}"));
+                            });
+                    });
                     ui.label(action);
                 });
             }
             ui.label("Esc 或 Alt+← 返回，搜索时用方向键选择，回车打开。");
         });
+    }
+
+    fn about(&self, ui: &mut Ui) {
         group(ui, "关于 Litz", |ui| {
             ui.label(format!(
                 "Litz {}  ·  Rust / egui",
@@ -477,11 +587,11 @@ fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().window_stroke)
-        .corner_radius(16)
-        .inner_margin(if ui.available_width() < 540. { 13 } else { 18 })
+        .corner_radius(10)
+        .inner_margin(if ui.available_width() < 540. { 12 } else { 16 })
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).size(19.).strong().color(accent(ui)));
+            ui.set_width(ui.available_width().max(1.));
+            ui.label(RichText::new(title).size(18.).strong().color(accent(ui)));
             ui.add_space(3.);
             add(ui);
         });

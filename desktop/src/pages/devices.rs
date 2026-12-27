@@ -199,15 +199,11 @@ fn accent(ui: &Ui) -> Color32 {
 }
 
 fn tile(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
-    let bg = if ui.visuals().dark_mode {
-        ui.visuals().window_fill
-    } else {
-        Color32::WHITE
-    };
     egui::Frame::new()
-        .fill(bg)
-        .inner_margin(16)
-        .corner_radius(16)
+        .fill(ui.visuals().window_fill)
+        .stroke(ui.visuals().window_stroke)
+        .inner_margin(if ui.available_width() < 400. { 12 } else { 15 })
+        .corner_radius(10)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().max(1.0));
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -217,17 +213,84 @@ fn tile(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
     ui.add_space(6.);
 }
 
-// Preserve row-major tab order. Tiles wrap to a single column at narrow widths.
-fn grid<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, usize, &T)) {
-    let count = ((ui.available_width() + 10.) / 356.).floor().clamp(1., 3.) as usize;
-    let count = count.min(items.len().max(1));
-    for (row, chunk) in items.chunks(count).enumerate() {
-        ui.columns(count, |cols| {
-            for (col, (ui, item)) in cols.iter_mut().zip(chunk.iter()).enumerate() {
-                let i = row * count + col;
-                ui.push_id(i, |ui| tile(ui, |ui| draw(ui, i, item)));
+// Shell search takes precedence, so a result opened from the command palette
+// cannot be hidden by a previous page-local text search.
+fn filters(
+    ui: &mut Ui,
+    draft: &mut String,
+    global: &str,
+    hint: &str,
+    controls: impl FnOnce(&mut Ui),
+) -> String {
+    let width = ui.available_width().min(300.);
+    ui.horizontal_wrapped(|ui| {
+        if global.trim().is_empty() {
+            crate::desktop_ui::search(ui, draft, hint, width);
+        } else {
+            muted(ui, "使用顶部搜索条件");
+        }
+        controls(ui);
+    });
+    if global.trim().is_empty() {
+        draft.clone()
+    } else {
+        global.to_owned()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Column {
+    Name,
+    Usage,
+    Manage,
+}
+
+// Wide views align like-for-like fields across rows. The same controls stack
+// in the same keyboard order when the content area gets too narrow.
+fn records<T>(
+    ui: &mut Ui,
+    items: &[T],
+    identity: impl Fn(&T) -> egui::Id,
+    mut draw: impl FnMut(&mut Ui, &T, Column),
+) {
+    if items.is_empty() {
+        return;
+    }
+    let columns = [Column::Name, Column::Usage, Column::Manage];
+    if ui.available_width() >= 836. {
+        tile(ui, |ui| {
+            for (i, item) in items.iter().enumerate() {
+                if i != 0 {
+                    ui.separator();
+                }
+                ui.push_id(identity(item), |ui| {
+                    ui.columns(3, |cols| {
+                        for (col, section) in cols.iter_mut().zip(columns) {
+                            draw(col, item, section);
+                        }
+                    });
+                });
             }
         });
+    } else {
+        let count = if ui.available_width() >= 702. && items.len() > 1 {
+            2
+        } else {
+            1
+        };
+        for row in items.chunks(count) {
+            ui.columns(count, |cols| {
+                for (col, item) in cols.iter_mut().zip(row) {
+                    col.push_id(identity(item), |ui| {
+                        tile(ui, |ui| {
+                            for section in columns {
+                                draw(ui, item, section);
+                            }
+                        });
+                    });
+                }
+            });
+        }
     }
 }
 
@@ -436,7 +499,7 @@ fn page(ui: &mut Ui, id: impl std::hash::Hash, draw: impl FnOnce(&mut Ui)) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(10., 8.);
-            ui.spacing_mut().interact_size.y = 30.;
+            ui.spacing_mut().interact_size.y = 34.;
             draw(ui);
             ui.add_space(16.);
         });
@@ -667,10 +730,13 @@ impl Form {
                     }
                 },
             );
+            ui.strong("网关地址");
             field(ui, &mut self.address, "https://…  网关地址", 1024, false);
             if self.mode == Mode::Token {
+                ui.strong("只读令牌");
                 field(ui, &mut self.input, "43 位桌面只读令牌", 128, true);
             } else {
+                ui.strong("配对码");
                 private_field(
                     ui,
                     egui::TextEdit::multiline(&mut self.input)
@@ -749,6 +815,7 @@ pub struct Devices {
     last_upload: Option<i64>,
     meter: Meter,
     insights: Insights,
+    host_filters: monitor::Filters,
 }
 
 impl Devices {
@@ -882,6 +949,7 @@ impl Devices {
         }
         self.report = None;
         self.insights.clear(store);
+        self.host_filters.reset();
         self.revoked = true;
         self.read = None;
         store.remove(ON_OPEN);
@@ -938,6 +1006,7 @@ impl Devices {
                     cx.notice = Some("已登记，尚未上传本机负载".into());
                 } else {
                     self.insights.clear(cx.store);
+                    self.host_filters.reset();
                     self.read = Some(keys);
                     self.insights.restore(cx.store, self.read.as_ref());
                     if let Some(access) = access {
@@ -1063,7 +1132,10 @@ impl Devices {
         if self.pairing {
             return false;
         }
-        self.form.take().is_some() || self.forget.take().is_some() || self.insights.back()
+        self.form.take().is_some()
+            || self.forget.take().is_some()
+            || self.insights.back()
+            || self.host_filters.reset()
     }
 
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
@@ -1095,6 +1167,7 @@ impl Devices {
             self.auto_read = false;
             self.read = None;
             self.insights.clear(store);
+            self.host_filters.reset();
             self.report = None;
             self.revoked = false;
         }
@@ -1141,6 +1214,19 @@ impl Devices {
             });
             return;
         }
+        if ui.available_width() >= 776. {
+            ui.columns(2, |cols| {
+                self.read_connection(&mut cols[0], cx);
+                self.report_connection(&mut cols[1], cx);
+            });
+        } else {
+            self.read_connection(ui, cx);
+            ui.separator();
+            self.report_connection(ui, cx);
+        }
+    }
+
+    fn read_connection(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         ui.horizontal_wrapped(|ui| {
             sub(ui, "服务器只读监控");
             if self.read.is_some() {
@@ -1178,7 +1264,9 @@ impl Devices {
                 "在手机「连接 Mac 或 Windows」选择范围，生成电脑配对码。",
             );
         }
-        ui.separator();
+    }
+
+    fn report_connection(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         ui.horizontal_wrapped(|ui| {
             sub(ui, "向手机上报");
             if self.agent.is_none() && ui.button("登记这台电脑").clicked() {
@@ -1264,10 +1352,14 @@ impl Devices {
                 }
                 if self.form.is_none() && self.forget.is_none() {
                     ui.horizontal_wrapped(|ui| {
-                        if primary(ui, "飞牛网关") {
+                        self.insights.shortcuts(ui);
+                        if ui
+                            .button("飞牛网关")
+                            .on_hover_text("独立登录，查看线路与 Docker 容器")
+                            .clicked()
+                        {
                             self.nas = Some(nas::Panel::new(read_origin(cx.store)));
                         }
-                        muted(ui, "线路与 Docker 容器  ·  独立登录");
                     });
                 }
                 if self.work.is_some() {
@@ -1294,13 +1386,18 @@ impl Devices {
                     });
                 }
                 if show_dashboard {
-                    self.insights.shortcuts(ui);
                     self.insights.subpage(ui, cx, self.report.as_ref());
                     ui.add_enabled_ui(!self.uploading, |ui| {
                         self.meter.ui(ui, cx.store.dir(), cx.store.is_preview())
                     });
                     if let Some(report) = &self.report {
-                        if let Some(id) = monitor::dashboard(ui, cx, report, &self.insights) {
+                        if let Some(id) = monitor::dashboard(
+                            ui,
+                            cx,
+                            report,
+                            &self.insights,
+                            &mut self.host_filters,
+                        ) {
                             self.insights.go(View::Device(id));
                         }
                     }

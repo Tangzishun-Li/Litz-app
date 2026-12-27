@@ -53,7 +53,7 @@ pub(super) fn local_panel(ui: &mut Ui, preview: bool) -> bool {
     let description = "每 2 秒采集 CPU、内存、磁盘和网速，默认仅保留在本机。";
     Frame::new()
         .fill(plate)
-        .corner_radius(16)
+        .corner_radius(10)
         .inner_margin(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().max(1.));
@@ -101,22 +101,65 @@ fn contours(ui: &Ui, center: egui::Pos2, width: f32, ink: Color32) {
     }
 }
 
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Availability {
+    #[default]
+    All,
+    Online,
+    Unconfirmed,
+}
+
+#[derive(Default)]
+pub(super) struct Filters {
+    query: String,
+    availability: Availability,
+}
+
+impl Filters {
+    pub fn reset(&mut self) -> bool {
+        let active = !self.query.is_empty() || self.availability != Availability::All;
+        *self = Self::default();
+        active
+    }
+}
+
 pub(super) fn dashboard(
     ui: &mut Ui,
     cx: &mut Context<'_>,
     report: &Report,
     insights: &super::Insights,
+    filters: &mut Filters,
 ) -> Option<String> {
     let mut opened = None;
     let time = report.reference();
+    let query = super::filters(
+        ui,
+        &mut filters.query,
+        cx.query,
+        "查找设备名称",
+        |ui| {
+            ui.selectable_value(&mut filters.availability, Availability::All, "全部");
+            ui.selectable_value(&mut filters.availability, Availability::Online, "在线");
+            ui.selectable_value(
+                &mut filters.availability,
+                Availability::Unconfirmed,
+                "未确认在线",
+            );
+        },
+    );
     let visible: Vec<_> = report
         .nodes
         .iter()
-        .filter(|h| matched(cx.query, &h.name))
+        .filter(|h| matched(&query, &h.name))
+        .filter(|h| match filters.availability {
+            Availability::All => true,
+            Availability::Online => !report.cached && h.live(time),
+            Availability::Unconfirmed => report.cached || !h.live(time),
+        })
         .collect();
     let online = visible.iter().filter(|h| h.live(time)).count();
     ui.add_space(5.);
-    let wide = ui.available_width() >= 525.;
+    let wide = ui.available_width() >= 630.;
     let mut extras = |ui: &mut Ui| {
         if !report.subscriptions.is_empty()
             && cx.store.enabled("ai")
@@ -214,7 +257,8 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
     };
     let card = Frame::new()
         .fill(ui.visuals().window_fill)
-        .corner_radius(16)
+        .stroke(ui.visuals().window_stroke)
+        .corner_radius(10)
         .inner_margin(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().max(1.));
@@ -287,7 +331,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
     });
     if card.hovered() || card.has_focus() {
         ui.painter()
-            .rect_stroke(card.rect, 16, (1.5, accent(ui)), egui::StrokeKind::Inside);
+            .rect_stroke(card.rect, 10, (1.5, accent(ui)), egui::StrokeKind::Inside);
     }
     card.clicked()
 }
