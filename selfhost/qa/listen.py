@@ -165,7 +165,7 @@ def queue_roundtrip():
     assert phone("/music/status")["counts"]["waiting"]==1
     receive=receiver.receive
     with patch.object(receiver,"call",post), patch.object(receiver.client,"open",side_effect=download) as source, \
-         patch.object(receiver,"receive",side_effect=lambda item: receive(item,root/"library")):
+         patch.object(receiver,"receive",side_effect=lambda item, **kwargs: receive(item,root/"library", **kwargs)):
         token=receiver.enroll("nas",state,ticket["code"])
         assert receiver.cycle(token,state)==1
         try:
