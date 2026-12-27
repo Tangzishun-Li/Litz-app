@@ -258,6 +258,8 @@ impl Music {
             }
         }
         if refresh {
+            self.remote.pages.clear();
+            self.remote.page_loaded = None;
             self.art = Default::default();
             self.remote.selected = None;
             self.browse(self.remote.query.clone());

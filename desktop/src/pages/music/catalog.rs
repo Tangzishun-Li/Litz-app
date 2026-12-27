@@ -105,6 +105,7 @@ impl Results {
         online::Session::single(
             online::Access {
                 auth: Arc::new(auth),
+                connections: Default::default(),
                 scope: self.scope.clone(),
                 key: self.key.clone(),
                 catalog: true,
