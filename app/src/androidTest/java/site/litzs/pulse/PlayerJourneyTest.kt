@@ -246,12 +246,12 @@ class PlayerJourneyTest {
         ui.runOnIdle { LitzPlayer.adopt(c, d) }
         ui.onNodeWithTag("open-player").performClick()
         waitTag("player-cover")
-        fun select(label: String) {
+        fun select(choice: SemanticsMatcher) {
             ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
-            ui.waitUntil(10_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithText(label).performClick()
+            ui.waitUntil(10_000) { ui.onAllNodes(choice).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(choice).performClick()
         }
-        select("资料匹配")
+        select(hasContentDescription("比较版本"))
         ui.onNodeWithText("保留位置").assertIsDisplayed()
         ui.runOnIdle { LitzPlayer.seek(c, 119_500L) }
         ui.onNodeWithText("保留位置").assertIsNotEnabled()
@@ -271,7 +271,7 @@ class PlayerJourneyTest {
         assertEquals(live.currentId, restored.currentId)
         assertEquals(live.position, restored.position)
         assertEquals(live.shuffled, restored.shuffled)
-        select("核对版本")
+        select(hasText("核对版本"))
         ui.onNodeWithText("保留位置").assertDoesNotExist()
         ui.onNodeWithText("从头替换").performClick()
         assertEquals(0L, LitzPlayer.state.value.position)
@@ -300,11 +300,10 @@ class PlayerJourneyTest {
             waitTag("player-cover")
             fun switchTo(target: Track, playing: Boolean) {
                 ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
-                ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
+                ui.waitUntil(10_000) { ui.onAllNodesWithText("续播").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText("可选版本  1").assertIsDisplayed()
-                ui.onNodeWithText("资料匹配").performClick()
                 val before = LitzPlayer.state.value
-                ui.onNodeWithText("保留位置").assertIsEnabled().performClick()
+                ui.onNodeWithText("续播").assertIsEnabled().performClick()
                 until("replacement reaches the decoder with the original play intent") {
                     val live = LitzPlayer.state.value
                     live.track?.key == target.key && live.playing == playing &&

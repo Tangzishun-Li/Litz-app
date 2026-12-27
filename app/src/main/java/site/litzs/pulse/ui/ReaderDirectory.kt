@@ -66,7 +66,6 @@ internal fun ReaderDirectory(
         if (choices.isEmpty()) item {
             PanelBox {
                 Strong(if (shelf.directory.feeds.isEmpty()) "从订阅开始" else "没有匹配的来源", 19)
-                Small(if (shelf.directory.feeds.isEmpty()) "点右上角同步已有订阅，或到发现添加来源。" else "试试其他名称或分区。")
                 TextButton(add) { Text("找订阅") }
             }
         }
@@ -122,7 +121,7 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             finally { busy = false }
         }
     }
-    LibrarySheet(feed.title, close, "整个来源 · 已单独分区的文章保留原选择") {
+    LibrarySheet(feed.title, close) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Strong("分区", 16)
@@ -132,8 +131,6 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             Strong("采集与提醒", 16)
             ReaderIntervalRow("后台间隔", interval?.let(::readerInterval)
                 ?: "跟随默认 · " + readerInterval(original.minutes)) { editingInterval = true }
-            if (session.localOnly && interval == null)
-                Small("跟随默认时沿用来源的采集等级。按订阅单独设置后，等级只控制提醒方式。", lines = 4)
             ReaderSegments(ReaderPriority.entries.map { it.label }, rule.priority.ordinal) {
                 val priority = ReaderPriority.entries[it]
                 rule = rule.copy(priority = priority, notify = priority != ReaderPriority.Off && rule.notify)
@@ -145,12 +142,7 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
                 ReaderAlertTimes(rule, original.notify && (interval ?: original.minutes) > 0) { rule = it }
             }
             if (session.hasCompanion) PreferenceFlag("同步分区与频率到阅读助手", pushing) { pushing = it }
-            Small("紧急提醒可弹出横幅，普通提醒进入通知栏，轻量提醒静默显示。最终取决于系统通知渠道。", lines = 4)
-            Small(when {
-                pushing -> "将此源的分区和 " + rule.priority.minutes + " 分钟采集偏好发送至已配置的阅读助手。"
-                session.gateway -> "原网关的定时抓取仍由订阅维护管理。阅读提醒需在阅读设置中开启同步。"
-                else -> "通知取决于系统权限和当前阅读账号的同步设置，手机最快约 15 分钟更新一次。"
-            }, lines = 4)
+            if (pushing) Small("将此源的分区和 " + rule.priority.minutes + " 分钟采集偏好发送至已配置的阅读助手。", lines = 4)
             HorizontalDivider(color = Line)
             PreferenceFlag("优先显示已缓存的全文", rule.fullContent) {
                 rule = rule.copy(fullContent = it, browser = if (it) false else rule.browser)
@@ -158,22 +150,21 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             PreferenceFlag("点击文章时在浏览器打开", rule.browser) {
                 rule = rule.copy(browser = it, fullContent = if (it) false else rule.fullContent)
             }
-            Small("浏览器会访问原站。阅读器可自动补全短文，离线时保留订阅内容和已保存的全文。", lines = 3)
             HorizontalDivider(color = Line)
-            Shortcut(Mark.READ, "查看此来源的文章", "包括移到其他分区的内容", click = show)
-            Shortcut(Mark.REFRESH, "只同步这个源", "仅加载这个来源的文章", Tide, SoftSea) {
+            Shortcut(Mark.READ, "查看此来源的文章", click = show)
+            Shortcut(Mark.REFRESH, "只同步这个源", tint = Tide, fill = SoftSea) {
                 actions.fetch(RssQuery(feed = feed.id, limit = 12), 3)
                 close()
             }
             if (shelf.rows.any { it.entry.feed == feed.id }) {
-                Shortcut(Mark.CLOUD, "更新已有正文", "最近 100 篇，保留已读、星标、颜色和位置") {
+                Shortcut(Mark.CLOUD, "更新已有正文", "最近 100 篇") {
                     work {
                         val count = session.refreshBodies(feed.id)
                         status = if (count == 0) "最近的正文暂无变化" else "已更新 " + count + " 篇正文"
                     }
                 }
             }
-            if (session.editable) Shortcut(Mark.EDIT, "管理订阅", "改名、分组或取消订阅") { manage = true }
+            if (session.editable) Shortcut(Mark.EDIT, "管理订阅") { manage = true }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (status.isNotBlank()) Notice(status)

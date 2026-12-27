@@ -105,7 +105,7 @@ internal fun ReaderProfileEditor(shelf: ReaderShelf, fallback: String, actions: 
             catch (_: Exception) { error = true }
         }
     }
-    LibrarySheet("个人资料", close, "仅当前阅读账号，不改登录名") {
+    LibrarySheet("个人资料", close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ReaderAvatar(draft, fallback, 82.dp) { picker.launch("image/*") }
@@ -116,7 +116,6 @@ internal fun ReaderProfileEditor(shelf: ReaderShelf, fallback: String, actions: 
                 Modifier.fillMaxWidth(), label = { Text("昵称") }, singleLine = true)
             OutlinedTextField(draft.bio, { draft = draft.copy(bio = it.take(160)) },
                 Modifier.fillMaxWidth(), label = { Text("个人简介") }, minLines = 2, maxLines = 5)
-            Small("资料和头像保存在本机，不随订阅、设置或匿名诊断导出。")
             Button({
                 val profile = draft
                 actions.work { this.profile(profile) }
@@ -139,7 +138,7 @@ internal fun ReaderSettingsPage(
                     ReaderAvatar(shelf.profile, name, 54.dp, profile)
                     Column(Modifier.weight(1f)) {
                         Strong(shelf.profile.nickname.ifBlank { name }, 21, Panel)
-                        Small(shelf.profile.bio.ifBlank { "编辑昵称、头像和个人简介" }, Cloud)
+                        if (shelf.profile.bio.isNotBlank()) Small(shelf.profile.bio, Cloud)
                     }
                     Glyph(Mark.EDIT, Foam, 20.dp)
                 }
@@ -148,16 +147,16 @@ internal fun ReaderSettingsPage(
                     " 篇未读   ·   " + shelf.rows.count { it.entry.starred } + " 篇星标", Foam)
             }
         }
-        item { Shortcut(Mark.DEVICE, "阅读账号", "管理本地、FreshRSS、Google Reader 与 Fever 账号", click = accounts) }
-        item { Shortcut(Mark.CLOCK, "同步与提醒", "按订阅设置间隔、网络条件与通知", Tide, SoftSea, click = sync) }
+        item { Shortcut(Mark.DEVICE, "阅读账号", click = accounts) }
+        item { Shortcut(Mark.CLOCK, "同步与提醒", tint = Tide, fill = SoftSea, click = sync) }
         if (actions.session.writable && !actions.session.localOnly) item {
-            Shortcut(Mark.REFRESH, "待同步标记", "查看及选择性重试已读与星标", Copper, SoftOrange, click = outbox)
+            Shortcut(Mark.REFRESH, "待同步标记", tint = Copper, fill = SoftOrange, click = outbox)
         }
-        item { Shortcut(Mark.READ, "阅读偏好", "字号、纸色、列表、朗读和手势", Tide, SoftSea, click = style) }
-        item { Shortcut(Mark.HEART, "阅读喜好与简报", "只保留你主动记录的内容", Plum, SoftPlum, click = votes) }
-        item { Shortcut(Mark.FOLDER, "分区与提醒", "为每个来源选择分区和提醒方式", click = sources) }
-        item { Shortcut(Mark.WIDGET, "文章桌面卡", "与设置里的「桌面小组件」共用配置", Tide, SoftSea, click = cards) }
-        item { Shortcut(Mark.SEND, "数据与隐私", "设置 JSON、订阅 OPML 和匿名诊断", click = transfer) }
-        item { Small("Read You · Litz 0.16.2-litz.5 适配版。更新和开源许可在 Litz 的应用设置中查看。", lines = 3) }
+        item { Shortcut(Mark.READ, "阅读偏好", tint = Tide, fill = SoftSea, click = style) }
+        item { Shortcut(Mark.HEART, "阅读喜好与简报", tint = Plum, fill = SoftPlum, click = votes) }
+        item { Shortcut(Mark.FOLDER, "分区与提醒", click = sources) }
+        item { Shortcut(Mark.WIDGET, "文章桌面卡", tint = Tide, fill = SoftSea, click = cards) }
+        item { Shortcut(Mark.SEND, "数据与隐私", click = transfer) }
+        item { Small("Read You · Litz 0.16.2-litz.5 适配版") }
     }
 }
