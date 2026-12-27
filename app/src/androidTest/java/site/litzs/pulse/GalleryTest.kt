@@ -88,6 +88,7 @@ class GalleryTest {
         ui.onNodeWithTag("home-book").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithTag("home-book-action").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithTag("home-date").assertIsDisplayed()
+        ui.onNodeWithContentDescription("打开设置").assertDoesNotExist()
         ui.onNodeWithTag("home-radar").assertIsDisplayed()
         ui.onNodeWithTag("home-digest").assertIsDisplayed()
         ui.onAllNodesWithTag("home-follow-Bilibili").assertCountEquals(2)
@@ -391,9 +392,21 @@ class GalleryTest {
             if (screen == Destination.INTERESTS) {
                 ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("添加收藏").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithTag("interests-desk").assertIsDisplayed()
-                ui.onNodeWithText("兴趣馆").assertDoesNotExist()
+                ui.onNodeWithText("收藏夹").assertDoesNotExist()
+                ui.onNodeWithText("GitHub Stars").assertHasClickAction()
+                ui.onNodeWithText("按加星时间同步公开项目").assertDoesNotExist()
+                ui.onNodeWithText("从 GitHub 星标", substring = true).assertDoesNotExist()
+                ui.onNodeWithText("把项目、视频和笔记", substring = true).assertDoesNotExist()
             }
-            if (screen == Destination.BOOKS) ui.onNodeWithTag("shelf-header").assertIsDisplayed()
+            if (screen == Destination.BOOKS) {
+                ui.onNodeWithTag("shelf-header").assertIsDisplayed()
+                ui.onNodeWithText("本藏书", substring = true).assertDoesNotExist()
+            }
+            if (screen == Destination.LIBRARY) {
+                ui.onNodeWithContentDescription("模块管理").assertDoesNotExist()
+                ui.onNodeWithText("跨平台收藏", substring = true).assertDoesNotExist()
+            }
+            if (screen == Destination.SETTINGS) ui.onNodeWithText("Litz  ", substring = true).assertDoesNotExist()
             capture(name)
             if (preview != null) continue
             if (screen == Destination.TRAFFIC) ownedScreens(output, ::capture)

@@ -856,6 +856,24 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun emptyReaderTabWaitsForATapBeforeOpeningSecureAccounts() {
+        val noIndex: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> null }
+        ui.setContent {
+            ChajianTheme {
+                CompositionLocalProvider(LocalRssReader provides noIndex) {
+                    RssReaderHost(null, null, embedded = true) { error("Leaving the account page must preserve the tab") }
+                }
+            }
+        }
+        ui.waitUntil(12_000) { ui.onAllNodesWithText("阅读账号").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(isDialog()).assertDoesNotExist()
+        ui.onNodeWithText("阅读账号").assertIsDisplayed().performClick()
+        ui.onNodeWithContentDescription("返回订阅").assertIsDisplayed().performClick()
+        ui.waitForIdle()
+        ui.onNode(isDialog()).assertDoesNotExist()
+        ui.onNodeWithText("阅读账号").assertHasClickAction()
+    }
+
     @Test fun pairedPhoneWithoutCachedCapabilitiesStartsAtTheInbox() {
         val active = mutableStateOf(true)
         val phone = Pairing("https://test.invalid/pulse", "device-signature", "")

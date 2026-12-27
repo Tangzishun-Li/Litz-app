@@ -46,7 +46,7 @@ internal fun PreviewDesk(
             catalog.unavailable -> Small(
                 if (catalog.choices.isEmpty()) "暂时无法获取预览版，请检查网络后重试。"
                 else "查询失败，仍显示上一次的结果。请联网重试。", Copper, lines = 3)
-            !catalog.queried -> Small("音乐、阅读、兴趣馆和 RSS 分开试用。只在你点选时查询和下载。", lines = 4)
+            !catalog.queried -> Small("音乐、阅读、收藏夹和 RSS 分开试用。只在你点选时查询和下载。", lines = 4)
             catalog.choices.isEmpty() && !catalog.loading -> Small("当前没有已发布的模块预览包。")
         }
         catalog.choices.forEach { release ->

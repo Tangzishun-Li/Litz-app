@@ -102,9 +102,22 @@ private fun ReaderRoute(
         if (embedded) first() else ReaderWindow(close, secure = false, content = first)
         return
     }
+    // Swiping to an unconfigured tab must not put a modal over the whole rail.
+    // The credential form itself still belongs to a separate secure window.
+    val docked = embedded && start == ReaderStart.Inbox && Destination.READ_YOU in LocalDock.current
+    if (docked && !accounts && (remote == null || locked)) {
+        Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Badge(Mark.NOTE, Foam, Navy, 46.dp)
+                if (locked) Strong("阅读账号已锁定", 16)
+                Button({ accounts = true }) { Text("阅读账号") }
+            }
+        }
+        return
+    }
     if (accounts || remote == null || locked) {
         val back = {
-            if ((remote != null || inboxProfile != null) && accounts && !locked && start != ReaderStart.Accounts)
+            if (accounts && (docked || (!locked && start != ReaderStart.Accounts && (remote != null || inboxProfile != null))))
                 accounts = false else close()
         }
         ReaderWindow(back, secure = true) {

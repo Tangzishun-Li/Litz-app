@@ -63,7 +63,7 @@ internal object LibrarySettings {
             for((k,v) in c.getSharedPreferences(name,0).all) {
                 val supported=when(name){
                     "appearance"->k=="wenkai"
-                    "sections_v3"->k=="dock" || Part.entries.any{it != Part.BEECOUNT && it.name == k}
+                    "sections_v3"->k=="dock" || k==ModuleLayout.RING || Part.entries.any{it != Part.BEECOUNT && it.name == k}
                     "library_edition"->k=="rows"||k=="order"
                     "reader_settings"->k in setOf("font","spacing","paper","scroll","reverse") ||
                         k.matches(Regex("edition-(main|pdf|comic|[a-f0-9]{32})"))
@@ -99,7 +99,7 @@ internal object LibrarySettings {
         for(k in listOf("font","spacing","paper"))if(reader.has(k))style.putInt(k,reader.getInt(k))
         style.apply()
         styleKeys.forEach{(key,value)->ReadingStyle.load(c,key,value).save(c,key)}
-        if(parts.has("dock"))ModuleLayout.restore(c,parts.getString("dock"))
+        if(parts.has("dock"))ModuleLayout.restore(c,parts.getString("dock"),parts.optString(ModuleLayout.RING))
         // An older archive has a single RSS switch. Never infer a new opt-in from it.
         if (!parts.has(Part.READ_YOU.name) && !parts.optBoolean(Part.RSS.name, true) && Part.READ_YOU.enabled(c))
             Part.READ_YOU.change(c, false)

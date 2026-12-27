@@ -15,15 +15,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import kotlin.math.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -63,7 +59,7 @@ internal enum class Destination(
     OPS("巡检与备份", "site.litzs.pulse.OPEN_OPS", Part.DEVICES),
     OPS_BACKUP("备份中心", null, Part.DEVICES),
     OPS_SETTINGS("巡检设置", null, Part.DEVICES),
-    INTERESTS("兴趣馆", "site.litzs.pulse.OPEN_INTERESTS", Part.INTERESTS),
+    INTERESTS("收藏夹", "site.litzs.pulse.OPEN_INTERESTS", Part.INTERESTS),
     READ_YOU("RSS 阅读", "site.litzs.pulse.OPEN_READ_YOU", Part.READ_YOU),
     RSS_RESUME("继续读文章", null, Part.READ_YOU),
     BEECOUNT("蜜蜂记账", site.litzs.pulse.widget.BeeWidget.OPEN, Part.BEECOUNT);
@@ -79,78 +75,6 @@ internal fun Set<Part>.accessible(dest: Destination): Boolean =
         Destination.LIBRARY -> true
         else -> dest.part == null || dest.part in this
     }
-
-@Composable
-internal fun Dock(selected: Destination, open: (Destination) -> Unit) = Dock(selected, null, null, open)
-
-@Composable
-internal fun Dock(current: Destination, slide: TabMotion?, back: ReturnMotion?, open: (Destination) -> Unit) {
-    val roots = LocalDock.current
-    val from = roots.indexOf(current).coerceAtLeast(0)
-    val returning = back?.active == true
-    val target = if (returning) 0 else slide?.preview?.let { roots.indexOf(it) }?.takeIf { it >= 0 } ?: from
-    // No progress reads here. The marker and the two affected labels update independently.
-    val progress = remember(back, slide, returning) {
-        { (if (returning) back?.fraction else slide?.distance) ?: 0f }
-    }
-    val labelHeight = with(LocalDensity.current) { 17.sp.toDp().coerceAtLeast(17.dp) }
-    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
-        Surface(
-            modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().testTag("litz-dock"),
-            shape = RoundedCornerShape(26.dp), color = Panel, shadowElevation = 4.dp,
-        ) {
-            Row(Modifier.fillMaxWidth().padding(5.dp).height(41.dp + labelHeight).drawBehind {
-                val t = progress()
-                val logical = from + (target - from) * t
-                val position = if (layoutDirection == LayoutDirection.Rtl) roots.lastIndex - logical else logical
-                val cell = size.width / roots.size
-                val center = (position + .5f) * cell
-                val width = minOf(cell - 3.dp.toPx(), 124.dp.toPx()) * (1f + .36f * t * (1f - t))
-                val left = center - width / 2
-                val corner = CornerRadius(21.dp.toPx())
-                drawRoundRect(
-                    Brush.linearGradient(listOf(SoftSea, Color(0xffcceee5)), Offset(left, 0f), Offset(left + width, size.height)),
-                    Offset(left, 0f), Size(width, size.height), corner,
-                )
-                drawRoundRect(Tide.copy(alpha = .09f), Offset(left, 0f), Size(width, size.height), corner,
-                    style = Stroke(width = 1.dp.toPx()))
-            }) {
-                roots.forEachIndexed { index, dest ->
-                    val on = index == from
-                    val focus by remember(index, from, target, progress) {
-                        derivedStateOf {
-                            when {
-                                on && from == target -> 1f
-                                on -> 1f - progress()
-                                index == target -> progress()
-                                else -> 0f
-                            }
-                        }
-                    }
-                    val tint = lerp(Quiet, Tide, focus)
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().testTag("dock-" + dest.name).clip(RoundedCornerShape(20.dp))
-                            .semantics { selected = on }
-                            .clickable(role = Role.Tab) { if (!on) open(dest) },
-                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(Modifier.size(42.dp, 26.dp).graphicsLayer {
-                            scaleX = .96f + .11f * focus
-                            scaleY = scaleX
-                            translationY = -1.dp.toPx() * focus
-                        }, contentAlignment = Alignment.Center) {
-                            Glyph(dest.dockMark, tint, 23.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(if (dest == Destination.AI) "AI 订阅" else dest.dockName, fontSize = 12.sp, lineHeight = 17.sp,
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = tint, maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun PairingBanner(click: () -> Unit) {
@@ -299,7 +223,7 @@ internal fun HubTile(p: Part, g: Glimpse, modifier: Modifier = Modifier, click: 
 internal fun Shortcut(
     mark: Mark?,
     title: String,
-    sub: String,
+    sub: String = "",
     tint: Color = Lime,
     fill: Color = SoftBlue,
     trailing: String = "",
@@ -317,7 +241,7 @@ internal fun Shortcut(
         mark?.let { Badge(it, tint, fill) }
         Column(Modifier.weight(1f)) {
             Strong(title, 16)
-            Small(sub)
+            if (sub.isNotBlank()) Small(sub)
         }
         if (trailing.isNotBlank()) Strong(trailing, 16, tint)
         Glyph(Mark.NEXT, Quiet, 15.dp)
@@ -364,7 +288,6 @@ private fun LibraryReaderAccess(open: (Destination) -> Unit) {
             Badge(Mark.NOTE, Foam, Navy, 40.dp)
             Column(Modifier.weight(1f)) {
                 Strong("RSS 阅读", 17, Navy)
-                Small("最新文章 · 未读与星标", Tide, lines = 2)
             }
         }
         Row(Modifier.testTag(prefix + "resume-READ_YOU").clip(CircleShape).background(Panel)
@@ -403,11 +326,6 @@ internal fun Workspace(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (library) {
-            item {
-                Heading("工具组", "内容与工具  ·  未固定到底部的模块") {
-                    Tool(Mark.SETTINGS, "模块管理", Color.White, Navy) { open(Destination.MODULES) }
-                }
-            }
             if (Part.READ_YOU in enabled) item(key = "article-entry") { LibraryReaderAccess(open) }
         } else {
             item(key = "date") { HomeDate(Destination.LIBRARY !in docks, open) }
@@ -563,13 +481,10 @@ internal fun Workspace(
             item {
                 Shortcut(
                     Mark.RSS,
-                    if (library) "RSS 订阅" else "订阅维护",
-                    if (rss.at > 0)
-                        (rss.d.toString() + " 个分类  ·  " + rss.c + " 个源  ·  " + rss.b + " 异常")
-                    else "FreshRSS 与视频源",
-                    Copper,
-                    SoftOrange,
-                    if (rss.at > 0) rss.a.toString() + " 未读" else "",
+                    "RSS 订阅",
+                    tint = Copper,
+                    fill = SoftOrange,
+                    trailing = if (rss.at > 0 && rss.b > 0) "${rss.b} 异常" else "",
                 ) {
                     open(Destination.RSS)
                 }
@@ -590,9 +505,8 @@ internal fun Workspace(
                         }
                         Spacer(Modifier.height(15.dp))
                         Strong("服务健康", 17)
-                        Small(
-                            if (rss.services == 0) "查看服务状态"
-                            else rss.ready.toString() + " / " + rss.services + " 项就绪",
+                        if (rss.services > 0) Small(
+                            rss.ready.toString() + " / " + rss.services + " 项就绪",
                             if (rss.ready < rss.services) Copper else Tide,
                         )
                     }
@@ -609,26 +523,26 @@ internal fun Workspace(
                         }
                         Spacer(Modifier.height(15.dp))
                         Strong("视频订阅", 17)
-                        Small(
-                            if (rss.videoCount == 0) "添加频道" else rss.videoCount.toString() + " 个频道",
+                        if (rss.videoCount > 0) Small(
+                            rss.videoCount.toString() + " 个频道",
                             Lime,
                         )
                     }
                 }
             }
         if (library && Part.INTERESTS in active) item {
-            Shortcut(Mark.BOOKMARK, "兴趣馆", "跨平台收藏、开源项目与时光回顾", Plum, SoftPlum) {
+            Shortcut(Mark.BOOKMARK, "收藏夹", tint = Plum, fill = SoftPlum) {
                 open(Destination.INTERESTS)
             }
         }
         if (library && Part.BLOG in active) item {
-            Shortcut(Mark.EDIT,"博客工作室","写文章、修订草稿与发布",Tide,SoftSea) { open(Destination.BLOG) }
+            Shortcut(Mark.EDIT,"博客工作室", tint = Tide, fill = SoftSea) { open(Destination.BLOG) }
         }
         if(library){
             val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG,Part.INTERESTS,Part.READ_YOU,Part.TRAFFIC) }
             if(other.isNotEmpty()) item { Section("更多模块") }
-            items(other){p->Shortcut(p.mark,p.title,p.explanation){open(p.landing)}}
-            if(active.isEmpty()) item {Shortcut(Mark.SETTINGS,"管理模块","调整底部位置或启用其他模块"){open(Destination.MODULES)}}
+            items(other){p->Shortcut(p.mark,p.title){open(p.landing)}}
+            if(active.isEmpty()) item {Shortcut(Mark.SETTINGS,"管理模块"){open(Destination.MODULES)}}
         }
         if (!library && active.isEmpty())
             item { HomeLink(Mark.SETTINGS, "启用模块") { open(Destination.MODULES) } }

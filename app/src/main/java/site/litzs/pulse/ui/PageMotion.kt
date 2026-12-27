@@ -30,6 +30,15 @@ internal fun slideFrame(fraction: Float, side: Int, behind: Boolean): PageFrame 
 /** Side is physical motion. Tab order follows the layout direction. */
 internal fun adjacentTab(current: Int, side: Int, rtl: Boolean): Int = current + if (rtl) side else -side
 
+internal fun ringStep(current: Int, side: Int, rtl: Boolean, size: Int): Int =
+    Math.floorMod(adjacentTab(current, side, rtl), size)
+
+/** Shortest signed distance, including a tap across the join. */
+internal fun ringOffset(from: Int, to: Int, size: Int): Int {
+    val forward = Math.floorMod(to - from, size)
+    return if (forward > size / 2) forward - size else forward
+}
+
 internal fun commitTab(distance: Float, velocityDp: Float): Boolean =
     distance > .025f && (velocityDp > 780f || distance > .24f && velocityDp > -650f)
 

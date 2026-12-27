@@ -33,7 +33,7 @@ private val weekdayFormat = DateTimeFormatter.ofPattern("EEEE", Locale.SIMPLIFIE
 @Composable
 internal fun HomeDate(library: Boolean, open: (Destination) -> Unit) {
     val day = rememberCurrentDay()
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BoxWithConstraints(Modifier.testTag("home-date").weight(1f)) {
             val date = day.format(dateFormat)
@@ -58,7 +58,6 @@ internal fun HomeDate(library: Boolean, open: (Destination) -> Unit) {
                 if (LocalDensity.current.fontScale <= 1.24f) Strong("工具组", 15, Tide)
             }
         }
-        Tool(Mark.SETTINGS, "打开设置", Navy) { open(Destination.SETTINGS) }
     }
 }
 

@@ -192,7 +192,7 @@ internal fun BriefDesk(
             return
         }
         if (!Part.INTERESTS.enabled(c)) {
-            fail("兴趣馆已停用，本次未保存。")
+            fail("收藏夹已停用，本次未保存。")
             return
         }
         val target = if (save) BriefDisposition.SAVED else BriefDisposition.IGNORED
@@ -244,7 +244,7 @@ internal fun BriefDesk(
             return
         }
         if (!Part.INTERESTS.enabled(c)) {
-            fail("兴趣馆已停用，本次未保存。")
+            fail("收藏夹已停用，本次未保存。")
             return
         }
         busy = true
@@ -441,7 +441,7 @@ internal fun BriefDesk(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("默认显示全部原刊。本机精选最多 10 项，只在设备上计算，收藏或忽略后自动补位，可以撤销。")
-                    Text("项目评分保存在本机兴趣馆，可带入选题。打开题材反馈时用仓库名查询分类，确认发送后才会修改后续雷达偏好。")
+                    Text("项目评分保存在本机收藏夹，可带入选题。打开题材反馈时用仓库名查询分类，确认发送后才会修改后续雷达偏好。")
                     Text("插图沿用 RSS 阅读的图片开关。可按需加载，点开后双指缩放。")
                 }
             },
