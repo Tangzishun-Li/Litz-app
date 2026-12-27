@@ -38,6 +38,16 @@ class HomeEditionsTest {
         assertTrue(followOrder(rows).isEmpty())
     }
 
+    @Test fun reissuedNoonReportDoesNotReplaceLastNightsEveningReport() {
+        val news = HomeUpdates(today)
+        fun publish(id: String, edition: String, at: Long) =
+            news.article(target(id), "2026-12-31 · $edition", "GitHub 项目雷达", at, "article", "", radar = true)
+        publish("night", "晚间版", 21)
+        publish("correction", "晚间版", 22)
+        publish("noon", "午间版", 23)
+        assertEquals(target("correction"), news.snapshot().rows().single().target)
+    }
+
     @Test fun aNewCopyOfTodaysMailReplacesTheOldOneAndLeavesRoomForOneUnreadDay() {
         val news = HomeUpdates(today)
         fun mail(id: String, date: String, published: Long, unread: Boolean) =

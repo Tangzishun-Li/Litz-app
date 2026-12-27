@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -60,76 +61,82 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
     val scale=data.values.maxOf { it.maxOrNull() ?: 0L }.coerceAtLeast(60)
     var choosingPeriod by remember { mutableStateOf(false) }
     val weekStart = today.minusDays(6)
-    PanelBox(Modifier.testTag("home-activity"), pad=16) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                Row(Modifier.clip(RoundedCornerShape(12.dp)).testTag("activity-period")
-                    .clickable(role=Role.Button, onClickLabel="切换时段") { choosingPeriod = true }
-                    .heightIn(min=48.dp).padding(end=8.dp),
-                    verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Strong(if (weekly) "近七天" else "今日时光", 18, modifier=Modifier.weight(1f, fill=false), lines=2)
-                    Glyph(Mark.DOWN, Quiet, 17.dp)
-                }
-                DropdownMenu(expanded=choosingPeriod, onDismissRequest={ choosingPeriod=false }) {
-                    listOf(false, true).forEach { option ->
-                        DropdownMenuItem(text={
-                            Strong(if(option) "近七天" else "今天",16,if(weekly==option) Tide else Print)
-                        }, trailingIcon={ if(weekly==option) Glyph(Mark.DONE,Tide,20.dp,"已选择") },
-                            modifier=Modifier.testTag(if(option) "activity-week" else "activity-today"),
-                            onClick={ weekly=option; choosingPeriod=false })
-                    }
-                }
+    @Composable fun Period(modifier: Modifier) {
+        Box(modifier) {
+            Row(Modifier.clip(RoundedCornerShape(12.dp)).testTag("activity-period")
+                .clickable(role = Role.Button, onClickLabel = "切换时段") { choosingPeriod = true }
+                .heightIn(min = 48.dp).padding(horizontal = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Strong(if (weekly) "近七天" else "今日时光", 14, modifier = Modifier.weight(1f, fill = false), lines = 2)
+                Glyph(Mark.DOWN, Quiet, 14.dp)
             }
-            Row(Modifier.clip(RoundedCornerShape(16.dp)).heightIn(min=48.dp)
-                .clickable(role=Role.Button) { expanded = true }.padding(start=10.dp),
-                verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-                Strong("查看统计", 15, Tide)
-                Glyph(Mark.NEXT, Tide, 17.dp)
+            DropdownMenu(expanded = choosingPeriod, onDismissRequest = { choosingPeriod = false }) {
+                listOf(false, true).forEach { option ->
+                    DropdownMenuItem(text = {
+                        Strong(if (option) "近七天" else "今天", 16, if (weekly == option) Tide else Print)
+                    }, trailingIcon = { if (weekly == option) Glyph(Mark.DONE, Tide, 20.dp, "已选择") },
+                        modifier = Modifier.testTag(if (option) "activity-week" else "activity-today"),
+                        onClick = { weekly = option; choosingPeriod = false })
+                }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            parts.forEach { part ->
-                val reading=part==Part.READER
-                val label=if(reading)"阅读" else "听歌"
-                val tint=if(reading)Tide else Plum
-                val values=data.getValue(part)
-                val t=if(weekly)values.sum() else values.last()
-                val hours=t/3600
-                val time=when {
-                    hours>0 -> hours.toString()+" 小时 "+(t/60%60)+" 分"
-                    t in 1..59 -> "$t 秒"
-                    else -> (t/60).toString()+" 分钟"
-                }
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(17.dp))
-                    .background(if(reading)SoftSea else SoftPlum).clickable {
-                        open(if(reading)Destination.BOOKS else Destination.MUSIC)
-                    }.padding(horizontal=13.dp,vertical=12.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        Glyph(if(reading)Mark.READ else Mark.MUSIC,tint,17.dp)
-                        Strong(label,14,tint,Modifier.weight(1f))
-                        Glyph(Mark.NEXT,tint,13.dp)
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    Strong(time,if(hours>0)17 else 22,lines=2)
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth().height(28.dp).semantics {
-                        contentDescription=label+"近七天，从六天前到今天，"+values.joinToString("、") { "$it 秒" }
-                    },verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+    }
+    @Composable fun Statistics() {
+        Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { expanded = true }
+            .heightIn(min = 48.dp).padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Strong("查看统计", 13, Tide)
+            Glyph(Mark.NEXT, Tide, 14.dp)
+        }
+    }
+    @Composable fun RowScope.Times() {
+        parts.forEach { part ->
+            val reading = part == Part.READER
+            val label = if (reading) "阅读" else "听歌"
+            val tint = if (reading) Tide else Plum
+            val values = data.getValue(part)
+            val t = if (weekly) values.sum() else values.last()
+            val time = when {
+                t >= 3600 -> "${t / 3600}时${t / 60 % 60}分"
+                t in 1..59 -> "$t 秒"
+                else -> "${t / 60} 分钟"
+            }
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button) { open(if (reading) Destination.BOOKS else Destination.MUSIC) }
+                .heightIn(min = 52.dp).padding(horizontal = 5.dp),
+                verticalArrangement = Arrangement.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Strong(label, 12, tint)
+                    Row(Modifier.weight(1f).height(14.dp).semantics {
+                        contentDescription = label + "近七天，从" + weekStart + "到今天，" +
+                            values.joinToString("、") { "$it 秒" }
+                    }, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                         values.forEachIndexed { index, seconds ->
-                            val value by animateFloatAsState(seconds.toFloat()/scale,label="weekly usage")
-                            Box(Modifier.weight(1f).height((3+value*25).dp)
-                                .background(tint.copy(alpha=if(seconds==0L).14f else if(index==6||weekly).94f else .45f),
-                                    RoundedCornerShape(5.dp)))
+                            val value by animateFloatAsState(seconds.toFloat() / scale, label = "weekly usage")
+                            Box(Modifier.weight(1f).height((2 + value * 12).dp)
+                                .background(tint.copy(alpha = if (seconds == 0L) .14f else if (index == 6 || weekly) .94f
+                                    else .4f), RoundedCornerShape(2.dp)))
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween) {
-                        Small("${weekStart.monthValue}/${weekStart.dayOfMonth}",tint)
-                        Small("今天",tint)
-                    }
                 }
+                Strong(time, 13, lines = 2)
+            }
+        }
+    }
+    PanelBox(Modifier.testTag("home-activity"), pad = 5) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth / LocalDensity.current.fontScale < 300.dp) {
+                Column {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Period(Modifier.weight(1f))
+                        Statistics()
+                    }
+                    Row(Modifier.fillMaxWidth()) { Times() }
+                }
+            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Period(Modifier.width(88.dp))
+                Times()
+                Statistics()
             }
         }
     }

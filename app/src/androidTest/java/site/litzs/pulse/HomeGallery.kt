@@ -78,7 +78,7 @@ internal class HomeGallery(private val c: Context) {
         val now = System.currentTimeMillis() / 1000
         val feeds = listOf(
             Feed(1, "GitHub 项目雷达", "", 0, false),
-            Feed(2, "每日简报", "", 0, false),
+            Feed(2, "每日邮件汇总", "", 0, false),
             Feed(3, "Releases from studio/paper", "", 0, false),
             Feed(4, "海边放映室", "", 0, false, kind = "bili"),
             Feed(5, "Quiet Trails", "", 0, false, kind = "youtube"),
@@ -86,11 +86,14 @@ internal class HomeGallery(private val c: Context) {
             Feed(7, "Slow Studio", "", 0, false, kind = "youtube"),
         )
         fun story(feed: Long, title: String, link: String, minutes: Int, poster: Int? = null) =
-            RssEntry("sample-$minutes", feed, title, link, now - minutes * 60, "", feed % 2L == 0L, false,
+            RssEntry("sample-$minutes", feed, title, link, now - minutes * 60, "", minutes == 4 || minutes == 6 || feed > 2L && feed % 2L == 0L, false,
                 thumbnail = poster?.let { artwork(it) }, sourceIcon = poster?.let { artwork(it, icon = true) })
+        val today = java.time.LocalDate.now()
         val stories = listOf(
-            story(1, "每日 GitHub · 自托管的新工具", "", 4),
-            story(2, "每日摘要 · 从清晨到黄昏", "", 5),
+            story(1, "GitHub 项目雷达 · $today · 晚间版", "", 4),
+            story(1, "GitHub 项目雷达 · $today · 午间版", "", 7),
+            story(2, "每日邮件汇总 · $today · 从清晨到黄昏", "", 5),
+            story(2, "每日邮件汇总 · ${today.minusDays(1)} · 旧期", "", 6),
             story(3, "v2.1 书签与批注同步", "https://github.com/studio/paper/releases/tag/v2.1", 16),
             story(4, "沿海公路的最后一班车", "https://www.bilibili.com/video/BV0000000001", 8, 0),
             story(5, "在山里等一场流星雨", "https://www.youtube.com/watch?v=abc123_XYz0", 12, 1),

@@ -315,143 +315,41 @@ internal fun Workspace(
     val rss = if (library) rememberHighlight(Part.RSS) else Glimpse()
     val music = if (library) rememberHighlight(Part.MUSIC) else Glimpse()
     val book = rememberHighlight(Part.READER)
-    val subs = settings.visibleSubscriptions
     val news = rememberHomeUpdates(!library && visible)
     val visit = rememberHomeVisit(news, onUpdate)
     val alerts = if (!library && Part.DEVICES in active && !settings.localOnly)
         homeDeviceAlerts(settings) else emptyList()
-    LazyColumn(
-        Modifier.fillMaxSize().testTag(if (library) "library-list" else "home-list"),
-        contentPadding = screenPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val media = Part.MUSIC in active || Part.READER in active
+    val reminders = Part.TOOLS in active && settings.reminders.isNotEmpty()
+    val utilities = Part.AI in active || reminders
+    val omitted = if (Destination.LIBRARY in docks) emptyList() else
+        listOf(Part.RSS, Part.INTERESTS).filter { it in active && it.landing !in docks }
+    WorkspaceList(library) { height ->
+        // Budget the space left by the actual dock, system bars and split-screen window.
+        // A large font, extra notices or an expanded group may still scroll.
+        val reserved = 12 + (if (Destination.LIBRARY !in docks) 48 else 34) +
+            (if (media) 148 + 62 + 14 else 0) +
+            (if (omitted.isNotEmpty()) 63 else 0) +
+            (if (Part.READ_YOU !in active) 0 else if (news.any { it.daily }) 145 else 55) +
+            (if (utilities) 67 else 0) + alerts.size * 59 + 61
+        val room = height - reserved
         if (library) {
             if (Part.READ_YOU in enabled) item(key = "article-entry") { LibraryReaderAccess(open) }
         } else {
             item(key = "date") { HomeDate(Destination.LIBRARY !in docks, open) }
             if (Part.MUSIC in active || Part.READER in active) {
-                item(key = "listen-read") { ListenAndRead(active, book, open) }
+                item(key = "listen-read") { ListenAndRead(active, book, visible, open) }
             }
-            if (Destination.LIBRARY !in docks) {
-                val omitted = listOf(Part.RSS, Part.INTERESTS).filter { it in active && it.landing !in docks }
-                if (omitted.isNotEmpty()) item(key = "content-entry") { ContentAccess(omitted, open) }
-            }
+            if (omitted.isNotEmpty()) item(key = "content-entry") { ContentAccess(omitted, open) }
             if (Part.READ_YOU in active) item(key = "article-entry") { DailyReading(news, open, visit) }
-            if (news.any { !it.daily }) item(key = "following") { Following(news, visit) }
-        }
-        if (!library && Part.AI in active)
-            item {
-                val now = quotaDisplayTime(subs)
-                val failures = settings.quotaFailures
-                PanelBox(click = { open(Destination.AI) }, pad = 16) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Glyph(Mark.QUOTA, Tide, 22.dp)
-                        Strong("AI 订阅", modifier = Modifier.weight(1f))
-                        Glyph(Mark.NEXT, Quiet, 15.dp)
-                    }
-                    val single = subs.singleOrNull()
-                    val reading =
-                        single?.let { it.quotaReading(now, failed = it.id in failures) }
-                    val windows = reading?.windows.orEmpty()
-                    if (
-                        single != null && reading != null &&
-                            (windows.isNotEmpty() || reading.failed ||
-                                (reading.freshness != Freshness.Valid &&
-                                    single.id != AiProvider.QWEN.id && single.balance.isBlank()))
-                    ) {
-                        val failed = reading.failed
-                        val failureReason =
-                            settings.quotaProviderFailureReasons[single.id].orEmpty()
-                        val lastSample =
-                            single.measuredAt?.let { " · 上次采样 " + minuteTime(it) }.orEmpty()
-                        val note =
-                            when {
-                                failed ->
-                                    "最近同步失败" +
-                                        (if (failureReason.isNotBlank()) " · $failureReason" else "") +
-                                        lastSample +
-                                        (if (reading.freshness != Freshness.Valid)
-                                            " · " + reading.reason()
-                                        else "")
-                                reading.freshness != Freshness.Valid ->
-                                    (if (reading.freshness == Freshness.Stale) "额度采样已过期"
-                                    else "暂无有效读数") +
-                                        lastSample + " · " + reading.reason()
-                                else -> null
-                            }
-                        if (note != null) {
-                            Small(
-                                note,
-                                if (failed || reading.freshness == Freshness.Stale) Copper else Quiet,
-                                Modifier.padding(top = 6.dp),
-                            )
-                        }
-                        windows.take(2).forEachIndexed { i, window ->
-                            val color = if (failed) Quiet else if (i == 0) Lime else Tide
-                            Row(
-                                Modifier.padding(top = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(Modifier.size(59.dp), contentAlignment = Alignment.Center) {
-                                    Canvas(Modifier.matchParentSize()) {
-                                        val d =
-                                            androidx.compose.ui.graphics.drawscope.Stroke(
-                                                5.dp.toPx(),
-                                                cap = StrokeCap.Round,
-                                            )
-                                        val sz =
-                                            Size(
-                                                size.width - 6.dp.toPx(),
-                                                size.height - 6.dp.toPx(),
-                                            )
-                                        drawArc(
-                                            Line,
-                                            -90f,
-                                            360f,
-                                            false,
-                                            Offset(3.dp.toPx(), 3.dp.toPx()),
-                                            sz,
-                                            style = d,
-                                        )
-                                        drawArc(
-                                            color,
-                                            -90f,
-                                            3.6f * window.remaining.toFloat(),
-                                            false,
-                                            Offset(3.dp.toPx(), 3.dp.toPx()),
-                                            sz,
-                                            style = d,
-                                        )
-                                    }
-                                    Strong(quotaPercent(window.remaining), 14, color)
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Strong(single.name + "  ·  " + quotaPeriod(window.label), 15)
-                                    Small(
-                                        listOfNotNull(
-                                            window.resetsAt?.let { resetHint(it, now) },
-                                            (if (failed) "上次采样 " else "采样于 ") +
-                                                minuteTime(single.measuredAt),
-                                        ).joinToString(" · "),
-                                        lines = 2,
-                                    )
-                                }
-                            }
-                        }
-                    } else if (subs.isNotEmpty()) {
-                        SubscriptionPages(subs, now, failures, settings.quotaProviderFailureReasons)
-                    }
-                }
+            if (news.any { !it.daily }) item(key = "following") { Following(news, visit, room) }
+            if (utilities) item(key = "utilities") {
+                HomeUtilities(settings, Part.AI in active, reminders, open)
             }
-        if (!library && Part.TOOLS in active && settings.reminders.isNotEmpty())
-            item(key = "reminders") { HomeReminders(settings.reminders) { open(Destination.TOOLS) } }
+        }
         if (!library && alerts.isNotEmpty())
             item(key = "device-alerts") { DeviceAlerts(alerts, open) }
-        if (!library && (Part.MUSIC in active || Part.READER in active))
+        if (!library && media)
             item(key = "activity") { ActivityTimeCard(open) }
         if (library && Part.TRAFFIC in active) item { TrafficEntry { open(Destination.TRAFFIC) } }
         if (library && active.any { it == Part.READER || it == Part.MUSIC }) {
@@ -550,6 +448,119 @@ internal fun Workspace(
                 it in listOf(Part.MUSIC, Part.READER, Part.READ_YOU, Part.AI)
             } && news.isEmpty() && alerts.isEmpty() && Destination.LIBRARY in docks)
             item { HomeLink(Mark.LIBRARY, "工具组") { open(Destination.LIBRARY) } }
+    }
+}
+
+@Composable
+private fun WorkspaceList(library: Boolean, content: LazyListScope.(Int) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val height = maxHeight.value.toInt()
+        LazyColumn(
+            Modifier.fillMaxSize().testTag(if (library) "library-list" else "home-list"),
+            contentPadding = if (library) screenPadding else PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (library) 12.dp else 7.dp),
+        ) { content(height) }
+    }
+}
+
+@Composable
+internal fun QuotaDetail(settings: SettingsState, now: Long, open: () -> Unit) {
+    val subs = settings.visibleSubscriptions
+    val failures = settings.quotaFailures
+    PanelBox(click = open, pad = 12) {
+        val single = subs.singleOrNull()
+        val reading =
+            single?.let { it.quotaReading(now, failed = it.id in failures) }
+        val windows = reading?.windows.orEmpty()
+        if (
+            single != null && reading != null &&
+                (windows.isNotEmpty() || reading.failed ||
+                    (reading.freshness != Freshness.Valid &&
+                        single.id != AiProvider.QWEN.id && single.balance.isBlank()))
+        ) {
+            val failed = reading.failed
+            val failureReason =
+                settings.quotaProviderFailureReasons[single.id].orEmpty()
+            val lastSample =
+                single.measuredAt?.let { " · 上次采样 " + minuteTime(it) }.orEmpty()
+            val note =
+                when {
+                    failed ->
+                        "最近同步失败" +
+                            (if (failureReason.isNotBlank()) " · $failureReason" else "") +
+                            lastSample +
+                            (if (reading.freshness != Freshness.Valid)
+                                " · " + reading.reason()
+                            else "")
+                    reading.freshness != Freshness.Valid ->
+                        (if (reading.freshness == Freshness.Stale) "额度采样已过期"
+                        else "暂无有效读数") +
+                            lastSample + " · " + reading.reason()
+                    else -> null
+                }
+            if (note != null) {
+                Small(
+                    note,
+                    if (failed || reading.freshness == Freshness.Stale) Copper else Quiet,
+                    Modifier.padding(top = 6.dp),
+                )
+            }
+            windows.take(2).forEachIndexed { i, window ->
+                val color = if (failed) Quiet else if (i == 0) Lime else Tide
+                Row(
+                    Modifier.padding(top = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.size(59.dp), contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.matchParentSize()) {
+                            val d =
+                                androidx.compose.ui.graphics.drawscope.Stroke(
+                                    5.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                            val sz =
+                                Size(
+                                    size.width - 6.dp.toPx(),
+                                    size.height - 6.dp.toPx(),
+                                )
+                            drawArc(
+                                Line,
+                                -90f,
+                                360f,
+                                false,
+                                Offset(3.dp.toPx(), 3.dp.toPx()),
+                                sz,
+                                style = d,
+                            )
+                            drawArc(
+                                color,
+                                -90f,
+                                3.6f * window.remaining.toFloat(),
+                                false,
+                                Offset(3.dp.toPx(), 3.dp.toPx()),
+                                sz,
+                                style = d,
+                            )
+                        }
+                        Strong(quotaPercent(window.remaining), 14, color)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Strong(single.name + "  ·  " + quotaPeriod(window.label), 15)
+                        Small(
+                            listOfNotNull(
+                                window.resetsAt?.let { resetHint(it, now) },
+                                (if (failed) "上次采样 " else "采样于 ") +
+                                    minuteTime(single.measuredAt),
+                            ).joinToString(" · "),
+                            lines = 2,
+                        )
+                    }
+                }
+            }
+        } else if (subs.isNotEmpty()) {
+            SubscriptionPages(subs, now, failures, settings.quotaProviderFailureReasons)
+        }
     }
 }
 

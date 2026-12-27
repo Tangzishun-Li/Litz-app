@@ -50,8 +50,8 @@ internal fun homeEditions(
 ): List<HomeEdition> {
     if (kind != HomeUpdateKind.Radar && kind != HomeUpdateKind.Digest) return emptyList()
     return items.asSequence().filter { it.kind == kind }.map { Issue(it, zone) }
-        .sortedWith(compareByDescending<Issue> { it.day }.thenByDescending { it.item.published }
-            .thenByDescending { it.period == "晚间" })
+        .sortedWith(compareByDescending<Issue> { it.day }
+            .thenByDescending { it.period == "晚间" }.thenByDescending { it.item.published })
         .distinctBy { it.item.target }
         .distinctBy { it.day to it.period }
         .filterIndexed { index, issue ->
