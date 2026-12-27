@@ -56,6 +56,30 @@ class PlayerJourneyTest {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
+    private fun stopWithLateNotification(service: LitzPlaybackService) {
+        driver.runOnMainSync {
+            val before = LitzPlayer.state.value
+            val player = service.sessions.single().player
+            assertFalse(player.currentTimeline.isEmpty)
+            LitzPlayer.stop(c)
+            // Exercise a pending Media3 refresh and a redundant stop in the same main-loop turn.
+            service.triggerNotificationUpdate()
+            LitzPlayer.stop(c)
+            assertTrue(player.currentTimeline.isEmpty)
+            assertFalse(player.playWhenReady)
+            assertNull(LitzPlayer.service)
+            assertFalse(LitzPlayer.state.value.playing)
+            assertEquals(before.ids, LitzPlayer.state.value.ids)
+            assertEquals(before.currentId, LitzPlayer.state.value.currentId)
+            assertEquals(before.position, LitzPlayer.state.value.position)
+        }
+        val manager = c.getSystemService(android.app.NotificationManager::class.java)
+        until("the stopped session removes its media notification") {
+            manager.activeNotifications.none {
+                it.packageName == c.packageName && it.id == DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
+            }
+        }
+    }
     private fun uri(f: File) = FileProvider.getUriForFile(c, c.packageName + ".install", f).toString()
 
     @Before fun setup() {
@@ -252,6 +276,7 @@ class PlayerJourneyTest {
             until("seek on the paused recording") { LitzPlayer.state.value.position in 66_900L..67_100L }
             switchTo(first, playing = false)
             assertTrue(LitzPlayer.state.value.position in 66_900L..67_100L)
+            stopWithLateNotification(service)
         } finally {
             driver.runOnMainSync { LitzPlayer.stop(c, true) }
             copy.delete()
@@ -916,5 +941,20 @@ class PlayerJourneyTest {
         assertEquals(android.app.Notification.CATEGORY_TRANSPORT, posted.category)
         val actions = requireNotNull(posted.actions)
         assertTrue("real media controls must remain", actions.isNotEmpty())
+        val service = requireNotNull(LitzPlayer.service)
+        val occurrence = LitzPlayer.state.value.currentId
+        stopWithLateNotification(service)
+        driver.runOnMainSync { LitzPlayer.toggle(c) }
+        until("explicit resume restores a single foreground notification for the same occurrence") {
+            val live = LitzPlayer.state.value
+            val notification = manager.activeNotifications.singleOrNull { matches(it) }?.notification
+            live.playing && live.currentId == occurrence && notification != null &&
+                (notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE) != 0
+        }
+        ui.runOnIdle {
+            val restarted = requireNotNull(LitzPlayer.service)
+            assertNotSame(service, restarted)
+            assertEquals(1, restarted.sessions.size)
+        }
     }
 }
