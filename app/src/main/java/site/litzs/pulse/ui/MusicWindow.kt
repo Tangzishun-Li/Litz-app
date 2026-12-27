@@ -222,6 +222,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
     val window = owner ?: rememberSaveable(saver = MusicWindow.saver) { MusicWindow() }
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     val song = deck.track ?: return
+    val hidden = rememberSongHidden()
     if (owner == null && (window.hidden || deck.dismissed)) {
         PlaybackHandle(deck.dismissed) { window.reveal(); LitzPlayer.showPlayer(c) }
         return
@@ -285,10 +286,13 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                         scaleX = 1f + 2f * fraction
                         scaleY = scaleX
                         alpha = window.coverAlpha
-                    }) { key(song.key) { Cover(song, 44.dp) } }
+                    }) {
+                        if (hidden) Vinyl(Modifier.size(44.dp))
+                        else key(song.key) { Cover(song, 44.dp) }
+                    }
                 }
                 Column(Modifier.weight(1f).testTag("player-strip-meta")) {
-                    Strong(song.name, 15, Color.White)
+                    Strong(if (hidden) "音乐" else song.name, 15, Color.White)
                     val hint = when {
                         held && tucked >= .78f -> "松开隐藏"
                         held && tucked > 0f -> "下拉隐藏"
@@ -304,6 +308,9 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                     val artist = song.artist.ifBlank { song.provider }
                     if (hint != null) {
                         Small(hint, tone, lines = 1)
+                    } else if (hidden) {
+                        Small(clockText(deck.position) + " / " + clockText(deck.duration), tone,
+                            Modifier.testTag("player-strip-time"), lines = 1)
                     } else if (width > 354.dp && density.fontScale < 1.2f) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Small(artist, tone, Modifier.weight(1f, fill = false), lines = 1)
