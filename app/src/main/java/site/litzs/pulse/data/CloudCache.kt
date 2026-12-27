@@ -53,6 +53,18 @@ internal class CloudCache(
         return session + "/" + ticket
     }
 
+    // A rotation can restore a personal card only from the same in-memory
+    // account generation. Never put playlist IDs, titles or shared URLs in a Bundle.
+    fun cardMarker(card: AccountCard?): String? {
+        if (card?.key == null || !active() || changing || catalog.value?.includes(card) != true) return null
+        return site.litzs.pulse.reader.digest(session + "/" + epoch + "/" + card.key)
+    }
+
+    fun restoreCard(marker: String): AccountCard? {
+        val index = catalog.value ?: return null
+        return index.cards.asSequence().map(index::card).firstOrNull { cardMarker(it) == marker }
+    }
+
     fun time() = now()
     fun fresh(stamp: Long, window: Long = 60_000L) = stamp > 0 && time() - stamp in 0L until window
     fun ticket() = epoch.also { verify(it) }

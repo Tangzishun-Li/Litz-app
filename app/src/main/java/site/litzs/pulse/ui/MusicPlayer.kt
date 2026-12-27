@@ -231,7 +231,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val lyricState = key(deck.currentId) { rememberSaveableStateHolder() }
     var focusWords by rememberSaveable { mutableStateOf(false) }
     var versions by remember(deck.currentId) { mutableStateOf(false) }
-    var details by remember(deck.currentId) { mutableStateOf(false) }
+    var details by key(deck.currentId) { rememberSaveable { mutableStateOf(false) } }
     val favorite = rememberCloudFavorite(pairing, t)
     var options by remember(deck.currentId, page) { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
@@ -289,7 +289,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                 fun select(action: () -> Unit) { options = false; action() }
                 OptionGroup {
                     PlayerOption(Mark.NOTE, "歌曲详情与离线") { select { details = true } }
-                    PlayerOption(Mark.SEARCH, "查找其他版本") { select { versions = true } }
+                    PlayerOption(Mark.SEARCH, "切换音源") { select { versions = true } }
                 }
                 OptionGroup {
                     if (LitzPlayer.service != null) PlayerOption(Mark.CLOCK, "定时停止") { select { timer = true } }

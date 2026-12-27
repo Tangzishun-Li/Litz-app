@@ -314,7 +314,7 @@ def cycle(token, state=STATE):
             if exc.code != 409:
                 raise
         pending.unlink()
-    # The phone must explicitly request each scan. There is no automatic scan at startup.
+    # The gateway issues a scan for an explicit request or an authorized playlist.
     consent = os.environ.get("PULSE_ALLOW_MANUAL_INDEX", "1") == "1"
     capabilities = {"catalog": consent, "audio": "v1", "formats": ["mp3"], "max_bytes": ACCOUNT_LIMIT}
     if companions is not None:

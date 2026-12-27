@@ -122,7 +122,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                     AlertRecordStore.read(
                         c, AlertKind.RSS, who,
                         Part.READ_YOU.enabled(c) && currentOwner == who,
-                    )
+                    ).map { it.copy(source = BriefSource.displayTitle(it.source)) }
                 },
                 title = "RSS 提醒记录",
                 testTag = "rss-alert-records",

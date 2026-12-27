@@ -145,8 +145,6 @@ private fun ArticleDetail(feed: Feed, row: RssEntry, back: () -> Unit) {
                             lineHeight = 31.sp)
                     }
                 }
-                Spacer(Modifier.height(28.dp))
-                Small("内容来自 FreshRSS 已收录的订阅，可能仅含节选。可回到常用阅读器查看原文。", lines = 4)
             }
         }
     }

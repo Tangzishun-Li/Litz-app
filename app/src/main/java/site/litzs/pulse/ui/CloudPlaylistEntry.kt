@@ -7,6 +7,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,7 +54,7 @@ internal fun CloudPlaylistEntry(
     val auth = remember(pairing, revision, account) {
         if (account == null) NeteaseLink.paired(c, pairing) else null
     }
-    key(api, revision) {
+    key(api.cache, revision) {
         CloudPlaylistBrowser(api, close, search = { publicSearch = true }, link = auth, likesFirst = likesFirst,
             queued = { keys -> InboxMonitor.submitted(c, pairing, keys) }, play = play)
     }
@@ -77,12 +79,15 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
     val catalog by api.cache.catalog.collectAsState()
     val index = catalog?.cards.orEmpty()
     var refresh by remember { mutableIntStateOf(0) }
-    var card by remember { mutableStateOf<AccountCard?>(null) }
+    val cardSaver = remember(api.cache) {
+        Saver<AccountCard?, String>(save = { api.cache.cardMarker(it) }, restore = api.cache::restoreCard)
+    }
+    var card by rememberSaveable(stateSaver = cardSaver) { mutableStateOf<AccountCard?>(null) }
     var shared by remember { mutableStateOf(false) }
     var share by remember { mutableStateOf("") }
     var help by remember { mutableStateOf(false) }
-    var direct by remember { mutableStateOf(likesFirst) }
-    var openedDirectly by remember { mutableStateOf(false) }
+    var direct by remember { mutableStateOf(likesFirst && card == null) }
+    var openedDirectly by rememberSaveable { mutableStateOf(false) }
     var submitted by remember(catalog?.scope, catalog?.heart) { mutableStateOf(emptySet<String>()) }
     var loading by remember { mutableStateOf(true) }
     var issue by remember { mutableStateOf("") }
@@ -173,7 +178,7 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
         if (note.isNotEmpty()) Notice(note)
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (current != null) {
-            key(current) {
+            key(current.key, current.scope, current.publicId) {
                 CloudSongs(api, current, play, submitted, working, ::enqueue,
                     current.key != null && current.key == catalog?.heart, reloadSongs,
                     repaired = { keys ->

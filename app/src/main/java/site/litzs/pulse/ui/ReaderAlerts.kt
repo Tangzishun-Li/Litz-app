@@ -70,7 +70,6 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
         }
         if (times.size < 6) TextButton({ edit = -1 }) { Text("添加提醒时刻") }
         if (!precise && Build.VERSION.SDK_INT >= 31) {
-            Small("系统可能推迟息屏通知。允许「闹钟和提醒」后可更准时，联网同步仍受省电设置影响。", lines = 4)
             TextButton({
                 context.openAlertSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                     Uri.parse("package:" + context.packageName)))

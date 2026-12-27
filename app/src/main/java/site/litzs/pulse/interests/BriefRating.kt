@@ -76,7 +76,6 @@ internal fun ProjectRating(repo: String, initial: Int?, busy: Boolean, canPlan: 
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PanelBox(color = SoftSea, pad = 14) {
                 Strong(score?.let { "$it / 10 分" } ?: "你对这个项目有多感兴趣？", 18, Tide, lines = 3)
-                Small("保存在当前收藏夹的加密空间。想调整以后推送的题材，可回到原刊点「题材反馈」。", lines = 5)
             }
             RatingScale(score, !busy) { score = it }
             Button({ save(score, false) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -84,7 +83,6 @@ internal fun ProjectRating(repo: String, initial: Int?, busy: Boolean, canPlan: 
             if (canPlan) {
                 OutlinedButton({ save(score, true) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .testTag("brief-score-plan"), enabled = !busy && score != null) { Text("带评分加入选题") }
-                Small("新选题将填入项目评分。若已有同名选题，会先打开原记录，保留已有内容。", lines = 4)
             }
             if (initial != null) TextButton({ save(null, false) }, enabled = !busy) { Text("清除本机评分") }
         }
@@ -354,7 +352,6 @@ internal fun TopicFeedback(repo: String, client: RadarFeedback, current: () -> B
                         request != null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         receipt.isNotEmpty() -> {
                             Strong(receipt, 17, Tide, Modifier.testTag("brief-confirmed"), lines = 5)
-                            Text("用于后续选题，已排好的内容保持原样。", color = Quiet)
                             Button(close, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("完成") }
                         }
                         else -> {

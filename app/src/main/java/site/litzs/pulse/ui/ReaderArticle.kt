@@ -395,7 +395,7 @@ private fun ReaderGuide(
     val matches by produceState<List<Pair<Int, String>>>(emptyList(), blocks, query) {
         value = withContext(Dispatchers.Default) { readerMatches(blocks, query) }
     }
-    LibrarySheet("目录与查找", close, "当前进度 " + percent + "% · 仅在本篇查找") {
+    LibrarySheet("目录与查找", close, "当前进度 " + percent + "%") {
         val keyboard = LocalSoftwareKeyboardController.current
         val focus = LocalFocusManager.current
         fun navigate(index: Int) {
