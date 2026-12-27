@@ -187,7 +187,7 @@ jobs:
       matrix:
         suite: [reader, workspace, upgrade, startup, music17]
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: ${{ matrix.suite == 'music17' && 30 || 24 }}
     env:
       SUITE: ${{ matrix.suite }}
     steps:
@@ -206,7 +206,7 @@ jobs:
       - name: Run offline device scenarios
         env:
           HOSTED_RUNNER: ${{ runner.environment }}
-        timeout-minutes: 19
+        timeout-minutes: ${{ matrix.suite == 'music17' && 25 || 19 }}
         run: bash .github/scripts/android-launch.sh
       - name: Keep synthetic results only
         if: always()

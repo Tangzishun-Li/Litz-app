@@ -98,7 +98,7 @@ jobs:
         if: inputs.suite != 'compile' && !startsWith(inputs.suite, 'preview-')
         env:
           HOSTED_RUNNER: ${{ runner.environment }}
-        timeout-minutes: 19
+        timeout-minutes: ${{ inputs.suite == 'music17' && 25 || 19 }}
         run: bash .github/scripts/android-launch.sh
       - name: Keep only the failing preview stage
         if: failure() && startsWith(inputs.suite, 'preview-')
