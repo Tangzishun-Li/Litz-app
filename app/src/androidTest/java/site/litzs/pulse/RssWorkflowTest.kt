@@ -443,6 +443,7 @@ class RssWorkflowTest {
     @Test fun readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit() {
         val source = fixture()
         val standalone = mutableStateOf(false)
+        val dock = mutableStateOf(ModuleLayout.standard)
         val album = readerContent("""<p>从薄雾到晴空，四个清晨的光与影。</p>
             <img src="/lake.jpg" alt="日出前的湖面">""", "https://images.invalid/")
         val calls = CopyOnWriteArrayList<okhttp3.Request>()
@@ -479,7 +480,8 @@ class RssWorkflowTest {
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(0, 0)) }
         ui.setContent {
             ChajianTheme {
-                CompositionLocalProvider(LocalRssReader provides factory, LocalReaderResources provides resources) {
+                CompositionLocalProvider(LocalRssReader provides factory, LocalReaderResources provides resources,
+                    LocalDock provides dock.value) {
                     Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
                         if (standalone.value) RssReaderHost(phone, null, embedded = true) { standalone.value = false }
                         else FeedsScreen(phone, PulseUi(index = index.value), tab.intValue, { tab.intValue = it },
@@ -490,6 +492,7 @@ class RssWorkflowTest {
         }
         ui.onNodeWithText("阅读").assertIsDisplayed().performClick()
         waitFor("同步最近文章")
+        ui.onNodeWithContentDescription("返回订阅维护").assertIsDisplayed()
         assertNotNull(RssIntegration.installed(c))
         tap("同步最近文章")
         waitFor(source.story.title)
@@ -627,10 +630,20 @@ class RssWorkflowTest {
         ui.runOnIdle { standalone.value = true }
         waitFor(source.story.title)
         ui.onNodeWithTag("rss-tab-0").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
+        ui.onNodeWithText("网关 · ", substring = true).assertDoesNotExist()
+        val heading = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText("最新文章", useUnmergedTree = true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(heading) }
+        assertFalse("RSS 标题应完整显示", heading.single().hasVisualOverflow)
+        listOf("搜索文章", "同步文章", "自动刷新与频道提醒", "阅读选项").forEach {
+            ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
+        }
         waitForDescription("文章配图")
         gallery("rss-independent")
         assertEquals(1, calls.count { it.url.encodedPath == "/reeds.png" })
         assertTrue(calls.all { it.url.host in setOf("images.invalid", "news.invalid") && it.headers.size == 0 })
+        ui.runOnIdle { dock.value = dock.value - Destination.READ_YOU }
         ui.onNodeWithContentDescription("返回上页").performClick()
         ui.waitForIdle()
         assertNull(RssIntegration.installed(c))
@@ -685,7 +698,7 @@ class RssWorkflowTest {
             awaitText(source.story.title)
             ui.onNodeWithTag("rss-tab-1").performClick()
             awaitText("我的订阅")
-            ui.onNodeWithContentDescription("返回上页").performClick()
+            ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
             ui.runOnIdle { go(Destination.LIBRARY) }
             ui.onNodeWithTag("library-resume-READ_YOU").assertIsDisplayed().performClick()
             awaitText("沿河走一公里")
@@ -876,11 +889,12 @@ class RssWorkflowTest {
 
     @Test fun pairedPhoneWithoutCachedCapabilitiesStartsAtTheInbox() {
         val active = mutableStateOf(true)
+        val dock = mutableStateOf(ModuleLayout.standard)
         val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
         val noIndex: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> null }
         ui.setContent {
             ChajianTheme {
-                CompositionLocalProvider(LocalRssReader provides noIndex) {
+                CompositionLocalProvider(LocalRssReader provides noIndex, LocalDock provides dock.value) {
                     if (active.value) RssReaderHost(phone, null, embedded = true) { active.value = false }
                 }
             }
@@ -893,6 +907,8 @@ class RssWorkflowTest {
         ui.onNodeWithText("读取网关订阅").assertIsEnabled()
         ui.onNodeWithContentDescription("返回订阅").performClick()
         ui.onNodeWithText("最新文章").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
+        ui.runOnIdle { dock.value = dock.value - Destination.READ_YOU }
         ui.onNodeWithContentDescription("返回上页").performClick()
         ui.onNodeWithText("最新文章").assertDoesNotExist()
     }
@@ -1686,11 +1702,15 @@ class RssWorkflowTest {
                 }
             }
             choose("rss-refresh-alerts")
+            ui.onNodeWithTag("rss-alert-records").assertExists()
+            ui.onNodeWithText("只记录实际处理结果", substring = true).assertDoesNotExist()
             choose("rss-source-alerts")
             ui.onNodeWithTag("rss-period-search").performTextReplacement("自然")
             ui.onNodeWithTag("rss-alert-82").assertDoesNotExist()
             choose("rss-alert-81")
             press("接收提醒")
+            ui.onNodeWithTag("reader-source-alert-records").assertExists()
+            ui.onNodeWithText("只记录实际处理结果", substring = true).assertDoesNotExist()
             ui.onNode(hasText("同步后立即") and isSelectable()).assertIsSelected()
             ui.onNode(hasText("每天定时") and isSelectable()).assertExists()
             press("仅此频道每 30 分钟刷新")

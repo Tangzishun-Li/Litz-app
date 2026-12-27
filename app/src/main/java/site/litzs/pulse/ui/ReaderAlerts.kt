@@ -68,7 +68,6 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
             }
         }
         if (times.size < 6) TextButton({ edit = -1 }) { Text("添加提醒时刻") }
-        Small("仅汇总已同步、仍未读的新文章。")
         if (!precise && Build.VERSION.SDK_INT >= 31) {
             Small("系统可能推迟息屏通知。允许「闹钟和提醒」后可更准时，联网同步仍受省电设置影响。", lines = 4)
             TextButton({
@@ -94,6 +93,7 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
         },
         title = "RSS 提醒记录",
         testTag = "reader-source-alert-records",
+        showExplanations = false,
     )
     edit?.let { minute ->
         DisposableEffect(minute) {

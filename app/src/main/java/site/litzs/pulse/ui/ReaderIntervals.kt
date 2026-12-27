@@ -76,10 +76,8 @@ internal fun ReaderIntervalEditor(
                 val shift = if (source) 0 else 1
                 ReaderSegments(modes.drop(shift), mode - shift) { mode = it + shift }
                 when (mode) {
-                    0 -> Small("当前默认 · " + readerInterval(checkNotNull(defaultMinutes)) + "，以后随默认间隔一起变更。", lines = 4)
-                    1 -> Small(if (source) "只在手动同步时更新，打开最新文章时也会跳过。"
-                        else "不安排默认后台任务。单独设置的订阅与打开时同步可继续运行。", lines = 4)
-                    else -> {
+                    0 -> Small("当前默认 · " + readerInterval(checkNotNull(defaultMinutes)))
+                    2 -> {
                         ReaderSegments(ReaderUnit.entries.map { it.label }, unit.ordinal) {
                             unit = ReaderUnit.entries[it]
                         }
@@ -87,9 +85,7 @@ internal fun ReaderIntervalEditor(
                             label = { Text("每隔") }, suffix = { Text(unit.label) }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             isError = value == null, shape = RoundedCornerShape(16.dp))
-                        Small(if (value == null) "请输入整数，间隔最短 15 分钟，最长 365 天。"
-                            else "每 " + readerInterval(value) + " 同步一次，系统可能延后执行。",
-                            if (value == null) Copper else Quiet, lines = 4)
+                        if (value == null) Small("请输入整数，间隔最短 15 分钟，最长 365 天。", Copper, lines = 4)
                         Strong("推荐", 15)
                         ReaderSegments(presets.map(::readerInterval), presets.indexOfFirst { it == value }) {
                             val picked = presets[it]
@@ -97,6 +93,7 @@ internal fun ReaderIntervalEditor(
                             input = (picked / unit.minutes).toString()
                         }
                     }
+                    else -> Unit
                 }
             }
         },

@@ -256,7 +256,7 @@ class GalleryTest {
                             .windowInsetsPadding(WindowInsets.systemBars)
                             .testTag("b5-rss-list-page"),
                     ) {
-                        ReaderInbox(rssSession, "合成阅读", {}, embedded = true, resume = false,
+                        ReaderInbox(rssSession, "合成阅读", back = null, embedded = true, resume = false,
                             syncFirst = false, consumed = {}, accounts = {})
                     }
                 }

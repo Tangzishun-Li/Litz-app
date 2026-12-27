@@ -126,6 +126,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                 },
                 title = "RSS 提醒记录",
                 testTag = "rss-alert-records",
+                showExplanations = false,
             )
             if (session.localOnly) Small("手机将直连所选订阅源。")
             HorizontalDivider(color = Line)
@@ -134,7 +135,6 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
             ReaderSegments(days.map { if (it == 0) "不限天数" else it.toString() + " 天" }, days.indexOf(draft.archive)) {
                 draft = draft.copy(archive = days[it])
             }
-            Small("同步时清理超过期限未更新的已读文章。普通缓存上限 1,200 篇。星标、位置、下载的全文、单篇标记和待同步内容会保留。", lines = 6)
         }
         if (message.isNotBlank()) Notice(message, true)
         Button({
@@ -203,14 +203,14 @@ private fun ReaderCardSettingsBody(
         if (pin && !ReaderCards.pin(c)) message = "已保存。请长按桌面，在小组件中添加最新文章。"
         else close()
     }
-    LibrarySheet("文章桌面卡", close, "只影响最新文章，原订阅维护卡保持不变") {
+    LibrarySheet("文章桌面卡", close) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PanelBox(color = Navy) {
                 Strong(if (face.enabled) face.mode.label + "   " + items.size else "最新文章", 19, Foam)
                 Spacer(Modifier.height(8.dp))
                 when {
-                    !face.enabled -> Small("开启后选择哪些文章出现在桌面", Cloud)
+                    !face.enabled -> Small("已关闭", Cloud)
                     items.isEmpty() -> Small("暂时没有匹配的文章", Cloud)
                     !face.titles -> Small("打开最新文章", Cloud)
                     else -> for (story in items.take(3)) {
@@ -245,8 +245,6 @@ private fun ReaderCardSettingsBody(
                 Small("同步频率：" + schedule, Quiet, lines = 7)
                 TextButton(onSync) { Text("同步与提醒设置") }
             }
-            Small("所有文章卡共用此设置。文章实际同步、手动刷新、标已读或星标落库后会更新；不会新增轮询或定时任务。默认最多 5 条，15 条为可选的滚动扩展。", lines = 6)
-            Small("桌面卡片右上角的“刷新”复用现有安全同步与去抖合并；仅手动模式不安排后台。", lines = 3)
             if (message.isNotBlank()) Notice(message)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
