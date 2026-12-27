@@ -503,7 +503,8 @@ class ReadingPerformanceTest {
                 assertEquals(widthDp, host.resources.configuration.screenWidthDp)
                 val entry = settingOnHome("阅读器设置")
                 assertReadable("阅读器设置", inSettingsHome)
-                assertReadable("音量键、方向键和翻页器", inSettingsHome)
+                ui.onNode(hasText("音量键、方向键和翻页器") and inSettingsHome).assertDoesNotExist()
+                entry.assertHasClickAction()
                 openPageKeySettings(entry)
                 assertReadable("按键翻页", !inSettingsHome)
                 for (label in listOf(volumePageKey, hardwarePageKey)) {
@@ -587,6 +588,9 @@ class ReadingPerformanceTest {
         val hardware = hardwarePageKey
         val shelf = hasTestTag("shelf-volume-" + book.id)
         exercisePageKeySettings()
+        ui.onNodeWithTag("dock-SETTINGS").assertIsSelected()
+        ui.onNodeWithTag("dock-HOME").performClick()
+        await(hasTestTag("dock-HOME") and isSelected())
         ui.onNodeWithTag("dock-BOOKS").performClick()
         await(shelf)
         val originalCallback = ui.runOnIdle { host.window.callback }
