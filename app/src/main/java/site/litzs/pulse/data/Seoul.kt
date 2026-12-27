@@ -42,7 +42,8 @@ internal object Seoul {
 
     suspend fun playlists(p: Pairing?, json: String) = playlistRequest(p, "/music/search", json)
 
-    suspend fun followPlaylist(p: Pairing?, json: String) = playlistRequest(p, "/music/follow", json)
+    suspend fun followPlaylist(p: Pairing?, json: String, detailed: Boolean = false) =
+        playlistRequest(p, "/music/follow", json, detailed)
 
     // Uses the same no-redirect, non-replaying client as other signed phone actions.
     internal fun desktopCall(request: okhttp3.Request) = post.newCall(request)
@@ -53,7 +54,7 @@ internal object Seoul {
     internal fun gatewayCall(routes: ServiceRoutes) =
         post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
 
-    private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
+    private suspend fun playlistRequest(p: Pairing?, path: String, json: String, detailed: Boolean = false): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             require(supports(p)) { "请先验证手机" }
             val request = PhoneIdentity.request(PhoneIdentity.EDGE, path, json.toByteArray())
@@ -65,7 +66,7 @@ internal object Seoul {
                         wait.resumeWith(Result.failure(e))
                     }
                     override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                        wait.resumeWith(runCatching { answer(path, response) })
+                        wait.resumeWith(runCatching { answer(path, response, detailed) })
                     }
                 })
             }
@@ -110,6 +111,7 @@ internal object Seoul {
     private fun answer(
         path: String,
         response: okhttp3.Response,
+        detailed: Boolean = false,
         onResponse: ((okhttp3.Response) -> Unit)? = null,
     ): String {
         return response.use {
@@ -170,7 +172,9 @@ internal object Seoul {
             }
             onResponse?.invoke(it)
             val source = it.body?.source() ?: error("服务器未返回数据")
-            require(!source.request(524289)) { "服务器响应过大" }
+            // Only an explicit per-track inspection can contain 3,000 song summaries.
+            val limit = if (detailed && path == "/music/follow") 4L shl 20 else 524288L
+            require(!source.request(limit + 1)) { "服务器响应过大" }
             source.readUtf8()
         }
     }

@@ -104,6 +104,34 @@ class GatewayStatusTest {
             .replace("failover", "recovered"))))
     }
 
+    @Test fun onlyTheSelectedRelayCanPublishAnAudioReceipt() {
+        val ledger = DeliveryLedger { 5L }
+        ledger.select("1", "song")
+        fun start() = DeliveryStream(requireNotNull(ledger.begin(Transfer.AUDIO, "song", "1")),
+            flac = true, hold = true, ledger = ledger)
+        val losing = start()
+        losing.observe("north", 100)
+        assertNull(ledger.actual(Transfer.AUDIO, 110))
+        losing.chooseRelay(false)
+        losing.observe("south", 115)
+        losing.chooseRelay(true)
+        assertNull(ledger.actual(Transfer.AUDIO, 120))
+        val playing = start()
+        playing.observe("east", 140)
+        playing.chooseRelay(true)
+        assertEquals("east", ledger.actual(Transfer.AUDIO, 150))
+        assertNull(ledger.actual(Transfer.AUDIO, 90_141))
+        val delayed = start()
+        delayed.chooseRelay(true)
+        delayed.observe("west", 175)
+        assertEquals("west", ledger.actual(Transfer.AUDIO, 190))
+        val stale = start()
+        stale.observe("north", 200)
+        ledger.select("2", "song")
+        stale.chooseRelay(true)
+        assertNull(ledger.actual(Transfer.AUDIO, 220))
+    }
+
     @Test fun currentOccurrenceIgnoresPrefetchLateResponsesAndRepeatedHeaders() {
         val ledger = DeliveryLedger()
         ledger.select("1", "song")

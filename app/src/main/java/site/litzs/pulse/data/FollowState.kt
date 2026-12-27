@@ -16,7 +16,13 @@ internal data class FollowState(
     val pending: Int = 0,
     val catalog: BackupCatalog? = null,
     val audit: BackupAudit? = null,
+    val selective: Boolean = false,
 ) {
+    val mayRepairSelection get() = selective && state in setOf("off", "active") &&
+        !queuePaused && issue.isEmpty() && catalog?.usable == true && catalog.capable &&
+        catalog.online && !catalog.busy && audit != null && audit.proof.isNotEmpty() &&
+        audit.items.isNotEmpty()
+
     companion object {
         fun parse(data: JSONObject): FollowState {
             val state = data.getString("state")
@@ -29,11 +35,14 @@ internal data class FollowState(
             require(issue in setOf("", "account", "playlist_size", "incomplete", "unavailable"))
             val catalog = data.optJSONObject("catalog")?.let { BackupCatalog.parse(it) }
             val audit = data.optJSONObject("audit")?.let { BackupAudit.parse(it) }
-            if (state == "off") return FollowState(state, revision, paused, issue, catalog = catalog, audit = audit)
+            val selective = data.opt("selective") == true
             fun count(field: String) = data.getInt(field).also { require(it in 0..3000) }
+            if (state == "off") return FollowState(state, revision, paused, issue,
+                added = if (selective && data.has("added")) count("added") else 0,
+                catalog = catalog, audit = audit, selective = selective)
             fun stamp(field: String) = data.getLong(field).also { require(it in 1..253402300799L) }
             return FollowState(state, revision, paused, issue, count("baseline"), stamp("checked"),
-                stamp("success"), count("added"), count("skipped"), count("pending"), catalog, audit)
+                stamp("success"), count("added"), count("skipped"), count("pending"), catalog, audit, selective)
         }
     }
 }
@@ -57,10 +66,37 @@ internal data class BackupCatalog(
     }
 }
 
+internal data class BackupItem(
+    val key: String, val name: String, val artist: String, val reason: String, val detail: String,
+) {
+    val eligible get() = when (reason) {
+        "missing", "removed" -> detail.isEmpty()
+        "failed" -> detail in setOf("unavailable", "storage", "invalid", "timeout", "engine", "unknown")
+        else -> false
+    }
+    override fun toString() = "BackupItem($reason)"
+
+    companion object {
+        private val trackKey = Regex("[0-9a-f]{24}")
+        fun parse(row: JSONObject): BackupItem {
+            fun text(field: String, limit: Int): String {
+                val value = row.get(field) as String
+                require(value.codePointCount(0, value.length) <= limit)
+                return value.filterNot(Char::isISOControl).trim()
+            }
+            val key = row.get("key") as String
+            require(trackKey.matches(key))
+            return BackupItem(key, text("name", 80), text("artist", 64),
+                row.get("reason") as String, row.get("detail") as String)
+        }
+    }
+}
+
 internal data class BackupAudit(
     val total: Int, val found: Int, val queued: Int, val missing: Int, val failed: Int,
     val removed: Int, val verify: Int, val manual: Int, val deferred: Int, val proof: String,
     val examples: List<String>,
+    val items: List<BackupItem> = emptyList(),
 ) {
     val fill get() = missing + failed + removed
 
@@ -83,11 +119,24 @@ internal data class BackupAudit(
                 val artist = row.optString("artist").take(64)
                 reason + "  ·  " + row.getString("name").take(80) + if (artist.isBlank()) "" else " — " + artist
             }
-            val result = BackupAudit(count("total"), count("found"), count("queued"), count("missing"),
+            val total = count("total")
+            val items = if (j.has("items")) {
+                val rows = j.getJSONArray("items")
+                require(rows.length() == total)
+                List(total) { BackupItem.parse(rows.getJSONObject(it)) }
+            } else emptyList()
+            val result = BackupAudit(total, count("found"), count("queued"), count("missing"),
                 count("failed"), count("removed"), count("verify"), count("manual"), count("deferred"),
-                proof, examples)
+                proof, examples, items)
             with(result) {
                 require(total > 0 && total == found + queued + fill + verify + manual + deferred)
+                if (items.isNotEmpty()) {
+                    require(items.map { it.key }.toSet().size == total)
+                    val counts = items.groupingBy { it.reason }.eachCount()
+                    require(counts == mapOf("found" to found, "queued" to queued, "missing" to missing,
+                        "failed" to failed, "removed" to removed, "verify" to verify,
+                        "manual" to manual, "deferred" to deferred).filterValues { it != 0 })
+                }
             }
             return result
         }

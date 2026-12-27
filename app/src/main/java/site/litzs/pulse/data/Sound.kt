@@ -21,6 +21,8 @@ internal data class Track(
     val quality: String = "",
     val actualQuality: String = "",
     val qualityNote: String = "",
+    // Only an automatic queue choice may carry an alternative. Never persisted or handed off.
+    @Transient val matched: MatchedSong? = null,
 ) {
     // Keep the 5.1 and 5.2 JVM constructor used when seeding upgrade fixtures.
     constructor(key:String, name:String, artist:String, album:String, source:String, duration:Int,

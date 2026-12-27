@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.core.content.FileProvider
@@ -335,6 +336,198 @@ class MusicFastStartTest {
             assertTrue(CloudAudioRoute.enabled(c))
         } finally {
             ui.runOnIdle { CloudAudioRoute.setEnabled(c, initial) }
+        }
+    }
+
+    @Test fun matchedFirstAudioIgnoresLoginPagesAndNeverSplicesOrPrefetchesTwoStreams() {
+        val opened = CopyOnWriteArrayList<String>()
+        val relay = "ID3" + "n".repeat(61)
+        val checkBoth = AtomicBoolean(false)
+        val invalidStarted = CountDownLatch(1)
+        val requests = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val host = request.url.host
+            opened.add(host)
+            if (host == "online.invalid") invalidStarted.countDown()
+            if (checkBoth.get() && !invalidStarted.await(3, TimeUnit.SECONDS)) throw java.io.IOException()
+            val value = if (host == "relay.invalid") relay else "<html>please sign in</html>"
+            val start = request.header("Range")?.substringAfter('=')?.substringBefore('-')?.toInt() ?: 0
+            val bytes = value.drop(start)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Fixture")
+                .code(if (start == 0) 200 else 206).header("Content-Type", "audio/mpeg")
+                .header("Content-Length", bytes.length.toString()).apply {
+                    if (start != 0) header("Content-Range", "bytes " + start + "-" + value.lastIndex + "/" + value.length)
+                }.body(bytes.toResponseBody("audio/mpeg".toMediaType())).build()
+        }.build()
+        fun source() = MatchedAudioSource(OkHttpDataSource.Factory(requests).createDataSource(), requests) {
+            OkHttpDataSource.Factory(it).createDataSource()
+        }
+        val permitted = AtomicBoolean(true)
+        val results = CopyOnWriteArrayList<Boolean>()
+        fun spec(active: Boolean, position: Long = 0, fallback: Boolean? = null, invalid: Boolean = false): DataSpec {
+            val request = DataSpec.Builder().setUri("litz://station/example").setPosition(position).build()
+            val plan = MatchedPlan("27", active, fallback, {
+                if (!permitted.get()) throw StreamRestricted()
+            }, { online, _ ->
+                request.withUri(Uri.parse(if (online || invalid) "https://online.invalid/" else "https://relay.invalid/"))
+            }, { results.add(it) })
+            return request.buildUpon().setCustomData(plan).build()
+        }
+        val prefetch = source()
+        try { prefetch.open(spec(false)) } finally { prefetch.close() }
+        assertEquals(listOf("relay.invalid"), opened.toList())
+        opened.clear()
+        checkBoth.set(true)
+        val player = source()
+        val buffer = ByteArray(64)
+        try {
+            assertEquals(64L, player.open(spec(true)))
+            assertEquals(listOf(false), results.toList())
+            var offset = 0
+            while (offset < buffer.size) {
+                val n = player.read(buffer, offset, buffer.size - offset)
+                assertTrue(n > 0)
+                offset += n
+            }
+            assertEquals(relay, buffer.decodeToString())
+            assertEquals("litz", player.uri?.scheme)
+        } finally { player.close() }
+        val before = opened.count { it == "online.invalid" }
+        try {
+            player.open(spec(true, 28))
+            assertEquals(before, opened.count { it == "online.invalid" })
+            assertEquals(2, opened.count { it == "relay.invalid" })
+            permitted.set(false)
+            assertTrue(runCatching { player.read(buffer, 0, 10) }.exceptionOrNull() is StreamRestricted)
+        } finally { player.close(); permitted.set(true) }
+        val fallback = source()
+        val count = opened.size
+        try {
+            assertTrue(runCatching { fallback.open(spec(true, fallback = true)) }.exceptionOrNull() is MatchedUnavailable)
+            assertEquals(count + 1, opened.size)
+        } finally { fallback.close() }
+        val none = source()
+        try {
+            assertTrue(runCatching { none.open(spec(true, invalid = true)) }.exceptionOrNull() is MatchedUnavailable)
+        } finally { none.close() }
+    }
+
+    @Test fun singleRelayOptInUsesActualPlayerAndKeepsExplicitChoicesSeparate() {
+        val driver = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1" &&
+            PhoneIdentity.HUB == "https://test.invalid/pulse" && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val c = driver.targetContext
+        check(runBlocking { Seoul.supports(SettingsRepository(c).current().pairing) })
+        check(NasAccess.read(c, NasRoute.HOME) == null && NasAccess.read(c, NasRoute.RELAY) == null)
+        val controls = MusicRoutes.prefs(c)
+        val option = "compare-matched-audio"
+        val oldChoice = controls.all[option] as? Boolean
+        val wifi = MusicRoutes.onlyWifi(c)
+        val fast = CloudAudioRoute.enabled(c)
+        val relay = NasProfile(NasRoute.RELAY, "https://audio.invalid", "demo", "offline", "g".repeat(48), false)
+        val cloud = Track(fixtureKey(), "声道测试", "合成", "样本", "netease", 12, "song", "", "", 0, "")
+        val document = "litz-nas:" + relay.identity + ":signal"
+        val nas = cloud.copy(key = "nas-" + digest(document), document = document, source = "飞牛")
+        val signal = driver.context.assets.open("codec-fixture/Cedar.flac").use { it.readBytes() }
+        val cloudCalls = CopyOnWriteArrayList<String>()
+        val requests = CopyOnWriteArrayList<String>()
+        val invalid = CopyOnWriteArrayList<String>()
+        val validating = CountDownLatch(1)
+        val canceled = CountDownLatch(1)
+        val blockRelay = AtomicBoolean(true)
+        PlaybackTransport.fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            val reply = Response.Builder().request(r).protocol(Protocol.HTTP_1_1).message("Synthetic audio")
+            val path = r.url.encodedPath
+            requests.add(path)
+            when {
+                r.url.host == "audio.invalid" -> {
+                    if (r.header("X-Litz-Gate") != "g".repeat(48) || r.method != "POST" ||
+                        r.headers.names().any { it.startsWith("X-Pulse-", true) }) invalid.add("relay")
+                    if (path.endsWith("/getSong.view")) {
+                        validating.countDown()
+                        if (blockRelay.get()) {
+                            val end = SystemClock.elapsedRealtime() + 6000L
+                            while (!chain.call().isCanceled() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(10)
+                            if (chain.call().isCanceled()) canceled.countDown()
+                            throw java.io.IOException()
+                        }
+                        val row = """{"id":"signal","title":"声道测试","artist":"合成","album":"样本","duration":12}"""
+                        val data = """{"subsonic-response":{"status":"ok","song":$row}}"""
+                        return@addInterceptor reply.code(200).body(data.toResponseBody("application/json".toMediaType())).build()
+                    }
+                    if (!path.endsWith("/stream.view")) throw java.io.IOException()
+                }
+                r.url.host == "test.invalid" && path == "/pulse-edge/music/preview/" + cloud.key -> {
+                    if (r.header("X-Litz-Gate") != null || r.body != null || r.method != "GET" ||
+                        r.header("X-Pulse-Sig").isNullOrBlank()) invalid.add("online")
+                    cloudCalls.add(path)
+                    if (!validating.await(3, TimeUnit.SECONDS)) throw java.io.IOException()
+                }
+                else -> throw java.io.IOException()
+            }
+            val range = r.header("Range")?.removePrefix("bytes=")
+            val start = range?.substringBefore('-')?.toIntOrNull() ?: 0
+            val end = minOf(range?.substringAfter('-')?.toIntOrNull() ?: signal.lastIndex, signal.lastIndex)
+            val body = signal.copyOfRange(start, end + 1)
+            if (range != null) reply.header("Content-Range", "bytes " + start + "-" + end + "/" + signal.size)
+            reply.code(if (range == null) 200 else 206).header("Content-Type", "audio/flac")
+                .header("Content-Length", body.size.toString()).body(body.toResponseBody("audio/flac".toMediaType())).build()
+        }.build()
+        try {
+            ui.runOnIdle { LitzPlayer.stop(c, true); CloudAudioRoute.setEnabled(c, true) }
+            controls.edit().remove(option).putBoolean("wifiOnly", false).apply()
+            NasAccess.select(c, relay)
+            MusicRoutes.change(c, RoutePreference.ORIGINAL)
+            assertEquals(MatchedMode.RELAY_ONLY, MatchedMode.read(c))
+            runBlocking { DownloadReview.linkExisting(c, NasMusic(relay), cloud, nas) }
+            fun automatic() = runBlocking { cloudPlayback(listOf(cloud), CloudCopies.read(c)).single() }
+            assertNull(automatic().matched)
+            ui.setContent { ChajianTheme { MusicPreferences {} } }
+            ui.waitUntil(5000) { ui.onAllNodesWithText("同曲择快播放").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("同曲择快播放").performScrollTo().assertIsOff().performClick()
+            ui.onNodeWithText("同曲择快播放").assertIsOn()
+            val track = automatic()
+            assertEquals(nas.key, track.key)
+            assertEquals(cloud.key, track.matched?.online?.key)
+            assertNull(runBlocking { CloudCopies.read(c).match(cloud) }?.matched)
+            ui.runOnIdle { LitzPlayer.play(c, listOf(track)) }
+            ui.waitUntil(18000) { LitzPlayer.state.value.playing && LitzPlayer.format.value?.route == "网易云 · 原线路" }
+            assertTrue(canceled.await(3, TimeUnit.SECONDS))
+            assertTrue(cloudCalls.isNotEmpty())
+            assertTrue(invalid.isEmpty())
+            assertNull(LitzPlayer.route.value)
+            ui.runOnIdle { LitzPlayer.seek(c, 6200L) }
+            ui.waitUntil(8000) { LitzPlayer.state.value.let { it.playing && it.position >= 6000 } }
+            assertEquals(1, requests.count { it.endsWith("getSong.view") })
+            blockRelay.set(false)
+            val onlineCount = cloudCalls.size
+            ui.onNodeWithText("同曲择快播放").performClick()
+            ui.waitUntil(18000) { LitzPlayer.state.value.playing && LitzPlayer.route.value == NasRoute.RELAY }
+            assertNull(automatic().matched)
+            assertEquals(onlineCount, cloudCalls.size)
+            assertTrue(invalid.isEmpty())
+            ui.runOnIdle { LitzPlayer.stop(c, true) }
+            val home = NasProfile(NasRoute.HOME, "https://home.invalid", "demo", "offline", "", false)
+            NasAccess.select(c, home)
+            MusicRoutes.pair(c, true)
+            controls.edit().remove(option).apply()
+            MusicRoutes.change(c, RoutePreference.AUTO)
+            assertTrue(MatchedMode.read(c).enabled(c))
+            for (fixed in listOf(RoutePreference.RELAY, RoutePreference.HOME, RoutePreference.ORIGINAL)) {
+                MusicRoutes.change(c, fixed)
+                assertFalse(MatchedMode.read(c).enabled(c))
+            }
+        } finally {
+            blockRelay.set(false)
+            ui.runOnIdle { LitzPlayer.stop(c, true); CloudAudioRoute.setEnabled(c, fast) }
+            runBlocking { DownloadReview.detach(c, cloud) }
+            PlaybackTransport.fixture = null
+            NasAccess.forget(c, NasRoute.HOME)
+            NasAccess.forget(c, NasRoute.RELAY)
+            controls.edit().putBoolean("wifiOnly", wifi).apply {
+                if (oldChoice == null) remove(option) else putBoolean(option, oldChoice)
+            }.apply()
         }
     }
 

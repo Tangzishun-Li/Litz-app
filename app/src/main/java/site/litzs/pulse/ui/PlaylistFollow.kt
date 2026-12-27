@@ -25,17 +25,17 @@ import site.litzs.pulse.data.FollowState
 import site.litzs.pulse.data.LinkCode
 import site.litzs.pulse.data.PulseServiceError
 
-private fun followTime(seconds: Long) = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
+internal fun followTime(seconds: Long) = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
     .format(DateTimeFormatter.ofPattern("M 月 d 日 HH:mm"))
 
-private fun syncIssue(issue: String): String = when (issue) {
+internal fun syncIssue(issue: String): String = when (issue) {
     "account" -> "账号没有返回这张歌单，请检查网易云授权和收藏状态。"
     "playlist_size" -> "歌单超过 3000 首，请分成较小的歌单后再试。"
     "incomplete" -> "歌单为空或返回的歌曲不全。待歌曲数量核对一致后，才能同步。"
     else -> "暂时读不到完整歌单，请稍后重试。"
 }
 
-private fun syncError(error: Exception): String = when {
+internal fun syncError(error: Exception): String = when {
     error is PulseServiceError && error.message.orEmpty().contains("HTTP 404") ->
         "服务器还不支持歌单同步，请更新音乐服务。仍可多选歌曲，手动交给飞牛。"
     error is PulseServiceError -> error.message ?: "暂时无法取得同步状态"
@@ -45,7 +45,8 @@ private fun syncError(error: Exception): String = when {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaylistFollow(
-    api: AccountLibrary, card: AccountCard, chooseHistory: (() -> Unit)? = null, queued: () -> Unit = {},
+    api: AccountLibrary, card: AccountCard, chooseHistory: (() -> Unit)? = null,
+    chooseBackup: (() -> Unit)? = null, queued: () -> Unit = {},
 ) {
     if (card.key == null || !api.supportsFollow) return
     key(api, card) {
@@ -205,6 +206,13 @@ internal fun PlaylistFollow(
                         result != null -> {
                             if (result.issue.isNotEmpty()) Text(syncIssue(result.issue), color = Copper)
                             if (result.queuePaused) Text("入库队列已暂停，请先在入库任务里恢复。", color = Copper)
+                            if (!watching && chooseBackup != null && result.selective) {
+                                Text("仅同步新增会跳过原有歌曲。核对飞牛后可单独勾选缺少或失败的歌曲，保留原同步设置。")
+                                OutlinedButton({
+                                    expanded = false
+                                    chooseBackup()
+                                }, Modifier.fillMaxWidth()) { Text("逐首核对与补入") }
+                            }
                             if (result.catalog != null) {
                                 BackupCheck(result, watching, ::perform, canRepair)
                                 HorizontalDivider()
@@ -229,7 +237,8 @@ internal fun PlaylistFollow(
                             }
                             Text("飞牛在线时，服务器约每 30 分钟检查一次新增歌曲。退出手机应用后照常同步。")
                             if (!watching && chooseHistory != null) {
-                                Text("补齐历史时自行勾选，再点「交给飞牛」。")
+                                Text(if (result.selective && chooseBackup != null) "也可以先在歌单里勾选，再点「核库补入」。"
+                                    else "先勾选歌曲，再点「交给飞牛」。旧任务和已写入记录需另行核对。")
                                 OutlinedButton({
                                     expanded = false
                                     chooseHistory()

@@ -116,36 +116,60 @@ internal class DeliveryLedger(val binding: () -> Long = { ServiceProfile.binding
 
 internal val deliveryEvidence = DeliveryLedger()
 
-internal class DeliveryStream(val ticket: DeliveryLedger.Ticket, val flac: Boolean)
+/** Hold a competing relay's receipt until its first audio is actually selected. */
+internal class DeliveryStream(
+    private val ticket: DeliveryLedger.Ticket,
+    val flac: Boolean,
+    hold: Boolean = false,
+    private val ledger: DeliveryLedger = deliveryEvidence,
+) {
+    private var selected: Boolean? = if (hold) null else true
+    private var pending: Pair<String?, Long>? = null
+
+    @Synchronized fun observe(route: String?, at: Long = SystemClock.elapsedRealtime()) {
+        when (selected) {
+            true -> ledger.record(ticket, route, at)
+            null -> pending = route to at
+            false -> Unit
+        }
+    }
+
+    @Synchronized fun chooseRelay(used: Boolean) {
+        if (selected != null) return
+        selected = used
+        if (used) pending?.let { ledger.record(ticket, it.first, it.second) }
+        pending = null
+    }
+}
 
 /** Below the read buffer. A cache validation open, FLAC range probe or prefetch is not playback. */
 @androidx.media3.common.util.UnstableApi
 internal class DeliveryAudioSource(private val http: HttpDataSource) : DataSource by http {
-    private var pending: DeliveryLedger.Ticket? = null
+    private var pending: DeliveryStream? = null
 
     override fun open(dataSpec: DataSpec): Long {
         pending = null
         val stream = dataSpec.customData as? DeliveryStream
-        if (stream != null) deliveryEvidence.record(stream.ticket, null)
+        stream?.observe(null)
         val length = http.open(dataSpec)
         if (stream != null && dataSpec.httpMethod == DataSpec.HTTP_METHOD_POST &&
             dataSpec.uri.scheme == "https" && http.uri == dataSpec.uri &&
             dataSpec.uri.lastPathSegment == "stream.view" && dataSpec.uri.query == null &&
             !dataSpec.httpRequestHeaders["X-Litz-Gate"].isNullOrBlank() &&
             !(stream.flac && dataSpec.position == 0L && dataSpec.length == FlacLead.WINDOW.toLong()) &&
-            http.responseCode in listOf(200, 206)) pending = stream.ticket
+            http.responseCode in listOf(200, 206)) pending = stream
         return length
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         val count = http.read(buffer, offset, length)
-        if (count > 0) pending?.let { ticket ->
+        if (count > 0) pending?.let { stream ->
             pending = null
             fun values(name: String) = http.responseHeaders.entries
                 .filter { it.key.equals(name, true) }.flatMap { it.value }
             val mime = values("Content-Type").singleOrNull()?.substringBefore(';')?.trim()?.lowercase()
             if (mime?.startsWith("audio/") == true || mime == "application/octet-stream")
-                deliveryEvidence.record(ticket, Transfer.AUDIO.route(values(Transfer.AUDIO.header)))
+                stream.observe(Transfer.AUDIO.route(values(Transfer.AUDIO.header)))
         }
         return count
     }
