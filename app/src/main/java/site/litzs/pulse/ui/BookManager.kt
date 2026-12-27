@@ -242,7 +242,7 @@ internal fun ManageBook(
             TextButton({advanced=!advanced}) {Text(if(advanced)"收起记录与同步设置" else "记录与同步设置")}
             if(advanced && !v.secret) {
                 BookSwitch("累计阅读时长",v.recordTime){ShelfFolders.flags(c,listOf(v),"noRecord",!it)}
-                BookSwitch("在工作台和足迹显示",!v.quiet){ShelfFolders.flags(c,listOf(v),"quiet",!it)}
+                BookSwitch("在首页和足迹显示",!v.quiet){ShelfFolders.flags(c,listOf(v),"quiet",!it)}
                 BookSwitch("参与书库同步",v.syncBook,"关闭后不再传送，不删除已有云端版本"){ShelfFolders.flags(c,listOf(v),"noSync",!it)}
             }
             if(v.secret) Small("私密书仅保留本机阅读进度，不同步，不新增时长记录。",Tide,lines=3)

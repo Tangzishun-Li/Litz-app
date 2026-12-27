@@ -915,10 +915,11 @@ class GatewayStatusTest {
     }
 
     @Test fun monitorsAndWorkspaceUseServerClockInsteadOfDeviceWallClock() {
-        val fleet =
+        fun snapshot(cpu: Int) =
             Fleet.parse(
-                """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":10,"memory":20}}}"""
+                """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":$cpu,"memory":20}}}"""
             )
+        val fleet = snapshot(10)
         val page = mutableStateOf(0)
         // A card advanced the shared receipt in manual mode while the old page was away.
         val status = PulseUi(fresh = false, fleetError = "上次页面请求失败")
@@ -958,26 +959,36 @@ class GatewayStatusTest {
 
         ui.runOnIdle { page.value = 1 }
         ui.waitUntil(5_000) {
-            ui.onAllNodesWithText("工作台").fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithTag("home-date").fetchSemanticsNodes().isNotEmpty()
         }
         ui.waitForIdle()
-        assertTrue(ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(ui.onAllNodesWithText("10%").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(ui.onAllNodesWithText("上次 10%", substring = true).fetchSemanticsNodes().isEmpty())
-        assertTrue(ui.onAllNodesWithText("台在线", substring = true).fetchSemanticsNodes().isNotEmpty())
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
+        ui.onNodeWithText("主机负载", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("台在线", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("10%", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("home-load-alert").assertDoesNotExist()
 
         ui.runOnIdle {
-            current.value = current.value.copy(fleet = fleet.copy(
+            current.value = current.value.copy(fleet = snapshot(99).copy(receivedElapsed = received))
+        }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("home-load-alert").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithTag("home-load-alert").assertIsDisplayed()
+        ui.onNodeWithText("CPU 99%", substring = true).assertIsDisplayed()
+
+        ui.runOnIdle {
+            current.value = current.value.copy(fleet = snapshot(99).copy(
                 receivedElapsed = (android.os.SystemClock.elapsedRealtime() - 61_000L).coerceAtLeast(0L),
             ))
         }
         ui.waitUntil(5_000) {
-            ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isEmpty()
+            ui.onAllNodesWithTag("home-load-alert").fetchSemanticsNodes().isEmpty()
         }
-        assertTrue(ui.onAllNodesWithText("上次记录").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isEmpty())
-        assertTrue(ui.onAllNodesWithText("10%").fetchSemanticsNodes().isEmpty())
-        assertTrue(ui.onAllNodesWithText("台在线", substring = true).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
+        ui.onNodeWithText("99%", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("主机负载", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("台在线", substring = true).assertDoesNotExist()
 
         ui.runOnIdle { page.value = 0 }
         ui.waitUntil(5_000) {

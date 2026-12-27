@@ -31,7 +31,8 @@ class InterestJourneyTest {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(Build.HARDWARE in setOf("ranchu", "goldfish"))
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
-        waitFor(hasText("工具组"))
+        waitFor(hasTestTag("home-date"))
+        ui.onNodeWithTag("home-date").assertIsDisplayed()
     }
 
     private fun waitFor(matcher: SemanticsMatcher) {
@@ -65,10 +66,11 @@ class InterestJourneyTest {
         val vault = InterestVault(c)
         val originalDock = ModuleLayout.saved(c)
         assertTrue(Destination.INTERESTS in ModuleLayout.choices)
-        tap("工具组")
+        ui.onNodeWithTag("dock-LIBRARY").assertTextContains("工具组").performClick()
         waitFor(hasText("未固定到底部", substring = true))
-        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("兴趣馆"))
+        ui.onNodeWithTag("library-list").performScrollToNode(hasText("兴趣馆"))
         tap("兴趣馆")
+        waitFor(hasTestTag("interests-desk"))
         waitFor(hasText("从一条收藏开始"))
         capture("empty")
         val old = LocalDate.now().minusYears(4)

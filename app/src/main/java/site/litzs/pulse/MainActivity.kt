@@ -195,6 +195,7 @@ private fun RemoteControlApp(
     var sharedText by remember { mutableStateOf<String?>(null) }
     var pendingBrief by remember { mutableStateOf<BriefDocument?>(null) }
     var pendingArticle by remember { mutableStateOf<String?>(null) }
+    var homeTarget by remember { mutableStateOf<HomeUpdateTarget?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
@@ -246,6 +247,7 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
+            homeTarget = null
             beeTarget = it.beeTarget
             beeQuick = when {
                 Part.BEECOUNT !in activeParts -> 0L
@@ -299,6 +301,9 @@ private fun RemoteControlApp(
         }?.takeIf { launchTarget?.target == Destination.READ_YOU && Part.READ_YOU in activeParts }
     }
     LaunchedEffect(tab, activeParts) {
+        if (tab !in listOf(Destination.READ_YOU, Destination.INTERESTS) || !activeParts.accessible(tab)) {
+            homeTarget = null
+        }
         if (tab != Destination.READ_YOU || Part.READ_YOU !in activeParts) {
             pendingBrief = null
             pendingArticle = null
@@ -306,6 +311,9 @@ private fun RemoteControlApp(
     }
     val readerAccountsRevision by site.litzs.pulse.rss.ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
     LaunchedEffect(readerAccountsRevision) {
+        (homeTarget as? HomeUpdateTarget.Article)?.let {
+            if (site.litzs.pulse.rss.ReaderSchedule.owner(context) != it.account) homeTarget = null
+        }
         pendingBrief = pendingBrief?.takeIf { BriefSource.isCurrentAccount(context, it.account) }
         pendingArticle = null
     }
@@ -529,8 +537,22 @@ private fun RemoteControlApp(
                                             shared = sharedText,
                                             consumed = { sharedText = null },
                                             openRss = { open(Destination.READ_YOU) },
+                                            initialRepository = homeTarget as? HomeUpdateTarget.Repository,
+                                            onRepositoryOpen = { homeTarget = null },
                                         )
-                                        Destination.HOME -> Workspace(settings, status, open)
+                                        Destination.HOME -> Workspace(settings, status, open = { dest ->
+                                            if (dest == Destination.TOOLS) tool = 0
+                                            open(dest)
+                                        }, visible = !behind) { target ->
+                                            val destination = when (target) {
+                                                is HomeUpdateTarget.Article -> Destination.READ_YOU
+                                                is HomeUpdateTarget.Repository -> Destination.INTERESTS
+                                            }
+                                            if (path.last() == Destination.HOME.name && activeParts.accessible(destination)) {
+                                                homeTarget = target
+                                                open(destination)
+                                            }
+                                        }
                                         Destination.LIBRARY ->
                                             Workspace(settings, status, open, true)
                                         Destination.TRAFFIC -> TrafficDesk(active = !behind)
@@ -611,7 +633,9 @@ private fun RemoteControlApp(
                                                     else ReaderStart.Inbox, initialBrief = pendingBrief,
                                                 onBriefOpen = { pendingBrief = null },
                                                 initialArticle = pendingArticle,
-                                                onArticleOpen = { pendingArticle = null }, close = back)
+                                                onArticleOpen = { pendingArticle = null },
+                                                homeArticle = homeTarget as? HomeUpdateTarget.Article,
+                                                onHomeArticleOpen = { homeTarget = null }, close = back)
                                         Destination.RSS,
                                         Destination.HEALTH,
                                         Destination.VIDEOS ->

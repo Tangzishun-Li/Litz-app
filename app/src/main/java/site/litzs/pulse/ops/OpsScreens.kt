@@ -727,7 +727,7 @@ private fun OpsSettings(
         Small("默认关闭。开启后按当前账号读取摘要；通知权限只在开启通知时请求。", lines = 3)
         Spacer(Modifier.height(8.dp))
         OpsToggle("启用巡检", "允许读取巡检摘要并按间隔检查", enabled) { enabled = it }
-        OpsToggle("显示巡检摘要卡", "在工作台的设备分区显示可关闭摘要卡", card) { card = it }
+        OpsToggle("显示巡检摘要卡", "仅在首页显示当前巡检异常", card) { card = it }
         OpsToggle("巡检通知", "持续故障和恢复提醒使用通知渠道", notify) { changeNotify(it) }
         OpsToggle(
             "重要故障提醒",

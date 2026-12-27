@@ -35,14 +35,15 @@ internal fun RssReaderHost(
     profile: Pairing?, index: FeedIndex?, start: ReaderStart = ReaderStart.Inbox,
     embedded: Boolean = false, initialBrief: BriefDocument? = null,
     onBriefOpen: () -> Unit = {}, initialArticle: String? = null,
-    onArticleOpen: () -> Unit = {}, close: () -> Unit,
+    onArticleOpen: () -> Unit = {}, homeArticle: HomeUpdateTarget.Article? = null,
+    onHomeArticleOpen: () -> Unit = {}, close: () -> Unit,
 ) {
     val c = LocalContext.current.applicationContext
     val ticket by RssRequests.reading.generation.collectAsState()
     if (!Part.READ_YOU.enabled(c)) return
     key(ticket, profile, start) {
         ReaderRoute(c, ticket, profile, index, start, embedded, initialBrief, onBriefOpen,
-            initialArticle, onArticleOpen, close)
+            initialArticle, onArticleOpen, homeArticle, onHomeArticleOpen, close)
     }
 }
 
@@ -50,7 +51,8 @@ internal fun RssReaderHost(
 private fun ReaderRoute(
     c: Context, ticket: Long, profile: Pairing?, index: FeedIndex?, start: ReaderStart,
     embedded: Boolean, initialBrief: BriefDocument?, onBriefOpen: () -> Unit,
-    initialArticle: String?, onArticleOpen: () -> Unit, close: () -> Unit,
+    initialArticle: String?, onArticleOpen: () -> Unit,
+    homeArticle: HomeUpdateTarget.Article?, onHomeArticleOpen: () -> Unit, close: () -> Unit,
 ) {
     val gatewayFactory = LocalRssReader.current
     var connected by remember { mutableStateOf<FeedIndex?>(null) }
@@ -127,7 +129,7 @@ private fun ReaderRoute(
             val inbox: @Composable () -> Unit = {
                 ReaderInbox(session, login?.user ?: "网关", close, embedded, start == ReaderStart.Resume,
                     syncFirst, { syncFirst = false }, { accounts = true }, initialBrief, onBriefOpen,
-                    initialArticle, onArticleOpen)
+                    initialArticle, onArticleOpen, homeArticle, onHomeArticleOpen)
             }
             if (embedded) Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.TopCenter) {
                 inbox()

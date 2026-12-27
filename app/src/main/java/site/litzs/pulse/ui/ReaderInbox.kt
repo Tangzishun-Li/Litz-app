@@ -182,6 +182,7 @@ internal fun ReaderInbox(
     embedded: Boolean, resume: Boolean, syncFirst: Boolean, consumed: () -> Unit, accounts: () -> Unit,
     initialBrief: BriefDocument? = null, onBriefOpen: () -> Unit = {},
     initialArticle: String? = null, onArticleOpen: () -> Unit = {},
+    homeArticle: HomeUpdateTarget.Article? = null, onHomeArticleOpen: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val jobs = rememberCoroutineScope()
@@ -371,6 +372,22 @@ internal fun ReaderInbox(
         }
         onBriefOpen()
     }
+    // A feed or account may change while the inbox is opening. Never resolve a
+    // home tap by entry ID alone, and use the same native reader as a list tap.
+    LaunchedEffect(session, homeArticle, actions.ready, accountRevision, shelf.rows) {
+        val request = homeArticle ?: return@LaunchedEffect
+        if (!actions.ready) return@LaunchedEffect
+        val latest = session.shelf.value
+        if (accountStillCurrent(request.account) &&
+            latest.directory.feeds.any { it.id == request.feedId && !it.disabled } &&
+            latest.rows.any { it.entry.id == request.entryId && it.entry.feed == request.feedId }) {
+            // The StateFlow may have finished opening just before Compose receives the rows.
+            if (byId[request.entryId]?.entry?.feed != request.feedId) return@LaunchedEffect
+            readingOrder = shelf.rows.map { it.entry.id }
+            go(request.entryId)
+        }
+        onHomeArticleOpen()
+    }
     LaunchedEffect(session, initialArticle, actions.ready, accountRevision) {
         val id = initialArticle ?: return@LaunchedEffect
         if (!actions.ready) return@LaunchedEffect
@@ -412,7 +429,7 @@ internal fun ReaderInbox(
                         actions.markRead(row)
                 }
             }
-        } else if (pref.subscriptionsFirst) section = 1
+        } else if (pref.subscriptionsFirst && homeArticle == null) section = 1
         if (syncFirst) {
             consumed()
             if (actions.ready) actions.fetch(RssQuery(limit = 12), 3)

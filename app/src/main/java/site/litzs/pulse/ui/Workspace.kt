@@ -17,9 +17,6 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
@@ -37,7 +34,7 @@ internal enum class Destination(
     val action: String? = null,
     val part: Part? = null,
 ) {
-    HOME("工作台"),
+    HOME("首页"),
     DEVICES("设备", "site.litzs.pulse.OPEN_DEVICES", Part.DEVICES),
     PROVIDERS("添加订阅", null, Part.AI),
     AI("AI 订阅", "site.litzs.pulse.OPEN_AI", Part.AI),
@@ -181,173 +178,6 @@ internal fun PairingBanner(click: () -> Unit) {
 }
 
 @Composable
-private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
-    val nodes = Device.visible(s)
-    val f = s.fleet
-    val hosts = nodes.filter { it.node != "pc" }
-    val clock = rememberFleetClock(s)
-    val stale = clock.expired
-    val partial = f?.partial == true
-    val rows = hosts.associateWith { s.monitorHost(it, clock) }
-    val live = hosts.filter { rows.getValue(it).live }
-    val colored = listOf(Foam, Lilac, Apricot, Color(0xffe0b4e4), Color(0xffc9dba9))
-    var picked by rememberSaveable { mutableIntStateOf(0) }
-    val segment = hosts.chunked(3).getOrNull(picked) ?: hosts.take(3)
-    PanelBox(color = Navy, pad = 0, click = click) {
-        Column(Modifier.padding(start = 19.dp, end = 19.dp, top = 17.dp, bottom = 13.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Dot(if (live.isEmpty()) Apricot else Foam)
-                Caption(
-                    when {
-                        f == null -> "设备监控"
-                        stale -> "上次记录"
-                        partial -> "部分服务不可用 · 主机负载"
-                        else -> "主机负载"
-                    },
-                    Color.White,
-                )
-                Spacer(Modifier.weight(1f))
-                Small(
-                    f?.let {
-                        if (it.now > 0L) minuteTime(it.now) + " 更新" else "采样时间未知"
-                    } ?: "等待采样",
-                    Cloud,
-                )
-                Glyph(Mark.NEXT, Cloud, 14.dp)
-            }
-            Row(verticalAlignment = Alignment.Bottom) {
-                if (stale) {
-                    Strong(if (f == null) "—" else hosts.size.toString(), 39, Color.White)
-                    Small(
-                        " 台服务器  ·  " +
-                            when {
-                                clock.failure != null && f == null -> "刷新失败 · 暂无读数"
-                                f == null -> "等待连接"
-                                clock.failure != null -> "无法确认 · 显示缓存"
-                                f.now <= 0L -> "采样时间未知"
-                                !clock.hasReceipt -> "显示缓存 · 尚未刷新"
-                                else -> "暂无实时数据"
-                            },
-                        Cloud,
-                        Modifier.padding(bottom = 8.dp),
-                    )
-                } else {
-                    Strong(live.size.toString(), 39, Color.White)
-                    Strong(" / " + hosts.size, 19, Cloud, Modifier.padding(bottom = 5.dp))
-                    Small(" 台在线", Cloud, Modifier.padding(bottom = 8.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                val warn =
-                    live.count {
-                        f?.nodes?.get(it.node)
-                            ?.issues(s.nodeOptions[it.node] ?: NodeOptions())
-                            .orEmpty()
-                            .isNotEmpty()
-                    }
-                if (warn > 0) Tag(warn.toString() + " 台负载偏高", Apricot, Color(0xff483e42))
-                else if (hosts.isNotEmpty())
-                    Caption("CPU  %", Cloud, Modifier.padding(bottom = 5.dp))
-            }
-            val points = segment.map { f?.nodes?.get(it.node)?.history.orEmpty() }
-            Box(Modifier.fillMaxWidth().height(81.dp).padding(vertical = 6.dp)) {
-                Canvas(Modifier.matchParentSize()) {
-                    val lines = Color.White.copy(alpha = .105f)
-                    for (i in 0..3) drawLine(
-                        lines,
-                        Offset(0f, size.height * i / 3),
-                        Offset(size.width, size.height * i / 3),
-                        1.dp.toPx(),
-                    )
-                    for (i in 1..7) drawLine(
-                        lines.copy(alpha = .045f),
-                        Offset(size.width * i / 8, 0f),
-                        Offset(size.width * i / 8, size.height),
-                        1.dp.toPx(),
-                    )
-                }
-                val max = maxOf(8f, (points.flatten().maxOrNull() ?: 0f) * 1.1f)
-                points.forEachIndexed { i, v ->
-                    Spark(
-                        v.map { it * 100f / max },
-                        colored[i],
-                        Modifier.matchParentSize(),
-                        true,
-                        true,
-                    )
-                }
-                if (points.all { it.isEmpty() })
-                    Small(
-                        if (hosts.isEmpty()) "在设备管理中添加或恢复主机" else "采样后显示各台主机的 CPU 趋势",
-                        Cloud,
-                        Modifier.align(Alignment.Center),
-                    )
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                segment.forEachIndexed { i, d ->
-                    val m = f?.nodes?.get(d.node)
-                    val sampleState = rows.getValue(d).hostStatus
-                    Column(Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Dot(colored[i], 6)
-                            Small(d.short, Cloud, Modifier.weight(1f), 1)
-                        }
-                        Strong(
-                            when {
-                                d in live -> m?.takeIf { it.cpuKnown }?.cpu?.let(::monitorPercent) ?: "—"
-                                m == null -> "待连接"
-                                sampleState == Freshness.Offline -> "已离线"
-                                f?.sourceMissing(d.node) == true -> "服务暂不可用"
-                                sampleState == Freshness.Missing -> "缺少采样"
-                                else -> "上次 " + (m?.takeIf { it.cpuKnown }?.cpu?.let(::monitorPercent) ?: "—")
-                            },
-                            if (d in live) 19 else 14,
-                            colored[i],
-                        )
-                    }
-                }
-                if (hosts.size > 3)
-                    Tool(Mark.NEXT, "下一组主机", Color.White, Color(0xff30415a)) {
-                        picked = (picked + 1) % hosts.chunked(3).size
-                    }
-            }
-            if (nodes.any { it.node == "pc" }) {
-                Spacer(Modifier.height(11.dp))
-                HorizontalDivider(color = Color.White.copy(alpha = .13f))
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(Mark.PC, Cloud, 16.dp)
-                    Small(nodes.first { it.node == "pc" }.short, Cloud, Modifier.weight(1f), 1)
-                    val m = s.savedPcMetrics
-                    Small(
-                        if (m != null)
-                            minuteTime(m.at) +
-                                "   CPU " +
-                                value(m.cpu) +
-                                "   内存 " +
-                                m.memoryPercent +
-                                "%"
-                        else "按需采样",
-                        Color.White,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun Vinyl(modifier: Modifier = Modifier, accent: Color = Apricot) {
     Canvas(modifier) {
         val r = size.minDimension / 2
@@ -369,11 +199,13 @@ internal fun Vinyl(modifier: Modifier = Modifier, accent: Color = Apricot) {
 }
 
 @Composable
-internal fun BookArt(g: Glimpse) {
+internal fun BookArt(g: Glimpse, defaultTitle: String = "书房") {
     val c = androidx.compose.ui.platform.LocalContext.current
     val id = ReaderStore.last(c).takeUnless {site.litzs.pulse.reader.ShelfFolders.hidden(c,it)}.orEmpty()
     val cover by
         produceState<android.graphics.Bitmap?>(null, id, g.at) {
+            value = null
+            if (id.isBlank()) return@produceState
             value =
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching {
@@ -385,7 +217,7 @@ internal fun BookArt(g: Glimpse) {
                 }
         }
     val clipped = RoundedCornerShape(2.dp, 5.dp, 5.dp, 2.dp)
-    val title = g.title.ifBlank { "书房" }
+    val title = g.title.ifBlank { defaultTitle }
     Box(Modifier.size(124.dp, 86.dp), contentAlignment = Alignment.Center) {
         for (i in listOf(1, -1, 0)) {
             Box(
@@ -408,7 +240,7 @@ internal fun BookArt(g: Glimpse) {
                     )
                 else {
                     BookLandscape(title.hashCode() + i, Modifier.fillMaxSize())
-                    if (i == 0)
+                    if (i == 0 && title.isNotBlank())
                         Text(
                             title,
                             Modifier.padding(start = 5.dp, top = 6.dp, end = 2.dp),
@@ -520,8 +352,8 @@ private fun ContentAccess(parts: List<Part>, open: (Destination) -> Unit) {
 }
 
 @Composable
-private fun ReaderAccess(library: Boolean, open: (Destination) -> Unit) {
-    val prefix = if (library) "library-" else "home-"
+private fun LibraryReaderAccess(open: (Destination) -> Unit) {
+    val prefix = "library-"
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(SoftSea)
         .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -551,55 +383,44 @@ internal fun Workspace(
     status: PulseUi,
     open: (Destination) -> Unit,
     library: Boolean = false,
+    visible: Boolean = true,
+    onUpdate: (HomeUpdateTarget) -> Unit = {},
 ) {
     val docks = LocalDock.current
     val enabled = LocalParts.current
-    val active = if (library) enabled.filterNot { it.landing in docks || it == Part.DEVICES }.toSet() else enabled
-    val rss = rememberHighlight(Part.RSS)
-    val music = rememberHighlight(Part.MUSIC)
+    val active = if (library) enabled.filterNot { it.landing in docks }.toSet() else enabled
+    val rss = if (library) rememberHighlight(Part.RSS) else Glimpse()
+    val music = if (library) rememberHighlight(Part.MUSIC) else Glimpse()
     val book = rememberHighlight(Part.READER)
     val subs = settings.visibleSubscriptions
-    val stamp =
-        LocalDate.now()
-            .format(DateTimeFormatter.ofPattern("M 月 d 日   EEEE", Locale.SIMPLIFIED_CHINESE))
+    val news = rememberHomeUpdates(!library && visible)
+    val visit = rememberHomeVisit(news, onUpdate)
+    val alerts = if (!library && Part.DEVICES in active && !settings.localOnly)
+        homeDeviceAlerts(settings) else emptyList()
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().testTag(if (library) "library-list" else "home-list"),
         contentPadding = screenPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            Heading(if (library) "工具组" else "工作台", if (library) "内容与工具  ·  未固定到底部的模块" else stamp) {
-                if(library) Tool(Mark.SETTINGS, "模块管理", Color.White, Navy) { open(Destination.MODULES) }
-                else {
-                    if (Destination.LIBRARY !in docks) {
-                        Row(Modifier.testTag("home-library").clip(CircleShape).background(Panel)
-                            .clickable(role = Role.Button) { open(Destination.LIBRARY) }
-                            .heightIn(min = 48.dp).padding(horizontal = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Glyph(Mark.LIBRARY, Tide, 20.dp)
-                            Strong("工具组", 15, Tide)
-                        }
-                    }
-                    Tool(Mark.SETTINGS, "打开设置", Color.White, Navy) { open(Destination.SETTINGS) }
+        if (library) {
+            item {
+                Heading("工具组", "内容与工具  ·  未固定到底部的模块") {
+                    Tool(Mark.SETTINGS, "模块管理", Color.White, Navy) { open(Destination.MODULES) }
                 }
             }
-        }
-        if (Part.READ_YOU in enabled) item(key = "article-entry") { ReaderAccess(library, open) }
-        if (!library && Destination.LIBRARY !in docks) {
-            val omitted = listOf(Part.RSS, Part.INTERESTS).filter { it in active && it.landing !in docks }
-            if (omitted.isNotEmpty()) item(key = "content-entry") { ContentAccess(omitted, open) }
-        }
-        if (!library && Part.DEVICES in active)
-            item {
-                if(settings.localOnly) PairingBanner{open(Destination.CONNECTION)}
-                else NetworkHero(settings, status) { open(Destination.DEVICES) }
+            if (Part.READ_YOU in enabled) item(key = "article-entry") { LibraryReaderAccess(open) }
+        } else {
+            item(key = "date") { HomeDate(Destination.LIBRARY !in docks, open) }
+            if (Part.MUSIC in active || Part.READER in active) {
+                item(key = "listen-read") { ListenAndRead(active, book, open) }
             }
-        if (!library && Part.DEVICES in active)
-            item {
-                site.litzs.pulse.ops.OpsWorkspaceCard { open(Destination.OPS) }
+            if (Destination.LIBRARY !in docks) {
+                val omitted = listOf(Part.RSS, Part.INTERESTS).filter { it in active && it.landing !in docks }
+                if (omitted.isNotEmpty()) item(key = "content-entry") { ContentAccess(omitted, open) }
             }
-        if (!library && active.any { it==Part.MUSIC || it==Part.READER })
-            item { ActivityTimeCard(open) }
+            if (Part.READ_YOU in active) item(key = "article-entry") { DailyReading(news, open, visit) }
+            if (news.any { !it.daily }) item(key = "following") { Following(news, visit) }
+        }
         if (!library && Part.AI in active)
             item {
                 val now = quotaDisplayTime(subs)
@@ -611,11 +432,6 @@ internal fun Workspace(
                     ) {
                         Glyph(Mark.QUOTA, Tide, 22.dp)
                         Strong("AI 订阅", modifier = Modifier.weight(1f))
-                        Small(when {
-                            subs.isEmpty() -> "选择服务"
-                            subs.size == 1 -> "剩余额度"
-                            else -> "共 " + subs.size + " 项"
-                        })
                         Glyph(Mark.NEXT, Quiet, 15.dp)
                     }
                     val single = subs.singleOrNull()
@@ -713,7 +529,13 @@ internal fun Workspace(
                     }
                 }
             }
-        if (!library && Part.TRAFFIC in active) item { TrafficEntry { open(Destination.TRAFFIC) } }
+        if (!library && Part.TOOLS in active && settings.reminders.isNotEmpty())
+            item(key = "reminders") { HomeReminders(settings.reminders) { open(Destination.TOOLS) } }
+        if (!library && alerts.isNotEmpty())
+            item(key = "device-alerts") { DeviceAlerts(alerts, open) }
+        if (!library && (Part.MUSIC in active || Part.READER in active))
+            item(key = "activity") { ActivityTimeCard(open) }
+        if (library && Part.TRAFFIC in active) item { TrafficEntry { open(Destination.TRAFFIC) } }
         if (library && active.any { it == Part.READER || it == Part.MUSIC }) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -803,18 +625,17 @@ internal fun Workspace(
             Shortcut(Mark.EDIT,"博客工作室","写文章、修订草稿与发布",Tide,SoftSea) { open(Destination.BLOG) }
         }
         if(library){
-            val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG,Part.INTERESTS,Part.READ_YOU) }
+            val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG,Part.INTERESTS,Part.READ_YOU,Part.TRAFFIC) }
             if(other.isNotEmpty()) item { Section("更多模块") }
             items(other){p->Shortcut(p.mark,p.title,p.explanation){open(p.landing)}}
             if(active.isEmpty()) item {Shortcut(Mark.SETTINGS,"管理模块","调整底部位置或启用其他模块"){open(Destination.MODULES)}}
         }
         if (!library && active.isEmpty())
-            item {
-                Shortcut(Mark.SETTINGS, "启用模块", "选择你想要的设备、订阅和阅读功能") { open(Destination.MODULES) }
-            }
-        if (!library && active.none { it in listOf(Part.DEVICES,Part.AI,Part.TRAFFIC,Part.READER,Part.MUSIC) } &&
-            active.isNotEmpty() && Destination.LIBRARY in docks)
-            item { Shortcut(Mark.LIBRARY, "前往工具组", "打开已启用的内容和工具") { open(Destination.LIBRARY) } }
+            item { HomeLink(Mark.SETTINGS, "启用模块") { open(Destination.MODULES) } }
+        if (!library && active.isNotEmpty() && active.none {
+                it in listOf(Part.MUSIC, Part.READER, Part.READ_YOU, Part.AI)
+            } && news.isEmpty() && alerts.isEmpty() && Destination.LIBRARY in docks)
+            item { HomeLink(Mark.LIBRARY, "工具组") { open(Destination.LIBRARY) } }
     }
 }
 

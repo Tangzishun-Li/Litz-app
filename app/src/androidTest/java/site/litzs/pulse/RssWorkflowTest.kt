@@ -681,13 +681,13 @@ class RssWorkflowTest {
                     }
                 }
             }
-            ui.onNodeWithTag("home-open-READ_YOU").performClick()
+            ui.onNodeWithTag("home-open-READ_YOU").assertIsDisplayed().performClick()
             awaitText(source.story.title)
             ui.onNodeWithTag("rss-tab-1").performClick()
             awaitText("我的订阅")
             ui.onNodeWithContentDescription("返回上页").performClick()
             ui.runOnIdle { go(Destination.LIBRARY) }
-            ui.onNodeWithTag("library-resume-READ_YOU").performClick()
+            ui.onNodeWithTag("library-resume-READ_YOU").assertIsDisplayed().performClick()
             awaitText("沿河走一公里")
             ui.onNode(hasText(source.rows[1].title) and hasAnyAncestor(isDialog())).assertExists()
             ui.onNodeWithContentDescription("返回最新文章").performClick()
@@ -3554,7 +3554,8 @@ class RssWorkflowTest {
                     }
                 }
             }
-            awaitText("兴趣馆")
+            awaitTag("interests-desk")
+            ui.onNodeWithTag("interests-desk").assertIsDisplayed()
             awaitText("发现")
             ui.onNodeWithText("发现").performClick()
             awaitText("GitHub 项目雷达")
@@ -4452,6 +4453,150 @@ class RssWorkflowTest {
             runBlocking { runCatching { InterestVault(c).load() } }
             accounts.save(c, ticket)
             ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    // IDs deliberately collide across the two isolated accounts. No network client is involved.
+    private fun homeVideos(label: String): ControlledReader {
+        val scope = readerScope("fixture", "home", java.util.UUID.randomUUID().toString())
+        libraries.add(scope)
+        val feeds = (1..5).map { n ->
+            Feed(n.toLong(), "合成频道 $label$n", "", 0, disabled = n == 5,
+                kind = if (n <= 2) "bili" else "youtube")
+        }
+        val remote = ControlledReader(scope, feeds)
+        remote.items = feeds.map { feed ->
+            val n = feed.id
+            val link = if (feed.kind == "bili") "https://www.bilibili.com/video/BV000000000$n"
+                else "https://www.youtube.com/watch?v=TEST000000$n"
+            RssEntry("clip-$n", n, "合成动态 $label$n", link, remote.directoryAt - n,
+                "合成列表摘要", true, false, "<p>合成原文 $label$n</p>", author = "合成作者 $label$n")
+        }
+        val directory = runBlocking { remote.directory() }
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, scope), null).use { db ->
+            val store = site.litzs.pulse.rss.ReaderStore(db, scope)
+            store.saveSources(directory)
+            store.accept(RssQuery(), RssBatch(remote.items, null), System.currentTimeMillis())
+            store.style(ReadingStyle(markOnOpen = false, autoImages = false, autoFull = false))
+        }
+        return remote
+    }
+
+    @Test fun homeVideosFollowCurrentAccountAndExcludePausedSources() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val first = homeVideos("甲")
+        val second = homeVideos("乙")
+        val visible = mutableStateOf(true)
+        fun current() = runBlocking {
+            loadHomeUpdates(c).filter { it.target is HomeUpdateTarget.Article }
+        }
+        fun expectAccount(remote: ControlledReader) {
+            val rows = current()
+            assertEquals(4, rows.size)
+            for (entry in remote.items.take(4)) {
+                val target = HomeUpdateTarget.Article(remote.account, entry.feed, entry.id)
+                val row = rows.single { it.target == target }
+                assertEquals(entry.title, row.title)
+                assertEquals(entry.author, row.source)
+                assertEquals(if (entry.feed <= 2) HomeUpdateKind.Bilibili else HomeUpdateKind.YouTube, row.kind)
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(remote.items.first().title).fetchSemanticsNodes().isNotEmpty() }
+            ui.onAllNodesWithTag("home-follow-Bilibili").assertCountEquals(2)
+            ui.onAllNodesWithTag("home-follow-YouTube").assertCountEquals(2)
+            ui.onNodeWithText(remote.items.last().title).assertDoesNotExist()
+        }
+        try {
+            ReaderSchedule.changed(c, first.account)
+            ui.setContent {
+                ChajianTheme {
+                    if (visible.value) CompositionLocalProvider(LocalParts provides setOf(Part.READ_YOU)) {
+                        Workspace(SettingsState(), PulseUi(), {})
+                    }
+                }
+            }
+            expectAccount(first)
+            val saved = current().first()
+            assertTrue(runBlocking { homeUpdateAvailable(c, saved) })
+            ReaderSchedule.changed(c, second.account)
+            expectAccount(second)
+            first.items.forEach { ui.onNodeWithText(it.title).assertDoesNotExist() }
+            assertFalse(runBlocking { homeUpdateAvailable(c, saved) })
+            assertTrue(first.fetches.isEmpty() && second.fetches.isEmpty())
+        } finally {
+            try {
+                ui.runOnIdle { visible.value = false }
+                ui.waitForIdle()
+            } finally {
+                ReaderSchedule.changed(c, previous)
+            }
+        }
+    }
+
+    @Test fun homeVideoOpensExactReaderEntryAndRejectsMismatchedTargets() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = homeVideos("甲")
+        val other = homeVideos("乙")
+        val entry = source.items[2]
+        val expected = HomeUpdateTarget.Article(source.account, entry.feed, entry.id)
+        val request = mutableStateOf<HomeUpdateTarget.Article?>(null)
+        val consumed = CopyOnWriteArrayList<HomeUpdateTarget.Article>()
+        val inbox = mutableStateOf(false)
+        val visible = mutableStateOf(true)
+        var activeSession: ReaderSession? = null
+        try {
+            ReaderSchedule.changed(c, source.account)
+            // ReaderSession captures the active epoch. Construct it only after the synthetic switch.
+            val session = ReaderSession(c, source).also { activeSession = it }
+            ui.setContent {
+                ChajianTheme {
+                    if (visible.value) CompositionLocalProvider(LocalParts provides setOf(Part.READ_YOU)) {
+                        if (inbox.value) {
+                            ReaderInbox(session, "合成阅读", { inbox.value = false }, embedded = true,
+                                resume = false, syncFirst = false, consumed = {}, accounts = {},
+                                homeArticle = request.value, onHomeArticleOpen = {
+                                    consumed.add(checkNotNull(request.value))
+                                    request.value = null
+                                })
+                        } else Workspace(SettingsState(), PulseUi(), {}, onUpdate = {
+                            request.value = it as HomeUpdateTarget.Article
+                            inbox.value = true
+                        })
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(entry.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(hasTestTag("home-follow-YouTube") and hasText(entry.title))
+                .performScrollTo().assertIsDisplayed().performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("合成原文 甲3", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(hasText(entry.title) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+            assertEquals(listOf(expected), consumed.toList())
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("返回最新文章").fetchSemanticsNodes().isEmpty() }
+            // Reading the page persists the location without publishing a new list.
+            runBlocking { session.open() }
+            assertEquals(entry.id, session.shelf.value.lastOpened)
+            assertTrue(session.shelf.value.rows.single { it.entry.id == entry.id }.entry.unread)
+            val wrong = listOf(expected.copy(feedId = 1L), expected.copy(account = other.account))
+            for ((index, stale) in wrong.withIndex()) {
+                ui.runOnIdle { request.value = stale }
+                ui.waitUntil(8_000) { consumed.size == index + 2 }
+                ui.waitForIdle()
+                ui.onNodeWithContentDescription("返回最新文章").assertDoesNotExist()
+                ui.onNodeWithText("合成原文", substring = true).assertDoesNotExist()
+            }
+            assertEquals(listOf(expected) + wrong, consumed.toList())
+            ui.onNodeWithContentDescription("返回上页").performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("home-following").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(entry.title).assertExists()
+            assertTrue(source.fetches.isEmpty())
+        } finally {
+            try {
+                ui.runOnIdle { visible.value = false }
+                ui.waitForIdle()
+            } finally {
+                activeSession?.stop()
+                ReaderSchedule.changed(c, previous)
+            }
         }
     }
 

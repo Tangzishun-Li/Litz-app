@@ -22,7 +22,21 @@ class FeatureJourneyTest {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
         check(Build.HARDWARE in setOf("goldfish","ranchu"))
         check(PhoneIdentity.HUB=="https://test.invalid/pulse")
-        waitText("今日时光")
+        waitVisible("home-date")
+    }
+    private fun waitVisible(tag:String) {
+        ui.waitUntil(15_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        ui.waitForIdle()
+        ui.onNodeWithTag(tag).assertIsDisplayed()
+    }
+    private fun openShelf() {
+        ui.onNodeWithTag("dock-BOOKS").assertTextContains("阅读").performClick()
+        waitVisible("shelf-header")
+        ui.onNodeWithTag("dock-BOOKS").assertIsSelected()
+    }
+    private fun revealActivity() {
+        ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-activity"))
+        ui.onNodeWithTag("home-activity").performScrollTo().assertIsDisplayed()
     }
     private fun waitText(text:String,part:Boolean=false) {
         try {
@@ -122,17 +136,20 @@ class FeatureJourneyTest {
         enter("关于 Litz","开发者　",true)
     }
     @Test fun activityCardAndCollection() {
+        revealActivity()
         ui.onNodeWithText("查看统计").assertIsDisplayed()
-        ui.onNodeWithText("近七天").assertDoesNotExist()
-        ui.onNodeWithTag("activity-period").performClick()
+        ui.onNode(hasText("近七天") and hasAnyAncestor(hasTestTag("home-activity"))).assertDoesNotExist()
+        ui.onNodeWithTag("activity-period").assertTextContains("今日时光").performClick()
         ui.onNodeWithTag("activity-week").assertIsDisplayed().performClick()
         ui.onNodeWithTag("activity-period").assertTextContains("近七天").performClick()
         ui.onNodeWithTag("activity-today").assertIsDisplayed().performClick()
         ui.onNodeWithTag("activity-period").assertTextContains("今日时光")
         ui.onNode(hasContentDescription("阅读近七天",substring=true)).performClick()
-        waitText("书房")
+        waitVisible("shelf-header")
         leave()
-        tap("听歌")
+        waitVisible("home-list")
+        revealActivity()
+        ui.onNode(hasText("听歌") and hasAnyAncestor(hasTestTag("home-activity"))).assertIsDisplayed().performClick()
         waitText("在线听")
         ui.onNodeWithTag("music-tab-0").assertIsSelected()
         ui.onNodeWithTag("music-tab-2").assertTextContains("在线听").assertIsDisplayed().performClick()
@@ -152,13 +169,14 @@ class FeatureJourneyTest {
         ui.waitUntil(15_000) { ui.onAllNodesWithTag("music-home").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("music-tab-0").assertIsSelected()
         ui.onNodeWithContentDescription("搜索音乐").assertIsDisplayed().assertHasClickAction()
-        tap("工具组")
+        ui.onNodeWithTag("dock-LIBRARY").assertTextContains("工具组").performClick()
         waitText("未固定到底部",true)
-        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("博客工作室"))
+        ui.onNodeWithTag("library-list").performScrollToNode(hasText("博客工作室"))
         tap("博客工作室")
         waitText("博客",true)
     }
     @Test fun timeDetailsCanMoveAcrossPeriodsAndScrubWithoutChangingTheTab() {
+        revealActivity()
         tap("查看统计")
         waitText("每小时")
         tap("全屏")
@@ -176,12 +194,12 @@ class FeatureJourneyTest {
         tap("展开时段明细")
         waitText("收起明细")
         ui.onNodeWithContentDescription("返回上一级").performClick()
-        waitText("今日时光")
+        waitVisible("home-activity")
+        ui.onNodeWithTag("activity-period").assertTextContains("今日时光")
     }
 
     @Test fun addDeskSeparatesBookListsFromDetailsAndNeverDialsWhileReviewing() {
-        ui.onAllNodesWithText("阅读").onLast().performClick()
-        waitText("书房")
+        openShelf()
         ui.onNodeWithContentDescription("添加书籍").performClick()
         waitText("整理与备份")
         ui.onNodeWithText("详情地址加书").performScrollTo().performClick()
@@ -204,7 +222,7 @@ class FeatureJourneyTest {
         ui.onNodeWithContentDescription("返回上一级").performClick()
         waitText("匹配书源")
         ui.onNodeWithContentDescription("返回上一级").performClick()
-        waitText("书房")
+        waitVisible("shelf-header")
         ui.onNodeWithContentDescription("添加书籍").performClick()
         waitText("书单互通")
         ui.onNodeWithText("书单互通").performScrollTo().performClick()
@@ -217,13 +235,12 @@ class FeatureJourneyTest {
     }
 
     @Test fun drawerExpandsThenIgnoresDownwardSwipes() {
-        ui.onAllNodesWithText("阅读").onLast().performClick()
-        waitText("书房")
+        openShelf()
         ui.onNodeWithContentDescription("云端书库").performClick()
         waitText("与已绑定的服务器同步")
         tap("全屏")
         ui.onNodeWithContentDescription("返回上一级").performClick()
-        waitText("书房")
+        waitVisible("shelf-header")
         ui.onNodeWithContentDescription("添加书籍").performClick()
         waitText("添加书源")
         waitText("添加订阅")
@@ -246,7 +263,7 @@ class FeatureJourneyTest {
         tap("订阅")
         tap("全屏")
         ui.onNodeWithContentDescription("返回上一级").performClick()
-        ui.onNodeWithText("书房").assertIsDisplayed()
+        waitVisible("shelf-header")
     }
 
     @Test fun shelfDetailsManagementAndSectionSelection() {
@@ -255,8 +272,7 @@ class FeatureJourneyTest {
         val p=ReaderStore.prefs(c)
         val edition=c.getSharedPreferences("library_edition",0)
         try {
-            ui.onAllNodesWithText("阅读").onLast().performClick()
-            waitText("书房")
+            openShelf()
             val tag="shelf-volume-"+sample.id
             ui.waitUntil(10000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
             ui.onNodeWithTag(tag).performTouchInput { longClick() }
@@ -291,7 +307,7 @@ class FeatureJourneyTest {
             waitText("书籍详情")
             ui.onNodeWithContentDescription("关闭面板").performClick()
             ui.onNodeWithContentDescription("返回书架首页").performClick()
-            waitText("书房")
+            waitVisible("shelf-header")
             ui.onNodeWithContentDescription("切换封面墙").performClick()
             shot("shelf-group")
             ui.onNodeWithContentDescription("切换书组").performClick()
@@ -324,8 +340,7 @@ class FeatureJourneyTest {
                 prefs.edit().putString(v.id+"shelf","原书架").putInt(v.id+"percent",43).apply()
             }
             ShelfFolders.save(c,names+listOf("原书架","假日","散文"))
-            ui.onAllNodesWithText("阅读").onLast().performClick()
-            waitText("书房")
+            openShelf()
             ui.onNodeWithContentDescription("管理书架").performClick()
             ui.onNodeWithContentDescription("筛选选书").performClick()
             ui.onNodeWithTag("shelf-query").performTextReplacement("山径")
@@ -363,7 +378,7 @@ class FeatureJourneyTest {
             .put("bookSourceGroup",if(n<=900)"旅行笔记" else "自然"))}
         try {
             Sources.change(c,batch)
-            ui.onAllNodesWithText("阅读").onLast().performClick()
+            openShelf()
             tap("书源")
             waitText("全部分组")
             ui.onNodeWithText("名称、域名或分组").assertDoesNotExist()
@@ -420,7 +435,7 @@ class FeatureJourneyTest {
                     ReaderStore.prefs(c).edit().putInt(id+"page",1).putInt(id+"offset",3).putInt(id+"percent",71).apply()
                 }
                 memory.pinned=SearchScope.single(sites[2])
-                ui.onAllNodesWithText("阅读").onLast().performClick()
+                openShelf()
                 tap("订阅")
                 ui.waitUntil(10000){ui.onAllNodesWithContentDescription("搜索订阅 晨读").fetchSemanticsNodes().isNotEmpty()}
                 ui.onNodeWithTag("rule-sub-"+a.id).performTouchInput {longClick()}
@@ -497,7 +512,7 @@ class FeatureJourneyTest {
             val source=ReadingSource(fixtureBook(local.origin+"/second/","云上书房"))
             val id=Serials.id(source,ShelfHit("远山来信","阿青",local.origin+"/title"))
             try {
-                ui.onAllNodesWithText("阅读").onLast().performClick()
+                openShelf()
                 tap("订阅")
                 tap("添加订阅")
                 waitText("保存并预览")
