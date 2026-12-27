@@ -2,7 +2,28 @@
 # Safe only on a disposable VM. All account state is local to the new AVD.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$HOSTED_RUNNER" == github-hosted && "$RUNNER_OS" == Linux ]]
-case "$SUITE" in reader|workspace|startup|upgrade|music17|signed|previews) ;; *) exit 2;; esac
+case "$SUITE" in
+    reader|workspace|startup|upgrade|music17|signed|previews) focus=false ;;
+    focus_home|focus_reader|focus_rss|focus_music|focus_workspace) focus=true ;;
+    *) echo "::error::Unknown device suite"; exit 2 ;;
+esac
+(
+    cd out/test
+    # Compare the exact set as well as the hashes. A partial manifest must
+    # never silently omit an APK that will be installed.
+    inputs=(debug.apk tests.apk)
+    if [[ "$SUITE" == signed ]]; then
+        inputs=(release.apk)
+    elif [[ "$focus" == false || -e release.apk ]]; then
+        inputs+=(release.apk)
+    fi
+    expected=$(sha256sum "${inputs[@]}" | LC_ALL=C sort)
+    actual=$(LC_ALL=C sort SHA256SUMS)
+    if [[ "$expected" != "$actual" ]]; then
+        echo "::error::APK checksum or file list mismatch for $SUITE"
+        exit 1
+    fi
+)
 test -c /dev/kvm
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
 work=$(mktemp -d "$RUNNER_TEMP/litz-tests.XXXXXXXX")
@@ -14,12 +35,12 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-t
 tools=$ANDROID_HOME/build-tools/36.0.0
 api=35
 image='system-images;android-35;default;x86_64'
-if [[ "$SUITE" == music17 || "$SUITE" == previews || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" != v5.2 ) ]]; then
+if [[ "$SUITE" == music17 || "$SUITE" == focus_music || "$SUITE" == focus_rss ||
+      "$SUITE" == previews || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" != v5.2 ) ]]; then
     api=37
     image='system-images;android-37.0;google_apis;x86_64'
 fi
 pkg=site.litzs.pulse
-(cd out/test && sha256sum -c SHA256SUMS)
 install_test_sdk() {
     local attempt
     for attempt in 1 2 3; do
@@ -50,7 +71,16 @@ if [[ $api == 37 ]]; then
     echo 'disk.dataPartition.size=8G' >> "$avd"
     df -h "$work"
 fi
-"$tools/aapt" dump badging out/test/release.apk > "$work/info"
+if [[ "$focus" == true ]]; then
+    # Only these two debug fixtures run, even when handed a full build.
+    "$tools/aapt" dump badging out/test/debug.apk > "$work/info"
+    grep -Fq "package: name='$pkg' versionCode='1' versionName='5.0.0'" "$work/info"
+    grep -q application-debuggable "$work/info"
+    "$tools/aapt" dump badging out/test/tests.apk > "$work/test-info"
+    grep -Fq "package: name='$pkg.test'" "$work/test-info"
+else
+    "$tools/aapt" dump badging out/test/release.apk > "$work/info"
+fi
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
 [[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss|preview[.]1))?)?$ ]]
@@ -101,18 +131,19 @@ fi
 if [[ "$SUITE" == signed ]]; then
   cp out/test/release.apk "$work/Litz-$version.apk"
 else
-  # Re-sign the two test APKs and the unmodified release with the same fresh local
-  # certificate. The key, installable packages and AVD never leave this VM.
+  # The disposable lab certificate, installable packages and AVD stay on this VM.
   export LAUNCH_PASS
   LAUNCH_PASS=$(openssl rand -hex 24)
   keytool -genkeypair -storetype PKCS12 -keystore "$work/lab.p12" -storepass:env LAUNCH_PASS \
       -keyalg RSA -keysize 2048 -alias lab -validity 2 -dname "CN=Litz Regression Lab" -noprompt
-  "$tools/zipalign" -P 16 -f 4 out/test/release.apk "$work/aligned.apk"
   sign_lab() {
       "$tools/apksigner" sign --ks "$work/lab.p12" --ks-pass env:LAUNCH_PASS \
           --v4-signing-enabled false --out "$work/$1.apk" "$2"
   }
-  sign_lab "Litz-$version" "$work/aligned.apk"
+  if [[ "$focus" == false ]]; then
+      "$tools/zipalign" -P 16 -f 4 out/test/release.apk "$work/aligned.apk"
+      sign_lab "Litz-$version" "$work/aligned.apk"
+  fi
   sign_lab tests out/test/tests.apk
   sign_lab debug out/test/debug.apk
   if [[ "$SUITE" == upgrade || "$SUITE" == music17 ]]; then
@@ -147,8 +178,10 @@ else
   fi
   unset LAUNCH_PASS
 fi
-release="$work/Litz-$version.apk"
-sha=$(sha256sum "$release" | cut -d' ' -f1)
+if [[ "$focus" == false ]]; then
+    release="$work/Litz-$version.apk"
+    sha=$(sha256sum "$release" | cut -d' ' -f1)
+fi
 adb start-server
 graphics=(-gpu swangle -feature -Vulkan -memory 3000)
 # API 37 needs the Vulkan path for task snapshots. Do not reuse the API 35 workaround.
@@ -169,11 +202,11 @@ cleanup() {
         tail -n 16 "$work/boot.log" || true
         timeout 5 adb logcat -d -b crash > "$report/crash.txt" 2>/dev/null || true
         timeout 5 adb exec-out screencap -p > "$report/last-screen.png" 2>/dev/null || true
-        if [[ "$SUITE" == reader || "$SUITE" == workspace || "$SUITE" == music17 ]]; then
+        if [[ "$focus" == true || "$SUITE" == reader || "$SUITE" == workspace || "$SUITE" == music17 ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/failed-pages" >/dev/null 2>&1 || true
+        fi
         if [[ "$SUITE" == workspace && ! -d "$report/gallery" ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/partial-gallery" >/dev/null 2>&1 || true
-        fi
         fi
     fi
     if [[ -n "${gateway_pid:-}" ]]; then kill "$gateway_pid" 2>/dev/null || true; fi
@@ -212,7 +245,9 @@ case "$SUITE" in
     *) adb install -t "$work/debug.apk" ;;
 esac
 adb install -t "$work/tests.apk"
-printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |\n' "$SUITE" "$version" >> "$GITHUB_STEP_SUMMARY"
+label="$version"
+if [[ "$focus" == true ]]; then label="debug fixture $version"; fi
+printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |\n' "$SUITE" "$label" >> "$GITHUB_STEP_SUMMARY"
 
 run_tests() {
     local group=$1 log="$report/$1.log" classes result seconds
@@ -221,7 +256,7 @@ run_tests() {
     echo "::group::$group • $classes"
     # On some emulator boots the Wi-Fi subsystem starts after sys.boot_completed.
     # Reassert the offline fixture before using it. The loopback fixtures remain available.
-    if [[ "$group" == features || "$group" == screens ]]; then
+    if [[ "$group" == features || "$group" == screens || "$group" == focus_home || "$group" == focus_reader ]]; then
         adb shell cmd connectivity airplane-mode enable
         adb shell svc data disable
         adb shell svc wifi disable
@@ -272,9 +307,8 @@ seed() {
 scenario() {
     run_tests "$1" -e hosted 1 -e upgrade "$1" -e targetCode "$code"
 }
-# Only the RSS suite binds AppWidgetHost/ReaderCardProvider; grant the same
-# workspace bind permission used above, always revoke, and propagate the
-# original test/command failure instead of masking it.
+# Real AppWidgetHost tests need temporary permission. Always revoke it and
+# propagate the original test/command failure.
 run_with_appwidget_bind() {
     local rc=0
     adb shell appwidget grantbind --package "$pkg" --user 0 || rc=$?
@@ -288,6 +322,22 @@ run_with_appwidget_bind() {
     return "$rc"
 }
 case "$SUITE" in
+    focus_home|focus_reader)
+        seed
+        run_tests "$SUITE"
+        ;;
+    focus_music)
+        seed
+        run_tests "$SUITE" -e hosted 1
+        ;;
+    focus_rss)
+        seed
+        run_with_appwidget_bind run_tests "$SUITE"
+        ;;
+    focus_workspace)
+        seed
+        run_with_appwidget_bind run_tests "$SUITE" -e bookWidgets 1
+        ;;
     previews)
         run_tests original -e hosted 1 -e upgrade original -e targetCode "$code" -e previewMatrix 1
         installed_identity 5.2.3 > "$work/installed-before"
