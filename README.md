@@ -18,7 +18,7 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**安卓升级到 [5.3.14](docs/releases/5.3.14.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.14.apk` 直接覆盖安装。5.3.13 正式版和 5.3.14-preview.1 都可以直接升级。请保留原应用、绑定和资料，升级前先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍在原手机，通用 ZIP 不含这些档案。
+**Android [5.4.0](docs/releases/5.4.0.md)**　首页可以继续听歌、接着看书，查看简报和关注动态。从 5.3.14 升级时，在 **设置 → 应用更新 → 检查更新** 查找正式版，或用同签名的 `Litz-5.4.0.apk` 覆盖安装。请保留原应用和资料，先核对[备份范围](docs/privacy.md)。通用 ZIP 不含本机账本或兴趣馆加密档案。
 
 **蜜蜂记账**　手机和电脑可以分别管理多本账、查看日历收支、设置预算和周期记账。按需开启[跨端加密流水同步](docs/beecount.md#跨端加密流水同步)。从桌面单账本升级后，首次保存会改用多账本格式。只支持单账本的旧版无法读取，请先看[升级与回滚](desktop/docs/ledger.md#升级与回滚)。
 
@@ -26,7 +26,7 @@
 
 **这台电脑能看什么？**　新版服务支持逐台设备选择同步内容和只读权限。原绑定保留原范围。切换账号时，本机待同步的更改会留在原账号下。音乐收藏时也能看清保存位置，取消本机收藏不影响网易云红心。
 
-**桌面预览版 5.3.14-preview.2**　Windows 和 Mac 可点开设备查看巡检、备份和 NAS，音乐播放页能展开队列、切换歌词视图。Windows x64 包未做发布者签名，Apple 芯片 Mac 需要 macOS 14 或更高版本，使用临时签名且未经公证。[查看桌面版说明](desktop/README.md) · [查看服务升级要求](docs/grants.md)
+**桌面预览版 5.4.0-preview.1**　Windows 和 Mac 可以[向手机申请接收一本原书](docs/desktop-books.md)，也可以[逐首核对歌单并补入飞牛](desktop/docs/music.md)。Windows x64 包未做发布者签名。Apple 芯片 Mac 需要 macOS 14 或更高版本，使用临时签名，未经公证。[桌面版说明](desktop/README.md) · [更新与校验](docs/contracts/release-manifest.md)
 
 **四款橘猫图标**　默认「搓手手」，另有「捧花」「听音乐」「伸懒腰」。手机在 **设置 → 外观与说明 → 应用图标** 切换；Windows 和 Mac 桌面预览版在 **设置 → 常规 → 外观 → 应用图标** 切换；独立 Mac 菜单栏版在 **设置菜单栏 → 应用图标** 切换。选择仅对当前设备生效，不需要网络或账号；启动底图、通知剪影、快捷方式与程序坞的生效边界见 [5.3.12 发布说明](docs/releases/5.3.12.md)。
 
@@ -40,7 +40,7 @@
 
 **订阅与提醒**　在「RSS 阅读 → 同步与提醒」开启新文章提醒，按来源选择同步后立即送达或每天固定时刻。也可以单独开启[重要故障提醒](docs/ops-center.md)和 [AI 额度低余量提醒](docs/refresh.md)。
 
-**电脑读取网易云歌单**　Windows 和 M 系列 Mac 桌面预览版可从已授权的服务端[读取歌单](desktop/docs/music.md)。登录凭据保留在服务端，播放使用匹配的本机或飞牛音频。新版歌单墙支持筛选、红心快捷卡和导入工具折叠，并在当前会话内保留页面的筛选与滚动位置。
+**电脑读取网易云歌单**　Windows 和 Apple 芯片 Mac 可从已连接的服务端[读取歌单](desktop/docs/music.md)。登录凭据保留在服务端。播放时可使用匹配的本机或飞牛音频。已开通在线播放时，还可以选择「自动」「优先在线」或「仅曲库」。歌单墙保留当前会话的筛选与滚动位置。
 
 **网易云在线播放**　打开 **音乐 → 管理 → 音乐设置 → 播放网络**，可以查看当前线路并开关[网易云优先加速](docs/music.md#网易云在线播放的可选线路)。需要已配对的内容服务提供加速入口。加速首段不可用时，手机会尝试原线路。
 
@@ -61,7 +61,7 @@
 
 </details>
 
-[上一版的改动](docs/releases/5.3.13.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
+[上一版的改动](docs/releases/5.3.14.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
 
 **切换预览**　在 **设置 → 应用更新 → 模块预览 → 查看预览版** 手动查询。每次只能安装一个版本，同批的四个预览可以互切。装上 5.3.0 或更新的正式版后仍可查看这些预览，不能再用旧预览覆盖。详见[预览说明与验证记录](docs/preview-updates.md)。
 

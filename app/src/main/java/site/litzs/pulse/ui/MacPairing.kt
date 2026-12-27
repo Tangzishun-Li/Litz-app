@@ -473,7 +473,10 @@ internal fun MacPairingDialog(
                             }
                         }
                         if (code != null) {
-                            Small("在电脑「设备监控 → 连接服务器 → 手机配对码」中填写地址和配对码，勾选相同的选项。请勿转发给他人。", lines = 4)
+                            Small("在电脑打开「设备监控」。已连接的电脑先刷新，在「服务器只读监控」点「更换授权」。首次连接点「连接服务器」。",
+                                lines = Int.MAX_VALUE)
+                            Small("选择「手机配对码」，填入地址和配对码，核对两端所选的只读范围一致。请勿转发配对码。",
+                                lines = Int.MAX_VALUE)
                             Button({
                                 hint = try {
                                     val clip = macClip(link.edge, code)

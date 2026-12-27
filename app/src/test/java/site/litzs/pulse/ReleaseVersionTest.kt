@@ -57,6 +57,16 @@ class ReleaseVersionTest {
         assertNull(LitzVersion.read("5.3.14-previewX1"))
     }
 
+    @Test fun stableMinorUpdateNeedsANewerInstallCodeAndCannotRollBack() {
+        assertTrue(Releases.newer("5.4.0", "5.3.14"))
+        assertTrue(canInstallVersion("5.3.14", 54, "5.4.0", 55, false))
+        assertTrue(canInstallVersion("5.3.14-preview.1", 53, "5.4.0", 55, false))
+        assertFalse(canInstallVersion("5.3.14", 54, "5.4.0", 54, false))
+        assertFalse(canInstallVersion("5.3.14", 54, "5.4.0", 55, true))
+        assertFalse(canInstallVersion("5.4.0", 55, "5.3.14", 56, false))
+        assertFalse(canInstallVersion("5.4.0", 55, "5.4.0-preview.1", 56, true))
+    }
+
     @Test fun channelNamesAreStrictAndCannotBecomePaths() {
         for (name in listOf("5.2-rss", "v5.2.4-music", "05.2.4-reader", "5.2.4-debug",
             "5.2.4-rss.apk", "5.2.4-rss/../", "5.2.4-RSS", "5.2.4-", "5.2.4-rss\n")) {

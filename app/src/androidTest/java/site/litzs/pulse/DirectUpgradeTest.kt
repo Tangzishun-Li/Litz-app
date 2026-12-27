@@ -50,7 +50,7 @@ class DirectUpgradeTest {
             if (args.getString("combined") == "1") {
                 check(target > 38 && phase != "original")
                 val version = checkNotNull(args.getString("installedVersion"))
-                check(Regex("5[.]3[.][0-9]+").matches(version))
+                check(Regex("5[.][0-9]+[.][0-9]+").matches(version))
                 assertEquals(version, info.versionName)
             } else check(target == 38)
         }
