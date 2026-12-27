@@ -21,6 +21,168 @@ fn fixture(time: i64) -> Value {
     })
 }
 
+fn suggested_pairing() -> (Credentials, Report) {
+    let keys = Credentials::Read {
+        origin: "https://desk.invalid".into(),
+        token: "r".repeat(43),
+    };
+    let mut report: Report = serde_json::from_value(json!({
+        "version": 1, "generatedAt": now(), "pairDefaults": ["netease", "monitor", "details"]
+    }))
+    .unwrap();
+    report.authenticated_origin = Some(keys.address().to_owned());
+    report.received = Some(Instant::now());
+    (keys, report)
+}
+
+#[test]
+fn suggestions_are_neither_grants_nor_cached_authority() {
+    let (keys, mut report) = suggested_pairing();
+    let proposed = Form::replacement(&keys, Some(&report));
+    assert_eq!(proposed.grants, ["details", "monitor", "netease"]);
+    assert_eq!(proposed.address, keys.address());
+    assert!(!proposed.can_submit() && proposed.confirm.is_none() && !proposed.books_only);
+    assert!(!report.allows("netease") && report.grants.is_none());
+    let saved = serde_json::to_value(&report).unwrap();
+    assert!(saved.get("authenticatedOrigin").is_none() && saved.get("pairDefaults").is_none());
+    report.device = Some("a".repeat(16));
+    report.grants = Some(vec!["usage".to_owned()]);
+    assert!(report.allows("usage") && !report.allows("monitor"));
+    assert_eq!(
+        Form::replacement(&keys, Some(&report)).grants,
+        proposed.grants
+    );
+    report.grants = Some(vec!["details".to_owned()]);
+    assert!(report.checked().is_err());
+    assert!(Form::replacement(&keys, Some(&report)).grants.is_empty());
+
+    let (_, mut report) = suggested_pairing();
+    let agent = Credentials::Agent {
+        origin: keys.address().into(),
+        token: "a".repeat(64),
+    };
+    assert!(report.defaults_for(&agent).is_none());
+    assert!(Form::replacement(&keys, None).grants.is_empty());
+    report.cached = true;
+    assert!(report.defaults_for(&keys).is_none());
+    report.cached = false;
+    report.received = Instant::now().checked_sub(Duration::from_secs(901));
+    assert!(report.defaults_for(&keys).is_none());
+    report.received = Some(Instant::now());
+    report.authenticated_origin = Some("https://other.invalid".into());
+    assert!(report.defaults_for(&keys).is_none());
+    report.authenticated_origin = None;
+    assert!(report.defaults_for(&keys).is_none());
+}
+
+#[test]
+fn invalid_pair_defaults_never_preselect_a_subset_or_book_only() {
+    let (keys, _) = suggested_pairing();
+    for defaults in [
+        json!(null),
+        json!([]),
+        json!("monitor"),
+        json!(["monitor", false]),
+        json!(["monitor", "nodes"]),
+        json!(["usage", "usage"]),
+        json!(["unread", "details"]),
+        json!(["processes"]),
+        json!(["flow"]),
+    ] {
+        let mut data = fixture(now());
+        data["pairDefaults"] = defaults;
+        let mut report: Report = serde_json::from_value(data).unwrap();
+        report.received = Some(Instant::now());
+        report.authenticated_origin = Some(keys.address().into());
+        report.checked().unwrap();
+        let form = Form::replacement(&keys, Some(&report));
+        assert!(form.suggestion.is_none() && form.grants.is_empty() && !form.books_only);
+    }
+}
+
+#[test]
+fn user_can_reduce_or_clear_only_the_offered_scopes_and_cancel() {
+    let (keys, report) = suggested_pairing();
+    let mut form = Form::replacement(&keys, Some(&report));
+    let ctx = ui_context();
+    let click = click_form(&ctx);
+    click(&mut form, "设备监控");
+    assert_eq!(form.grants, ["netease"]);
+    for width in [330., 660., 1008.] {
+        layout(&ctx, width, |ui| assert!(form.ui(ui).is_none()));
+        assert_eq!(form.grants, ["netease"]);
+    }
+    click(&mut form, "清空");
+    assert!(form.grants.is_empty() && !form.books_only);
+    click(&mut form, "全选");
+    assert_eq!(form.grants, ["details", "monitor", "netease"]);
+    click(&mut form, "只申请书籍");
+    assert!(form.grants.is_empty() && form.books_only);
+    form.input = "Q".repeat(20);
+    click(&mut form, "核对地址");
+    assert!(form.confirm.as_ref().is_some_and(Pairing::books_only) && !form.can_submit());
+    click(&mut form, "重新填写");
+    click(&mut form, "只申请书籍");
+    assert!(form.grants.is_empty() && !form.books_only);
+    click(&mut form, "全选");
+    form.input = "Q".repeat(20);
+    click(&mut form, "核对地址");
+    assert_eq!(
+        form.confirm.as_ref().unwrap().grant_labels(),
+        "设备监控、网易云歌单、设备资源与趋势"
+    );
+    assert!(!form.can_submit());
+    let mut devices = Devices {
+        read: Some(keys),
+        report: Some(report),
+        form: Some(form),
+        ..Devices::default()
+    };
+    assert!(devices.back() && devices.form.is_none() && devices.work.is_none());
+    assert_eq!(
+        devices.read.as_ref().unwrap().address(),
+        "https://desk.invalid"
+    );
+    assert!(devices.report.is_some() && !devices.pairing);
+    devices.form = Some(Form::replacement(
+        devices.read.as_ref().unwrap(),
+        devices.report.as_ref(),
+    ));
+    devices.revoke_read(&mut Store::memory());
+    assert!(devices.form.is_none() && devices.report.is_none() && devices.read.is_none());
+}
+
+#[test]
+fn edited_or_pasted_origin_and_token_mode_discard_the_suggestion() {
+    let (keys, report) = suggested_pairing();
+    let ctx = ui_context();
+    for (address, input, mode) in [
+        ("https://desk.invalid:444", "", Mode::Pair),
+        ("", "https://desk.invalid\nQQQQ", Mode::Pair),
+        (
+            "https://desk.invalid",
+            "https://other.invalid\nQQQQ",
+            Mode::Pair,
+        ),
+        ("https://desk.invalid", "", Mode::Token),
+    ] {
+        let mut form = Form::replacement(&keys, Some(&report));
+        form.input = format!("https://DESK.invalid:443/pulse-edge/\r\n{}", "Q".repeat(20));
+        layout(&ctx, 660., |ui| assert!(form.ui(ui).is_none()));
+        assert!(form.suggestion.is_some());
+        form.address = address.into();
+        form.input = input.into();
+        form.mode = mode;
+        layout(&ctx, 660., |ui| assert!(form.ui(ui).is_none()));
+        assert!(form.grants.is_empty() && form.suggestion.is_none() && !form.books_only);
+        form.address = keys.address().into();
+        form.input.clear();
+        form.mode = Mode::Pair;
+        layout(&ctx, 660., |ui| assert!(form.ui(ui).is_none()));
+        assert!(form.grants.is_empty() && form.suggestion.is_none());
+    }
+}
+
 #[test]
 fn desktop_payload_is_bounded_and_last_samples_are_not_live_forever() {
     let time = now();

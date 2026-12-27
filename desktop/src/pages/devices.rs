@@ -442,6 +442,11 @@ fn page(ui: &mut Ui, id: impl std::hash::Hash, draw: impl FnOnce(&mut Ui)) {
         });
 }
 
+struct SuggestedScopes {
+    origin: String,
+    grants: Vec<String>,
+}
+
 struct Form {
     address: String,
     input: String,
@@ -451,6 +456,7 @@ struct Form {
     error: Option<&'static str>,
     grants: Vec<String>,
     books_only: bool,
+    suggestion: Option<SuggestedScopes>,
 }
 impl Default for Form {
     fn default() -> Self {
@@ -463,11 +469,115 @@ impl Default for Form {
             error: None,
             grants: Vec::new(),
             books_only: false,
+            suggestion: None,
         }
     }
 }
 
 impl Form {
+    // Called once on explicit replacement, never on refresh or first pairing.
+    fn replacement(read: &Credentials, report: Option<&Report>) -> Self {
+        let Some(grants) = report.and_then(|r| r.defaults_for(read)) else {
+            return Self::default();
+        };
+        Self {
+            address: read.address().to_owned(),
+            grants: grants.to_vec(),
+            suggestion: Some(SuggestedScopes {
+                origin: read.address().to_owned(),
+                grants: grants.to_vec(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn discard_foreign_suggestion(&mut self) {
+        let Some(suggestion) = &self.suggestion else {
+            return;
+        };
+        let matches_origin =
+            |raw: &str| gateway::origin(raw).is_ok_and(|url| url == suggestion.origin);
+        if self.mode == Mode::Pair
+            && matches_origin(&self.address)
+            && self
+                .input
+                .trim()
+                .split_once('\n')
+                .is_none_or(|(line, _)| matches_origin(line))
+        {
+            return;
+        }
+        self.suggestion = None;
+        self.grants.clear();
+        self.books_only = false;
+        self.confirm = None;
+        self.allow_replacement = false;
+    }
+
+    fn scopes(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("只读范围");
+            if let Some(suggestion) = &self.suggestion {
+                if ui
+                    .add_enabled(!self.books_only, egui::Button::new("全选"))
+                    .clicked()
+                {
+                    self.grants.clone_from(&suggestion.grants);
+                }
+            }
+            if ui.button("清空").clicked() {
+                self.grants.clear();
+                self.books_only = false;
+            }
+            if ui.checkbox(&mut self.books_only, "只申请书籍").changed() {
+                self.grants.clear();
+            }
+        });
+        if self.books_only {
+            muted(
+                ui,
+                "需手机生成同类配对码。旧网关不支持时保留原连接。配对后到书房申请一本原书。",
+            );
+            return;
+        }
+        if self.suggestion.is_some() {
+            muted(
+                ui,
+                "可改选此网关建议的范围。全选仅包含下列项目，兑换前原授权不变。",
+            );
+        } else {
+            muted(ui, "请按手机所选范围逐项勾选。节点管理没有桌面接口。");
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (key, label) in GRANTS {
+                if self
+                    .suggestion
+                    .as_ref()
+                    .is_some_and(|s| !s.grants.iter().any(|g| g == key))
+                {
+                    continue;
+                }
+                let enabled =
+                    !gateway::requires_monitor(key) || self.grants.iter().any(|g| g == "monitor");
+                let mut checked = self.grants.iter().any(|g| g == key);
+                if ui
+                    .add_enabled(enabled, egui::Checkbox::new(&mut checked, label))
+                    .on_disabled_hover_text("请先勾选设备监控")
+                    .changed()
+                {
+                    if checked {
+                        self.grants.push(key.to_owned());
+                        self.grants.sort();
+                    } else {
+                        self.grants.retain(|g| {
+                            g != key && (key != "monitor" || !gateway::requires_monitor(g))
+                        });
+                    }
+                }
+            }
+        });
+    }
+
     // The legacy gateway rotates its one read-only credential on redemption.
     // A collector registration or validation of an existing token never does.
     fn can_submit(&self) -> bool {
@@ -491,6 +601,10 @@ impl Form {
                     );
                 }
                 Mode::Pair => {
+                    let labels = pair.grant_labels();
+                    if !labels.is_empty() {
+                        ui.label(format!("本次申请 · {labels}"));
+                    }
                     error(
                         ui,
                         "新服务器按本设备选择的只读范围授权，其他设备互不影响；旧版网关仍只保留一个桌面只读授权，兑换新码后原设备将失效。",
@@ -501,6 +615,7 @@ impl Form {
                         self.mode = Mode::Token;
                         self.confirm = None;
                         self.allow_replacement = false;
+                        self.discard_foreign_suggestion();
                         return None;
                     }
                 }
@@ -544,42 +659,15 @@ impl Form {
                 ui,
                 match self.mode {
                     Mode::Pair => {
-                        "手机「设置 → 连接设置 → 连接 Mac 或 Windows」。旧版叫「连接 Mac」。配对码 15 分钟内有效，可在第二栏粘贴两行配对信息。"
+                        "手机「设置 → 连接设置 → 连接 Mac 或 Windows」（旧版叫「连接 Mac」）。两端选择须一致。配对码 15 分钟内有效，可在第二栏粘贴两行配对信息。"
                     }
-                    Mode::Token => "只填写已保存的桌面只读令牌。重新签发会让旧 Mac 的授权失效。",
+                    Mode::Token => "只填写已保存的桌面只读令牌。旧版网关重新签发会让原电脑的授权失效。",
                     Mode::Join => {
                         "手机设备管理 → 添加监控设备。这里使用主机配对码，与只读码用途不同。"
                     }
                 },
             );
             field(ui, &mut self.address, "https://…  网关地址", 1024, false);
-            if self.mode == Mode::Pair {
-                ui.label("只读范围（显式选择；节点管理当前没有桌面接口，不授予）");
-                ui.horizontal_wrapped(|ui| {
-                    for (key, label) in GRANTS {
-                        let mut checked = self.grants.iter().any(|g| g.as_str() == key);
-                        if ui
-                            .add_enabled(!self.books_only, egui::Checkbox::new(&mut checked, label))
-                            .changed()
-                        {
-                            if checked {
-                                self.grants.push(key.to_owned());
-                                self.grants.sort();
-                            } else {
-                                self.grants.retain(|g| g.as_str() != key);
-                            }
-                            self.confirm = None;
-                        }
-                    }
-                });
-                ui.add_enabled(
-                    self.grants.is_empty(),
-                    egui::Checkbox::new(&mut self.books_only, "只申请书籍"),
-                );
-                if self.books_only {
-                    muted(ui, "需手机生成同类配对码。旧网关不支持时保留原连接。配对后到书房申请一本原书。");
-                }
-            }
             if self.mode == Mode::Token {
                 field(ui, &mut self.input, "43 位桌面只读令牌", 128, true);
             } else {
@@ -591,6 +679,10 @@ impl Form {
                         .desired_width(f32::INFINITY)
                         .char_limit(1201),
                 );
+            }
+            self.discard_foreign_suggestion();
+            if self.mode == Mode::Pair {
+                self.scopes(ui);
             }
             if let Some(msg) = self.error {
                 error(ui, msg);
@@ -778,6 +870,13 @@ impl Devices {
     fn revoke_read(&mut self, store: &mut Store) {
         self.auto_read = false;
         self.next_read = None;
+        if self
+            .form
+            .as_ref()
+            .is_some_and(|form| form.suggestion.is_some())
+        {
+            self.form = None;
+        }
         if !self.uploading {
             self.work = None;
         }
@@ -1063,16 +1162,20 @@ impl Devices {
             ui.label(keys.address());
             ui.horizontal_wrapped(|ui| {
                 if ui.button("更换授权").clicked() {
-                    self.form = Some(Form::default());
+                    self.form = Some(Form::replacement(keys, self.report.as_ref()));
                 }
                 if ui.button("忘记只读连接").clicked() {
                     self.forget = Some(false);
                 }
             });
+            muted(
+                ui,
+                "如需调整，先刷新，再用手机「连接 Mac 或 Windows」生成新码，在这里更换授权。",
+            );
         } else {
             muted(
                 ui,
-                "用手机的电脑配对码，查看已授权的设备负载、Codex 额度和 RSS 未读数。",
+                "在手机「连接 Mac 或 Windows」选择范围，生成电脑配对码。",
             );
         }
         ui.separator();
@@ -1216,7 +1319,7 @@ impl Devices {
                             (
                                 Mark::Server,
                                 "查看其他设备",
-                                "用手机的电脑配对码，只读查看负载、Codex 额度和 RSS 未读数。",
+                                "手机「连接 Mac 或 Windows」生成配对码，按所选范围只读查看。",
                                 "连接服务器",
                             ),
                             (
@@ -1286,8 +1389,33 @@ fn replacing_legacy_read_access_is_optional_and_specific_to_one_exchange() {
         tests::layout(&ctx, width, |ui| assert!(form.ui(ui).is_none()));
         assert!(!form.allow_replacement && !form.can_submit());
     }
-    // Drive the confirmation form itself. No HTTP client or session is involved.
-    let click = |form: &mut Form, label: &str| {
+    let click = click_form(&ctx);
+    click(&mut form, "替换授权并兑换");
+    assert!(form.confirm.is_some() && !form.can_submit());
+    click(&mut form, "允许替换此网关的旧只读授权");
+    assert!(form.can_submit());
+    click(&mut form, "保留旧授权，改用已有只读令牌");
+    assert!(form.confirm.is_none() && !form.allow_replacement && !form.can_submit());
+    assert!(form.mode == Mode::Token && form.input.is_empty());
+    assert_eq!(form.address, "https://device.example.invalid");
+    form.confirm = Some(
+        Pairing::new(
+            "https://device.example.invalid",
+            &"A".repeat(43),
+            Mode::Token,
+        )
+        .unwrap(),
+    );
+    assert!(form.can_submit());
+    form.mode = Mode::Join;
+    form.confirm = Some(pair(Mode::Join));
+    assert!(form.can_submit());
+}
+
+// Drive the form itself. No HTTP client or session is involved.
+#[cfg(test)]
+fn click_form(ctx: &egui::Context) -> impl Fn(&mut Form, &str) + '_ {
+    move |form, label| {
         let frame = |form: &mut Form, events| {
             ctx.run(
                 egui::RawInput {
@@ -1328,25 +1456,5 @@ fn replacing_legacy_read_access_is_optional_and_specific_to_one_exchange() {
                 ],
             );
         }
-    };
-    click(&mut form, "替换授权并兑换");
-    assert!(form.confirm.is_some() && !form.can_submit());
-    click(&mut form, "允许替换此网关的旧只读授权");
-    assert!(form.can_submit());
-    click(&mut form, "保留旧授权，改用已有只读令牌");
-    assert!(form.confirm.is_none() && !form.allow_replacement && !form.can_submit());
-    assert!(form.mode == Mode::Token && form.input.is_empty());
-    assert_eq!(form.address, "https://device.example.invalid");
-    form.confirm = Some(
-        Pairing::new(
-            "https://device.example.invalid",
-            &"A".repeat(43),
-            Mode::Token,
-        )
-        .unwrap(),
-    );
-    assert!(form.can_submit());
-    form.mode = Mode::Join;
-    form.confirm = Some(pair(Mode::Join));
-    assert!(form.can_submit());
+    }
 }
