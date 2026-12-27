@@ -260,6 +260,8 @@ const STEPS: &[&str] = &[
     "tools",
     "ledger",
     "sync",
+    "music-wall",
+    "music-playlist",
     "home",
 ];
 struct Smoke {
@@ -298,6 +300,15 @@ impl Smoke {
         if !app.smoke_step(id) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return false;
+        }
+        if self.frame_no == 0 && id == "music-wall" {
+            ctx.set_theme(if std::env::var_os("LITZ_PREVIEW_COMPACT").is_some() {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+        } else if self.frame_no == 0 && id == "home" {
+            ctx.set_theme(egui::ThemePreference::System);
         }
         self.frame_no += 1;
         let mut advance = self.frame_no >= 3;

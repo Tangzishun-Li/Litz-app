@@ -48,7 +48,7 @@ fn hex(s: &str, n: usize) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Song {
     kind: String,
@@ -265,26 +265,26 @@ impl Snapshot {
             return Err(NET_ERROR);
         }
         let root: Value = serde_json::from_slice(bytes).map_err(|_| NET_ERROR)?;
-        Self::netease_from(&root, when, false).map_err(|_| NET_ERROR)
-    }
-    /// Same conversion as a public NetEase page. The cloud endpoint may
-    /// explicitly return an empty playlist, which is still readable metadata.
-    pub(super) fn netease_cloud(name: &str, tracks: &[Value], when: i64) -> Outcome<Self> {
-        let root = json!({"name": name, "tracks": tracks});
-        Self::netease_from(&root, when, true)
-    }
-    fn netease_from(root: &Value, when: i64, allow_empty: bool) -> Outcome<Self> {
-        let list = root.get("playlist").unwrap_or(root);
+        let list = root.get("playlist").unwrap_or(&root);
         let title = list["name"]
             .as_str()
-            .filter(|v| netease_title(v) && (allow_empty || v.chars().count() <= 80))
+            .filter(|v| v.chars().count() <= 80)
             .ok_or(NET_ERROR)?;
         let entries = list
             .get("tracks")
             .or_else(|| list.get("songs"))
             .and_then(Value::as_array)
-            .filter(|items| (allow_empty || !items.is_empty()) && items.len() <= LIMIT)
+            .filter(|items| !items.is_empty())
             .ok_or(NET_ERROR)?;
+        Self::netease_cloud(title, entries, when)
+    }
+
+    /// Read the validated response slice directly rather than serializing a
+    /// second JSON tree for up to 3,000 songs. Cloud lists may be empty.
+    pub(super) fn netease_cloud(title: &str, entries: &[Value], when: i64) -> Outcome<Self> {
+        if !netease_title(title) || entries.len() > LIMIT {
+            return Err(NET_ERROR);
+        }
         let mut songs = Vec::with_capacity(entries.len());
         for entry in entries {
             let artist = entry
@@ -333,8 +333,13 @@ impl Snapshot {
         })
     }
     pub fn mapping(&self, lib: &Library) -> Matching {
-        let index = Catalog::new(lib);
-        index.resolve(self)
+        if self.songs.is_empty() || lib.tracks.is_empty() {
+            return Matching {
+                slots: vec![None; self.songs.len()],
+                playable: Vec::new(),
+            };
+        }
+        Catalog::new(lib).resolve(self)
     }
     pub fn queue(&self, m: &Matching) -> Option<Queue> {
         if self.index >= m.slots.len() || m.playable.is_empty() {

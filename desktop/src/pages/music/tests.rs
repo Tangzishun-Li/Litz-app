@@ -560,6 +560,88 @@ fn assert_visible_text_fits(out: egui::FullOutput, width: f32, label: &str) {
 }
 
 #[test]
+fn playlist_smoke_steps_show_real_controls_without_fetching_media() {
+    for (width, theme) in [(360., egui::Theme::Dark), (980., egui::Theme::Light)] {
+        let ctx = egui::Context::default();
+        crate::shell::configure(&ctx);
+        ctx.set_theme(theme);
+        let mut store = Store::memory();
+        let mut cx = context(&mut store);
+        let mut app = Music::default();
+        for (detail, expected) in [
+            (false, ["晴日漂流", "导入与工具"]),
+            (true, ["晴日漂流", "出发前的蓝色"]),
+        ] {
+            assert!(app.seed_playlist_preview(cx.store, detail));
+            app.tick(&ctx, &mut cx);
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| app.ui(ui, &mut cx));
+            });
+            for label in expected {
+                assert!(
+                    out.shapes.iter().any(|shape| matches!(&shape.shape,
+                        egui::Shape::Text(t) if t.galley.text().contains(label)
+                            && shape.clip_rect.intersects(t.visual_bounding_rect())
+                    )),
+                    "missing {label} at {width}"
+                );
+            }
+            assert_visible_text_fits(out, width, "playlist preview");
+            assert!(!app.art.busy() && !app.cloud.busy() && app.player.is_none());
+            assert!(app.cloud.streams.is_empty() && app.remote.profile.is_none());
+        }
+        let matched = app.matched.as_ref().unwrap();
+        assert_eq!(matched.playable.len(), 7);
+        assert_eq!(matched.missing(), 1);
+        assert!(app.db.queue.ids().is_empty());
+    }
+}
+
+#[test]
+fn playlist_actions_and_cover_loading_stay_inside_the_visible_tile() {
+    use super::landing::ArtKind;
+    let ctx = egui::Context::default();
+    let mut requested = Vec::new();
+    let _ = ctx.run(input(360.), |ctx| {
+        requested.clear();
+        CentralPanel::default().show(ctx, |ui| {
+            ui.set_clip_rect(Rect::from_min_size(
+                ui.min_rect().min,
+                egui::vec2(340., 160.),
+            ));
+            for key in ["visible", "below"] {
+                ui.push_id(key, |ui| {
+                    let tile = playlist_ui::Tile {
+                        key,
+                        title: "合成歌单",
+                        source: "手机歌单",
+                        count: "8 首".into(),
+                        kind: ArtKind::Playlist,
+                        busy: false,
+                        loading: false,
+                    };
+                    let opened = tile.show(
+                        ui,
+                        170.,
+                        || {
+                            requested.push(key);
+                            None
+                        },
+                        Some(|ui: &mut egui::Ui| {
+                            ui.label("管理");
+                        }),
+                    );
+                    assert!(!opened);
+                });
+            }
+        });
+    });
+    assert_eq!(requested, ["visible"]);
+    assert_eq!(playlist_ui::total_seconds([61, 120].into_iter()), 181);
+    assert_eq!(playlist_ui::total_seconds([61, 0].into_iter()), 0);
+}
+
+#[test]
 fn cloud_wall_and_nas_fit_narrow_long_names_in_light_and_dark() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();

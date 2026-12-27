@@ -27,6 +27,7 @@ pub(super) struct SongView {
     // Owned by the immutable snapshot. Reuse text hits while the player repaints,
     // but always apply the current mapping after a library change.
     hits: Option<(String, Vec<usize>)>,
+    seconds: Option<u64>,
 }
 
 impl SongView {
@@ -87,49 +88,6 @@ pub(super) fn line(p: &Painter, at: Pos2, width: f32, size: f32, ink: Color32, t
     p.galley(at - vec2(0., galley.size().y * 0.5), galley, ink);
 }
 
-fn banner(ui: &mut Ui, title: &str, key: &str, heart: bool, count: usize) {
-    let compact = ui.available_width() < 510.;
-    let height = if compact { 90. } else { 112. };
-    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    hit.on_hover_text(title);
-    let p = ui.painter_at(r);
-    let (ink, _) = landing::feature_background(&p, r, heart, ui.visuals().dark_mode);
-    let edge = height - 28.;
-    let cover = Rect::from_min_size(r.min + Vec2::splat(14.), Vec2::splat(edge));
-    if !compact {
-        // The same record and concentric lines as the phone's featured tiles.
-        landing::disc(&p, cover.center() + vec2(edge * 0.30, 0.), edge * 0.93);
-    }
-    landing::playlist_cover(
-        &p.with_clip_rect(cover),
-        cover,
-        key,
-        if heart {
-            ArtKind::Heart
-        } else {
-            ArtKind::Playlist
-        },
-    );
-    let x = cover.right() + if compact { 14. } else { 42. };
-    let w = detail_width(r.right() - x - if compact { 14. } else { 120. });
-    line(
-        &p,
-        pos2(x, r.center().y - 17.),
-        w,
-        13.,
-        ink,
-        &format!("网易云歌单   /   {count} 首"),
-    );
-    line(
-        &p,
-        pos2(x, r.center().y + 12.),
-        w,
-        if compact { 19. } else { 25. },
-        ink,
-        title,
-    );
-}
-
 fn triangle(p: &Painter, center: Pos2, ink: Color32) {
     p.add(Shape::convex_polygon(
         vec![
@@ -179,7 +137,7 @@ fn heading(ui: &mut Ui) {
     if col.numbered {
         label(23., Align2::CENTER_CENTER, "#");
     }
-    label(col.title, Align2::LEFT_CENTER, "歌曲 / 歌手");
+    label(col.title, Align2::LEFT_CENTER, "歌曲");
     if let Some(x) = col.album {
         label(x, Align2::LEFT_CENTER, "专辑");
     }
@@ -187,7 +145,6 @@ fn heading(ui: &mut Ui) {
         label(x, Align2::LEFT_CENTER, "时长");
     }
     label(col.action, Align2::CENTER_CENTER, "播放");
-    label(r.width() - 21., Align2::CENTER_CENTER, "详情");
 }
 
 pub(super) const HEIGHT: f32 = 62.;
@@ -278,8 +235,15 @@ pub(super) fn song_row(
     let y = r.center().y;
     let ink = ui.visuals().text_color();
     let subtle = secondary(ui);
-    let active = hit.hovered() || hit.has_focus();
+    let active = hit.hovered() || hit.has_focus() || info.hovered() || info.has_focus();
     row_background(ui, &p, r, i, active, current, col.title);
+    if current {
+        p.rect_filled(
+            Rect::from_center_size(pos2(x + 2., y), vec2(3., 30.)),
+            2,
+            accent(ui),
+        );
+    }
     if col.numbered {
         if current {
             for (k, h) in [8., 16., 11.].into_iter().enumerate() {
@@ -377,22 +341,16 @@ pub(super) fn song_row(
         return Some(SongAction::Details);
     }
     if ready {
-        p.circle_filled(
-            at,
-            15.,
-            if active || current {
-                Color32::from_rgb(16, 111, 99)
-            } else {
-                soft(ui)
-            },
-        );
+        if active || current {
+            p.circle_filled(at, 15., Color32::from_rgb(16, 111, 99));
+        }
         triangle(
             &p,
             at,
             if active || current {
                 Color32::WHITE
             } else {
-                accent(ui)
+                subtle
             },
         );
         hit.widget_info(|| {
@@ -538,14 +496,35 @@ impl Music {
             .get_or_insert_with(|| snapshot.mapping(&self.db));
         let heart = netease::is_heart_name(&snapshot.title)
             || self.db.heart_entry.as_ref() == Some(&open.key);
-        banner(ui, &snapshot.title, &open.key, heart, songs.len());
+        let texture = matched.playable.first().and_then(|id| {
+            self.art.track(
+                self.db.tracks.get(id)?,
+                self.db.stats.get(id),
+                self.remote.profile.as_ref().filter(|_| self.db.nas_art),
+                false,
+            )
+        });
         let state = &mut open.songs;
+        let seconds = *state
+            .seconds
+            .get_or_insert_with(|| playlist_ui::total_seconds(songs.iter().map(|s| s.seconds)));
+        playlist_ui::banner(
+            ui,
+            &open.key,
+            &snapshot.title,
+            if heart {
+                ArtKind::Heart
+            } else {
+                ArtKind::Bound
+            },
+            texture,
+            &playlist_ui::metadata("网易云歌单", songs.len(), seconds),
+        );
         let mut batch = false;
         let mut backup = false;
         if available || paired {
             ui.horizontal_wrapped(|ui| {
                 if available {
-                    muted(ui, "播放来源");
                     if online::route_picker(ui, &mut self.db.music_route) {
                         self.dirty = true;
                         state.filter = Filter::All;
@@ -584,7 +563,7 @@ impl Music {
                     ui,
                     ("music.cloud.find", view, &open.key),
                     &mut state.query,
-                    "在歌单中搜索歌曲、歌手或专辑",
+                    "歌曲、歌手、专辑",
                     search_width,
                     100,
                 );
@@ -680,13 +659,7 @@ impl Music {
                 return;
             }
             if !online && !rows.iter().any(|&i| matched.slots[i].is_some()) {
-                ui.label(
-                    RichText::new(
-                        "在本机或飞牛曲库添加对应的录音后即可播放。多个版本无法自动匹配。",
-                    )
-                    .weak()
-                    .size(13.),
-                );
+                ui.label(RichText::new("当前筛选中暂无匹配录音").weak().size(13.));
             }
             let mut recordings = Recordings {
                 online,

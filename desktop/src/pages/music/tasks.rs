@@ -178,9 +178,44 @@ impl Music {
             self.go(Tab::Settings);
             return;
         };
-        self.remote.page = None;
-        self.remote.query = query.clone();
+        self.remote.load = None;
         self.remote.selected = None;
+        let account = profile.scope().to_owned();
+        if self.db.nas_account.as_ref() != Some(&account) {
+            self.remote.pages.clear();
+            self.remote.page = None;
+            self.tell("请先连接当前飞牛曲库");
+            return;
+        }
+        let old = std::mem::replace(&mut self.remote.query, query.clone());
+        if let (Some(page), Some(loaded)) =
+            (self.remote.page.take(), self.remote.page_loaded.take())
+        {
+            let rows = page.groups.len() + page.tracks.len();
+            self.remote
+                .pages
+                .remember((account.clone(), old), page, rows, loaded);
+        }
+        // A hit avoids both the request and a second import of the same rows.
+        // Never reinsert a track removed or replaced since the last visit.
+        self.remote.remember_load = !matches!(query.section, nas::Section::Search(_));
+        if self.remote.remember_load {
+            if let Some((page, loaded)) = self
+                .remote
+                .pages
+                .take(&(account, query.clone()), Instant::now())
+            {
+                if page
+                    .tracks
+                    .iter()
+                    .all(|t| self.db.tracks.get(&t.id) == Some(t))
+                {
+                    self.remote.page = Some(page);
+                    self.remote.page_loaded = Some(loaded);
+                    return;
+                }
+            }
+        }
         self.remote.load = Some(Job::run(move |stop| profile.browse(&query, &stop)));
     }
 
@@ -293,9 +328,13 @@ impl Music {
                     if self.index_tracks(page.tracks.clone()) != page.tracks.len() {
                         self.tell("曲库已满，请先整理本机索引");
                     }
+                    self.remote.page_loaded = self.remote.remember_load.then(Instant::now);
                     self.remote.page = Some(page);
                 }
-                Err(e) => self.tell(e),
+                Err(e) => {
+                    self.remote.pages.clear();
+                    self.tell(e);
+                }
             }
         }
     }

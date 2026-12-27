@@ -451,6 +451,13 @@ fn render<R: Read + Seek + Send + Sync + 'static>(
     })
 }
 
+// Begin with one short buffer. Once playback has started keep the usual
+// 125 ms chunks so a slow source still has time to deliver the next packet.
+fn chunk_samples(rate: u32, channels: u16, first: bool) -> usize {
+    let frames = if first { rate / 32 } else { rate / 8 };
+    frames as usize * channels as usize
+}
+
 fn feed_audio(
     mut decoder: impl Source<Item = i16>,
     ctrl: &Control,
@@ -515,7 +522,7 @@ fn feed_audio(
         if !(1..=16).contains(&channels) || !(4_000..=384_000).contains(&rate) {
             return Err(BAD_FILE);
         }
-        let count = (rate as usize / 8) * channels as usize;
+        let count = chunk_samples(rate, channels, cursor == 0);
         let chunk = decoder.by_ref().take(count).collect::<Vec<_>>();
         ctrl.stop.check()?;
         if ctrl.seek.load(Acquire) != IDLE {
@@ -541,6 +548,16 @@ mod tests {
     use super::super::files::sample_wav;
     use super::super::work::CANCELLED;
     use super::*;
+    #[test]
+    fn first_enqueue_needs_only_a_quarter_of_a_regular_chunk() {
+        for (rate, channels) in [(8_000, 1), (44_100, 2), (48_000, 2), (192_000, 6)] {
+            let first = chunk_samples(rate, channels, true);
+            let normal = chunk_samples(rate, channels, false);
+            assert!(first > 0 && first * 4 <= normal);
+            assert_eq!(first % channels as usize, 0);
+            assert_eq!(normal, (rate as usize / 8) * channels as usize);
+        }
+    }
     #[test]
     fn format_uses_actual_source_not_output_device() {
         let wav = super::super::files::sample_wav();

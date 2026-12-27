@@ -4,6 +4,7 @@ mod art;
 mod backup;
 mod bridge;
 mod catalog;
+mod connections;
 mod controls;
 pub(in crate::pages) mod delivery;
 mod details;
@@ -17,7 +18,10 @@ mod netease_cloud;
 mod offline;
 mod online;
 mod play;
+mod playlist_preview;
+mod playlist_ui;
 mod screens;
+mod session_cache;
 mod songbook;
 mod tasks;
 #[cfg(test)]
@@ -136,6 +140,7 @@ pub(crate) fn provision(
         relay: true,
         lan: false,
         account: String::new(),
+        connections: Default::default(),
     };
     p.prepare(None)?;
     state.db.nas_account = Some(p.account.clone());
@@ -164,6 +169,9 @@ struct Remote {
     verify: Option<Job<Profile>>,
     load: Option<Job<nas::Page>>,
     page: Option<nas::Page>,
+    pages: session_cache::History<(String, nas::Query), nas::Page>,
+    page_loaded: Option<Instant>,
+    remember_load: bool,
     query: nas::Query,
     parent: Option<nas::Query>,
     search: String,
@@ -331,6 +339,7 @@ impl Music {
     /// Clear local page queries and scroll memory while retaining the queue,
     /// playback and saved library records.
     fn clear_local_page_state(&mut self) {
+        self.discard_navigation_cache();
         if self.online.is_some() {
             self.cancel_player();
         }
@@ -420,11 +429,7 @@ impl Music {
             if self.cloud.backup.take().is_some() {
                 return true;
             }
-            if self.cloud.open.take().is_some() {
-                self.matched = None;
-                return true;
-            }
-            if self.cloud.cancel_open() {
+            if self.cloud.close() {
                 self.matched = None;
                 return true;
             }
@@ -775,6 +780,7 @@ impl Music {
             self.matched = None;
         }
         self.sync_cloud_state();
+        self.remote.pages.expire(Instant::now());
         self.poll_tasks(cx.store);
         self.poll_offline();
         self.poll_share();

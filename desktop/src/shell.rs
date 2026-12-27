@@ -485,11 +485,18 @@ impl Shell {
     }
 
     pub fn smoke_step(&mut self, id: &str) -> bool {
-        let Some(page) = Page::parse(id) else {
+        let playlist = matches!(id, "music-wall" | "music-playlist");
+        let Some(page) = Page::parse(if playlist { "music" } else { id }) else {
             return false;
         };
         if !self.store.is_preview() || !live(&self.store, page) {
             return false;
+        }
+        if playlist {
+            let music = self.sessions.music.get_or_insert_with(Box::default);
+            if !music.seed_playlist_preview(&self.store, id == "music-playlist") {
+                return false;
+            }
         }
         if page == Page::Ai
             && self.current != page

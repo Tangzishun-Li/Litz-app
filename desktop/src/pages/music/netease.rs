@@ -2,7 +2,7 @@
 //! or import the track list embedded in a public page at the user's request.
 //! Neither path obtains session data or an audio URL.
 use super::{
-    landing::{art_tile, ArtKind},
+    landing::ArtKind,
     netease_cloud::{CloudEntry, CloudFilter},
     tasks::Pick,
     views::*,
@@ -265,7 +265,7 @@ struct WallCard {
     key: String,
     title: String,
     count: u64,
-    place: String,
+    place: &'static str,
     bound: bool,
     heart: bool,
     destination: Option<Tab>,
@@ -391,118 +391,69 @@ impl Music {
             .then(|| HeartTarget::Bound(only.clone()))
     }
 
-    fn cloud_track_cover(&mut self, track_id: &str) -> Option<egui::TextureHandle> {
-        let track = self.db.tracks.get(track_id)?.clone();
-        let stats = self.db.stats.get(track_id).cloned();
-        let profile = if self.db.nas_art {
-            self.remote.profile.as_ref()
-        } else {
-            None
-        };
-        self.art.track(&track, stats.as_ref(), profile, false)
-    }
-
-    fn cloud_cover_for(&mut self, card: &WallCard) -> Option<egui::TextureHandle> {
-        let track = card.track.as_deref()?;
-        self.cloud_track_cover(track)
-    }
-
     fn cloud_wall_card(
         &mut self,
         ui: &mut Ui,
         card: &WallCard,
         side: f32,
-        height: f32,
         busy: bool,
     ) -> Option<WallAction> {
-        let texture = self.cloud_cover_for(card);
-        let loading = card.bound && self.cloud.loading_open(&card.key);
-        let dark = ui.visuals().dark_mode;
-        let mut action = None;
-        ui.allocate_ui_with_layout(
-            egui::vec2(side, height),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(side);
-                let cover_side = (side - 16.).max(40.);
-                egui::Frame::new()
-                    .fill(if dark {
-                        egui::Color32::from_rgb(39, 47, 57)
-                    } else {
-                        egui::Color32::WHITE
-                    })
-                    .corner_radius(14)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.set_width(cover_side);
-                        ui.set_min_height(cover_side + 80.);
-                        ui.spacing_mut().item_spacing.y = 4.;
-                        let kind = if card.heart {
-                            ArtKind::Heart
-                        } else if card.bound {
-                            ArtKind::Bound
-                        } else {
-                            ArtKind::Playlist
-                        };
-                        let hit = art_tile(ui, &card.key, texture, cover_side, kind);
-                        let title = ui
-                            .add(
-                                Label::new(RichText::new(&card.title).strong().size(15.))
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text(&card.title);
-                        let meta = if card.bound {
-                            if card.count == 0 {
-                                format!("{} · 曲目数未知", card.place)
-                            } else {
-                                format!("{} · 约 {} 首", card.place, card.count)
-                            }
-                        } else {
-                            format!("{} · {} 首", card.place, card.count)
-                        };
-                        muted(ui, meta);
-                        if card.heart {
-                            ui.label(
-                                RichText::new("首页红心")
-                                    .strong()
-                                    .size(11.5)
-                                    .color(accent(ui)),
-                            );
-                        } else if !card.bound
-                            && ui
-                                .add(
-                                    Button::new(
-                                        RichText::new("设为首页红心")
-                                            .strong()
-                                            .size(11.5)
-                                            .color(accent(ui)),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                        {
-                            action = Some(WallAction::Heart(card.key.clone()));
-                        }
-                        if loading {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                muted(ui, "正在打开…");
-                            });
-                        }
-                        if !busy && (hit.clicked() || title.clicked()) {
-                            action = Some(if card.bound {
-                                WallAction::Open(card.key.clone())
-                            } else if let Some(destination) = &card.destination {
-                                WallAction::Go(destination.clone())
-                            } else {
-                                WallAction::Open(card.key.clone())
-                            });
-                        }
-                    });
+        let mut mark = false;
+        let tile = playlist_ui::Tile {
+            key: &card.key,
+            title: &card.title,
+            source: if card.heart && !card.bound {
+                "首页红心"
+            } else {
+                card.place
             },
+            kind: if card.heart {
+                ArtKind::Heart
+            } else if card.bound {
+                ArtKind::Bound
+            } else {
+                ArtKind::Playlist
+            },
+            count: match (card.bound, card.count) {
+                (true, 0) => String::new(),
+                (true, count) => format!("约 {count} 首"),
+                (false, count) => format!("{count} 首"),
+            },
+            busy: busy && card.bound,
+            loading: card.bound && self.cloud.loading_open(&card.key),
+        };
+        let opened = tile.show(
+            ui,
+            side,
+            || {
+                let id = card.track.as_deref()?;
+                self.art.track(
+                    self.db.tracks.get(id)?,
+                    self.db.stats.get(id),
+                    self.remote.profile.as_ref().filter(|_| self.db.nas_art),
+                    false,
+                )
+            },
+            (!card.bound && !card.heart).then_some(|ui: &mut Ui| {
+                mark = ui
+                    .add(
+                        Button::new(RichText::new("设红心").size(12.5).color(accent(ui)))
+                            .frame(false),
+                    )
+                    .on_hover_text("设为首页红心")
+                    .clicked();
+            }),
         );
-        action
+        if mark {
+            Some(WallAction::Heart(card.key.clone()))
+        } else if opened {
+            Some(match &card.destination {
+                Some(destination) => WallAction::Go(destination.clone()),
+                None => WallAction::Open(card.key.clone()),
+            })
+        } else {
+            None
+        }
     }
     pub(super) fn poll_share(&mut self) {
         let Some(answer) = Job::poll(&mut self.share.fetch) else {
@@ -539,7 +490,14 @@ impl Music {
             return;
         }
         if self.cloud.open.is_some() {
-            self.cloud_open_ui(ui, cx.store);
+            let checking = self.cloud.busy();
+            if checking {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    muted(ui, "正在核对歌单与播放权限");
+                });
+            }
+            ui.add_enabled_ui(!checking, |ui| self.cloud_open_ui(ui, cx.store));
             return;
         }
         crate::scroll::vertical()
@@ -554,112 +512,76 @@ impl Music {
                 let mut set_heart: Option<String> = None;
                 let mut navigate_devices = false;
 
+                let items = self.cloud_items();
+                let heart = self.heart_target(&items);
+                let heart_local_id = match &heart {
+                    Some(HeartTarget::Local(item)) => Some(item.id.as_str()),
+                    _ => None,
+                };
+                let loading_lists = self.cloud.loading_lists();
+                let bound = self.cloud.has_identity();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("网易云歌单").size(22.).strong());
-                    ui.label(
-                        RichText::new(if self.cloud.has_identity() {
-                            "已绑定账号优先 · 服务器只读"
-                        } else {
-                            "本机歌单与导入"
-                        })
-                        .weak()
-                        .size(13.),
-                    );
-                    if self.cloud.loading_lists() {
-                        ui.spinner();
+                    if let Some(target) = &heart {
+                        if ui
+                            .add_enabled(
+                                !busy || matches!(target, HeartTarget::Local(_)),
+                                filter_button(ui, "我喜欢的音乐", true),
+                            )
+                            .clicked()
+                        {
+                            match target {
+                                HeartTarget::Local(item) => go = Some(item.destination.clone()),
+                                HeartTarget::Bound(entry) => pending_open = Some(entry.key.clone()),
+                            }
+                        }
                     }
                     if ui
-                        .add_enabled(
-                            !busy && self.cloud.has_identity(),
-                            Button::new(RichText::new("刷新").size(13.)),
-                        )
+                        .add_enabled(!busy, filter_button(ui, "找歌下载", false))
                         .clicked()
                     {
-                        refresh = true;
-                    }
-                    if !busy && link(ui, "找歌下载").clicked() {
                         self.cloud.catalog = Some(catalog::Panel::new(false));
                     }
-                });
-                if let Some(message) = self.cloud.message {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
-                }
-
-                let items = self.cloud_items();
-                let heart_local_id = match self.db.heart_entry.as_deref() {
-                    Some(key) => items.iter().find(|item| item.id == key).map(|item| item.id.clone()),
-                    None => {
-                        let mut candidates = items.iter().filter(|item| is_heart_name(&item.title));
-                        let first = candidates.next();
-                        first
-                            .filter(|_| candidates.next().is_none())
-                            .map(|item| item.id.clone())
-                    }
-                };
-                let heart = self.heart_target(&items);
-                let bound = self.cloud.has_identity();
-                let loading_lists = self.cloud.loading_lists();
-                let bound_count = self.cloud.entries.len();
-                let service_sub = if !bound {
-                    "未授权 · 在设备监控连接服务器".to_string()
-                } else if loading_lists {
-                    "正在读取已绑定歌单…".to_string()
-                } else if let Some(message) = self.cloud.message {
-                    message.to_string()
-                } else {
-                    format!("服务器只读 · 已读取 {bound_count} 张歌单")
-                };
-                let service_action = if !bound {
-                    Some("去设备监控")
-                } else if !busy {
-                    Some("刷新歌单")
-                } else {
-                    None
-                };
-                let (heart_sub, heart_action) = match &heart {
-                    Some(HeartTarget::Local(item)) => (
-                        format!("{} · {} 首", item.place, item.count),
-                        Some("打开红心"),
-                    ),
-                    Some(HeartTarget::Bound(entry)) => (
-                        format!("已绑定 · 约 {} 首", entry.count),
-                        Some("打开歌单"),
-                    ),
-                    None => (
-                        "在手机歌单或已绑定歌单里设置首页红心".to_string(),
-                        None,
-                    ),
-                };
-                let show_heart=|ui:&mut Ui| landing::source_tile(ui,true,"我喜欢的音乐",&heart_sub,heart_action);
-                let show_service=|ui:&mut Ui| landing::source_tile(ui,false,
-                    if bound {"已授权服务"}else{"连接歌单服务"},&service_sub,service_action);
-                let (heart_clicked,service_clicked)=if width>=560.{
-                    ui.columns(2,|cols|(show_heart(&mut cols[0]),show_service(&mut cols[1])))
-                }else{(show_heart(ui),show_service(ui))};
-                if heart_clicked {
-                    match &heart {
-                        Some(HeartTarget::Local(item)) => go = Some(item.destination.clone()),
-                        Some(HeartTarget::Bound(entry)) => pending_open = Some(entry.key.clone()),
-                        None => {}
-                    }
-                }
-                if service_clicked {
                     if bound {
-                        if !busy {
-                            refresh = true;
-                        }
+                        refresh = ui
+                            .add_enabled(!busy, filter_button(ui, "刷新", false))
+                            .on_hover_text("重新读取已绑定歌单")
+                            .clicked();
                     } else {
-                        navigate_devices = true;
+                        navigate_devices = ui
+                            .add(filter_button(ui, "连接设备", false))
+                            .on_hover_text(netease_cloud::NO_AUTH)
+                            .clicked();
                     }
+                    if loading_lists {
+                        ui.spinner().on_hover_text("正在读取已绑定歌单");
+                    }
+                });
+                if let Some(message) = self.cloud.message.filter(|&m| m != netease_cloud::NO_AUTH) {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
                 }
 
                 ui.add_space(4.);
                 ui.horizontal_wrapped(|ui| {
-                    search_box(ui, ("music.cloud.query", self.cloud.view.value()),
-                        &mut self.cloud.query, "搜索歌单名称", width.min(330.), 80);
+                    search_box(
+                        ui,
+                        ("music.cloud.query", self.cloud.view.value()),
+                        &mut self.cloud.query,
+                        "搜索歌单名称",
+                        if width < 550. {
+                            width
+                        } else {
+                            (width - 256.).min(380.)
+                        },
+                        80,
+                    );
                     for filter in [CloudFilter::All, CloudFilter::Bound, CloudFilter::Local] {
                         if ui
-                            .add(filter_button(ui, filter.label(), self.cloud.filter == filter))
+                            .add(filter_button(
+                                ui,
+                                filter.label(),
+                                self.cloud.filter == filter,
+                            ))
                             .clicked()
                         {
                             self.cloud.filter = filter;
@@ -667,6 +589,71 @@ impl Music {
                     }
                 });
 
+                let tools_title = if self.share.busy() {
+                    "导入与工具 · 正在读取公开歌单…"
+                } else {
+                    "导入与工具"
+                };
+                egui::CollapsingHeader::new(RichText::new(tools_title).strong())
+                    .id_salt(("music.cloud.tools", self.cloud.view.value()))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        if ui
+                            .add_enabled(!busy, filter_button(ui, "清除缓存", false))
+                            .on_hover_text(self.session_cache_summary())
+                            .clicked()
+                        {
+                            self.clear_session_cache();
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("打开公开歌单").strong().size(15.));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_enabled_ui(!self.share.busy(), |ui| {
+                                let field_width = (ui.available_width() - 110.).clamp(120., 460.);
+                                let mut out = TextEdit::singleline(&mut self.share.paste)
+                                    .char_limit(4096)
+                                    .hint_text("粘贴完整歌单链接或数字编号")
+                                    .desired_width(field_width)
+                                    .show(ui);
+                                out.state.clear_undoer();
+                                out.state.store(ui.ctx(), out.response.id);
+                                if primary(ui, "读取歌单").clicked()
+                                    || out.response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    self.share.submit();
+                                }
+                            });
+                            if self.share.busy() {
+                                ui.spinner();
+                                if link(ui, "取消").clicked() {
+                                    self.share = Share::default();
+                                }
+                            }
+                        });
+                        if let Some(issue) = self.share.issue {
+                            ui.colored_label(ui.visuals().error_fg_color, issue);
+                        }
+                        ui.label("公开歌单只读，使用本机或飞牛音频。");
+                        ui.separator();
+                        ui.label(RichText::new("从手机接续私密歌单").strong().size(15.));
+                        ui.label("手机端将曲目存入 Litz 歌单，两端开启「自建歌单」同步。");
+                        if link(ui, "打开同步设置").clicked() {
+                            cx.navigate = Some("sync".into());
+                        }
+                        ui.separator();
+                        if ui
+                            .add(
+                                Label::new(RichText::new("从本机导入歌单 JSON").weak())
+                                    .sense(egui::Sense::click()),
+                            )
+                            .clicked()
+                        {
+                            self.tasks.open(Pick::Playlist);
+                        }
+                    });
+
+                ui.add_space(4.);
                 let query = self.cloud.query.clone();
                 let filter = self.cloud.filter;
                 let mut cards = Vec::new();
@@ -677,7 +664,11 @@ impl Music {
                                 key: entry.key.clone(),
                                 title: entry.name.clone(),
                                 count: entry.count,
-                                place: "已绑定".into(),
+                                place: if items.is_empty() || filter == CloudFilter::Bound {
+                                    ""
+                                } else {
+                                    "已绑定"
+                                },
                                 bound: true,
                                 heart: self.db.heart_entry.as_deref() == Some(entry.key.as_str())
                                     || is_heart_name(&entry.name),
@@ -705,57 +696,49 @@ impl Music {
                             key: item.id.clone(),
                             title: item.title.clone(),
                             count: item.count as u64,
-                            place: item.place.to_string(),
+                            place: item.place,
                             bound: false,
-                            heart: heart_local_id.as_deref() == Some(item.id.as_str()),
+                            heart: heart_local_id == Some(item.id.as_str()),
                             destination: Some(item.destination.clone()),
                             track,
                         });
                     }
                 }
                 let (cols, cell) = cloud_wall_grid(width, cards.len());
-                let row_height = cell + 96.;
-                if self.cloud.loading_lists() && self.cloud.entries.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        muted(ui, "正在读取已绑定歌单…");
-                    });
-                }
-                if cards.is_empty() {
+                if cards.is_empty() && loading_lists && filter != CloudFilter::Local {
+                    muted(ui, "正在读取已绑定歌单…");
+                } else if cards.is_empty() {
                     let message = if !query.trim().is_empty() {
                         "没有匹配的歌单"
                     } else {
                         match filter {
-                            CloudFilter::Bound => {
-                                if self.cloud.has_identity() {
-                                    "已绑定账号暂未返回歌单"
-                                } else {
-                                    "尚未授权网易云服务，可在设备监控中连接"
-                                }
-                            }
+                            CloudFilter::Bound if bound => "没有可用的绑定歌单",
+                            CloudFilter::Bound => "尚未连接设备",
                             CloudFilter::Local => "还没有手机同步或导入的歌单",
-                            CloudFilter::All => "还没有可用歌单，可从下方导入与工具开始",
+                            CloudFilter::All => "还没有可用歌单",
                         }
                     };
-                    muted(ui, message);
+                    ui.horizontal_wrapped(|ui| {
+                        muted(ui, message);
+                        if (!query.trim().is_empty() || filter != CloudFilter::All)
+                            && link(ui, "清除筛选").clicked()
+                        {
+                            self.cloud.query.clear();
+                            self.cloud.filter = CloudFilter::All;
+                        }
+                    });
                 } else {
                     let mut wall_action = None;
-                    for (row, chunk) in cards.chunks(cols).enumerate() {
-                        ui.push_id(("cloud.wall.row", row), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = CLOUD_WALL_GAP;
-                                for card in chunk {
-                                    if let Some(next) = self.cloud_wall_card(
-                                        ui,
-                                        card,
-                                        cell,
-                                        row_height,
-                                        busy,
-                                    ) {
+                    for chunk in cards.chunks(cols) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = CLOUD_WALL_GAP;
+                            for card in chunk {
+                                ui.push_id(("cloud.wall", &card.key), |ui| {
+                                    if let Some(next) = self.cloud_wall_card(ui, card, cell, busy) {
                                         wall_action = Some(next);
                                     }
-                                }
-                            });
+                                });
+                            }
                         });
                     }
                     if let Some(action) = wall_action {
@@ -766,67 +749,6 @@ impl Music {
                         }
                     }
                 }
-
-                ui.add_space(6.);
-                let tools_title = if self.share.busy() {
-                    "导入与工具 · 正在读取公开歌单…"
-                } else {
-                    "导入与工具"
-                };
-                egui::CollapsingHeader::new(RichText::new(tools_title).strong())
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("打开公开歌单").strong().size(15.));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_enabled_ui(!self.share.busy(), |ui| {
-                                let field_width = (ui.available_width() - 110.)
-                                    .clamp(120., 460.);
-                                let mut out = TextEdit::singleline(&mut self.share.paste)
-                                    .char_limit(4096)
-                                    .hint_text("粘贴完整歌单链接或数字编号")
-                                    .desired_width(field_width)
-                                    .show(ui);
-                                out.state.clear_undoer();
-                                out.state.store(ui.ctx(), out.response.id);
-                                if primary(ui, "读取歌单").clicked()
-                                    || out.response.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    self.share.submit();
-                                }
-                            });
-                            if self.share.busy() {
-                                ui.spinner();
-                                if link(ui, "取消").clicked() {
-                                    self.share = Share::default();
-                                }
-                            }
-                        });
-                        if let Some(issue) = self.share.issue {
-                            ui.colored_label(ui.visuals().error_fg_color, issue);
-                        }
-                        ui.label("只读取公开歌曲明细，播放使用电脑或飞牛已有的音频。");
-                        ui.separator();
-                        ui.label(RichText::new("从手机接续私密歌单").strong().size(15.));
-                        ui.label(
-                            "在手机网易云歌单加载所需曲目，点书签「添加到 Litz 歌单」新建「我喜欢的音乐」，两端开启「自建歌单」后同步到这里；过大时分批保存。",
-                        );
-                        if link(ui, "打开同步设置").clicked() {
-                            cx.navigate = Some("sync".into());
-                        }
-                        ui.separator();
-                        if ui
-                            .add(
-                                Label::new(
-                                    RichText::new("已有歌单 JSON 明细文件？从本机选择").weak(),
-                                )
-                                .sense(egui::Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            self.tasks.open(Pick::Playlist);
-                        }
-                    });
 
                 if let Some(key) = set_heart {
                     self.db.heart_entry = Some(key);

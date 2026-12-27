@@ -258,6 +258,8 @@ impl Music {
             }
         }
         if refresh {
+            self.remote.pages.clear();
+            self.remote.page_loaded = None;
             self.art = Default::default();
             self.remote.selected = None;
             self.browse(self.remote.query.clone());
@@ -594,30 +596,68 @@ impl Music {
                     if link(ui, "本机收藏").clicked() {
                         self.go(Tab::Hearts);
                     }
+                    if link(ui, "网易云歌单").clicked() {
+                        self.go(Tab::Cloud);
+                    }
                 });
+                ui.add_space(5.);
                 if self.db.playlists.is_empty() {
-                    ui.label("在歌曲的「更多」里添加到歌单，或直接把播放队列存下来。");
+                    muted(ui, "还没有自建歌单");
                 }
                 let mut open = None;
                 let mut remove = None;
-                for (id, list) in &self.db.playlists {
-                    ui.push_id(id, |ui| {
-                        card(ui).inner_margin(10).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                if link(ui, &list.title).clicked() {
+                let db = &self.db;
+                let profile = self.remote.profile.as_ref().filter(|_| db.nas_art);
+                let (cols, cell) = cloud_wall_grid(ui.available_width(), db.playlists.len());
+                let lists = db.playlists.iter().collect::<Vec<_>>();
+                for chunk in lists.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = CLOUD_WALL_GAP;
+                        for &(id, list) in chunk {
+                            ui.push_id(id, |ui| {
+                                let tile = playlist_ui::Tile {
+                                    key: id,
+                                    title: &list.title,
+                                    kind: if db.heart_entry.as_ref() == Some(id) {
+                                        ArtKind::Heart
+                                    } else {
+                                        ArtKind::Playlist
+                                    },
+                                    source: if list.netease {
+                                        "手机歌单"
+                                    } else {
+                                        "自建歌单"
+                                    },
+                                    count: format!("{} 首", list.songs.len()),
+                                    busy: false,
+                                    loading: false,
+                                };
+                                if tile.show(
+                                    ui,
+                                    cell,
+                                    || {
+                                        let track = list.songs.first()?;
+                                        self.art.track(
+                                            db.tracks.get(track)?,
+                                            db.stats.get(track),
+                                            profile,
+                                            false,
+                                        )
+                                    },
+                                    Some(|ui: &mut Ui| {
+                                        ui.menu_button("管理", |ui| {
+                                            ui.label("删除会同步至关联设备，音频文件会保留");
+                                            if ui.button("确认删除歌单").clicked() {
+                                                remove = Some(id.clone());
+                                                ui.close_menu();
+                                            }
+                                        });
+                                    }),
+                                ) {
                                     open = Some(id.clone());
                                 }
-                                muted(ui, format!("{} 首", list.songs.len()));
-                                ui.menu_button("管理", |ui| {
-                                    ui.label("删除会同步至关联设备，音频文件会保留");
-                                    if ui.button("确认删除歌单").clicked() {
-                                        remove = Some(id.clone());
-                                        ui.close_menu();
-                                    }
-                                });
                             });
-                        });
+                        }
                     });
                 }
                 if let Some(id) = open {
@@ -631,14 +671,6 @@ impl Music {
                         self.changed(&id);
                     }
                 }
-                section(ui, "网易云歌单");
-                card(ui).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    if primary(ui, "打开网易云歌单").clicked() {
-                        self.go(Tab::Cloud);
-                    }
-                    muted(ui, "导入公开链接，或查看从手机同步的歌单");
-                });
             });
     }
 
