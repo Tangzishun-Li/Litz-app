@@ -195,7 +195,7 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
                 if (previous?.reminders != option.reminders || previous?.notify != option.notify ||
                     selectedInterval != original.intervals[feed.id]) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        ReaderReminders.deliver(context.applicationContext, feed.id)
+                        ReaderReminders.deliver(context.applicationContext, feed.id, account = session.account)
                     }
                 }
                 close()
