@@ -110,7 +110,7 @@ internal class TopicDeskState(
         if (!current()) return@work
         local = visible(list)
         if (studio?.topicPermission?.value?.denied == true) denyTopics()
-        if (seed != null) pick(seed.repo, seed.source)
+        if (seed != null) pick(seed.repo, seed.source, seed.fields.score)
     }
 
     fun refresh() = work(network = true) {
@@ -141,10 +141,10 @@ internal class TopicDeskState(
         editor = TopicEdit(value, local.orEmpty().any { it.local == value.local })
     }
 
-    fun pick(repo: String, source: TopicSource) {
+    fun pick(repo: String, source: TopicSource, score: Int? = null) {
         val pending = local.orEmpty().firstOrNull { it.repo.equals(repo, true) }
         val existing = remote.orEmpty().firstOrNull { it.draft.repo.equals(repo, true) }
-        edit(pending ?: existing?.draft ?: TopicDraft(repo, source, site = studio?.site.orEmpty()))
+        edit(pending ?: existing?.draft ?: TopicDraft(repo, source, TopicFields(score = score), site = studio?.site.orEmpty()))
     }
 
     private suspend fun store(edit: TopicEdit, remove: Boolean = false, acknowledged: TopicDraft? = null,

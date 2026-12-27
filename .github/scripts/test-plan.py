@@ -40,6 +40,8 @@ groups["transport17"] += " SyncMappingTest"
 groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit"
 # Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
+groups["feeds"] += " BriefFiguresTest"
+groups["screens"] += " RssWorkflowTest#briefRadarShowsWholeIssueAndSeparatesLocalScoresFromConfirmedVotes"
 groups["feeds17"] = groups["feeds"]
 groups["music17"] += " CloudPlaylistTest"
 groups["music17"] += " DesktopActionsTest RealtimeSyncTest"

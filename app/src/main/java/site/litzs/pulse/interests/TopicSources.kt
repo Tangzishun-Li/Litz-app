@@ -3,7 +3,7 @@ package site.litzs.pulse.interests
 import java.net.URI
 import java.util.Locale
 
-/** Only the validated repository name leaves the picker. Never copy captions, saved notes or feed URLs. */
+/** The picker can seed a validated repository and an explicit local score. Never copy captions, saved notes or feed URLs. */
 internal enum class TopicSource(val key: String, val label: String) {
     STARS("stars", "星标收藏"),
     RADAR("radar", "项目雷达"),

@@ -104,7 +104,7 @@ internal object RssRequests {
         ticket: Long = generation.value, emptyPost: Boolean = false, transport: Call.Factory? = null,
         reader: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
-        require(path != "/rss/image")
+        require(path != "/rss/image" && path != "/rss/radar")
         val article = path == "/rss/inbox" || path == "/rss/flags"
         require(if (reader) article || (path == "/rss" && body == null && !emptyPost) else !article)
         val group = if (reader) reading else maintenance
@@ -144,8 +144,23 @@ internal object RssRequests {
         if (!service.ready || profile.url.trimEnd('/') != service.hub) throw PulseServiceError("请先验证手机")
         val request = JSONObject().put("account", owner).put("id", id).toString().toByteArray()
         val signed = PhoneIdentity.request(service.edge, "/rss/image", request)
-        execute(reading, context, ticket, (transport ?: client).newCall(signed), 2L * 1024 * 1024,
+        execute(reading, context, ticket, (transport ?: client).newCall(signed), 5L * 1024 * 1024,
             ::checkActive, Payload.GatewayPicture) { PulseServiceError("网关图片暂时不可用") }
+    }
+
+    suspend fun radar(
+        context: Context, profile: Pairing, ticket: Long, request: JSONObject,
+        transport: Call.Factory?, checkActive: () -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        checkActive()
+        val service = ServiceProfile.routes
+        if (!service.ready || profile.url.trimEnd('/') != service.hub) throw RadarNotPaired()
+        val signed = PhoneIdentity.request(service.edge, "/rss/radar", request.toString().toByteArray())
+        execute(reading, context, ticket, (transport ?: client).newCall(signed), 65536L, checkActive) {
+            if (it.code == 409) throw RadarChanged()
+            if (it.code == 404 || it.code == 503) PulseServiceError("当前网关未开启题材反馈或暂不可用")
+            else error(it) {}
+        }.toString(Charsets.UTF_8)
     }
 
     // Direct FreshRSS calls never use the device signature.

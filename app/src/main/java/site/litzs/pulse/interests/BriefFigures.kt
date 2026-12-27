@@ -88,7 +88,7 @@ internal fun BriefFigure(
         }
     }
     if (caption.isNotBlank()) {
-        Small("图注  ·  $caption", Quiet, lines = 4,
+        Small("图注  ·  $caption", Quiet, lines = Int.MAX_VALUE,
             modifier = Modifier.padding(top = 5.dp).testTag("brief-caption-$index"))
     }
 }

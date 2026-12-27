@@ -1,7 +1,5 @@
 package site.litzs.pulse.interests
 
-import android.content.Context
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -14,9 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -33,17 +28,18 @@ import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.LocalParts
 import site.litzs.pulse.data.TopicDraft
+import site.litzs.pulse.data.TopicFields
+import site.litzs.pulse.data.RadarFeedback
 import site.litzs.pulse.data.RssRequests
-import site.litzs.pulse.data.SettingsRepository
+import site.litzs.pulse.data.ServiceProfile
+import site.litzs.pulse.widget.SourceSchedule
 import site.litzs.pulse.rss.BRIEF_FEED_TITLE
 import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.rss.BriefDocument
-import site.litzs.pulse.rss.GatewayImages
 import site.litzs.pulse.rss.ReaderImageCache
 import site.litzs.pulse.rss.ReaderSession
 import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.rss.ReadingStyle
-import site.litzs.pulse.widget.SourceSchedule
 import site.litzs.pulse.ui.*
 
 /**
@@ -60,8 +56,16 @@ internal fun BriefDesk(
     onAtlasChanged: (Atlas) -> Unit = {},
     session: ReaderSession? = null,
     style: ReadingStyle? = null,
+    radar: ((String) -> RadarFeedback)? = null,
 ) {
     val c = LocalContext.current
+    val parts = LocalParts.current
+    val partRevision by Part.revision.collectAsStateWithLifecycle()
+    if (Part.INTERESTS !in parts || Part.READ_YOU !in parts ||
+        !remember(c, partRevision) { Part.INTERESTS.enabled(c) && Part.READ_YOU.enabled(c) }) {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
     val scope = rememberCoroutineScope()
     val briefList = rememberLazyListState()
     val vault = remember(c) { InterestVault(c) }
@@ -71,13 +75,22 @@ internal fun BriefDesk(
     var notice by remember { mutableStateOf("") }
     var undoable by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var original by remember { mutableStateOf(false) }
+    var original by remember(document.account, document.entryId) { mutableStateOf(true) }
+    var jump by remember { mutableIntStateOf(0) }
+    var directory by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
+    var scoring by remember { mutableStateOf<BriefItem?>(null) }
+    var feedback by remember { mutableStateOf<BriefItem?>(null) }
     var topic by remember(document.account, document.entryId) { mutableStateOf<TopicDraft?>(null) }
-    val canPlan = Part.BLOG in LocalParts.current
-    fun plan(item: BriefItem) {
-        if (accountCurrent() && Part.INTERESTS.enabled(c) && Part.READ_YOU.enabled(c) && Part.BLOG.enabled(c))
-            TopicSources.repo(item.repo)?.let { topic = TopicDraft(it, TopicSource.RADAR) }
+    val canPlan = Part.BLOG in parts && remember(c, partRevision) { Part.BLOG.enabled(c) }
+    val space by InterestVault.spaceRevision.collectAsStateWithLifecycle()
+    val initialSpace = remember { space }
+    fun activeSpace() = accountCurrent() && initialSpace == InterestVault.spaceRevision.value &&
+        Part.INTERESTS.enabled(c) && Part.READ_YOU.enabled(c)
+    fun openTopic(item: BriefItem, score: Int?) {
+        if (activeSpace() && Part.BLOG.enabled(c)) TopicSources.repo(item.repo)?.let {
+            topic = TopicDraft(it, TopicSource.RADAR, TopicFields(score = score))
+        }
     }
     val accountRevision by ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
     val briefSession = session?.takeIf { it.account == document.account }
@@ -100,7 +113,7 @@ internal fun BriefDesk(
     }
     val pictures = remember(c, document.account) { ReaderImageCache(c.cacheDir, document.account) }
     DisposableEffect(pictures) { onDispose { pictures.close() } }
-    LaunchedEffect(accountRevision) { if (!accountCurrent()) close() }
+    LaunchedEffect(accountRevision, space) { if (!activeSpace()) close() }
     LaunchedEffect(retry) {
         atlas = null
         loadIssue = ""
@@ -118,18 +131,53 @@ internal fun BriefDesk(
     val plan = remember(document.digest, current) {
         planBrief(document.digest.items, active?.entries.orEmpty(), active?.brief ?: BriefState())
     }
-    val picks = remember(plan) { plan.picks.associateBy { it.item.key } }
-    val allSections = remember(document.digest.sections) {
-        val seen = linkedSetOf<String>()
-        document.digest.sections.mapNotNull { section ->
-            val items = section.items.filter { seen.add(it.key) }
-            if (items.isEmpty()) null else section.copy(items = items)
-        }
-    }
+    val full = remember(document.digest) { originalBrief(document.digest.items) }
+    val rows = if (original) full else plan.picks.map { it.item }
 
     fun fail(message: String) {
         notice = message
         undoable = false
+    }
+
+    suspend fun checkedVault(): Atlas {
+        val snapshot = current ?: throw StaleInterestSnapshot()
+        val fresh = vault.load()
+        if (!activeSpace() || fresh.revision != snapshot.revision ||
+            fresh.active.github != snapshot.active.github || fresh.active.brief != snapshot.active.brief)
+            throw StaleInterestSnapshot()
+        return fresh
+    }
+
+    fun rate(item: BriefItem, score: Int?, create: Boolean) {
+        if (busy || !activeSpace()) return
+        busy = true
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    val fresh = checkedVault()
+                    val next = fresh.active.brief.rate(item.repo, score)
+                    if (next == fresh.active.brief) fresh else vault.save(fresh.change(fresh.active.copy(brief = next)))
+                }
+                if (!activeSpace()) return@launch
+                atlas = updated
+                onAtlasChanged(updated)
+                scoring = null
+                undoable = false
+                notice = if (score == null) "已清除本机项目评分" else "本机已保存  ·  $score / 10 分"
+                if (create) openTopic(item, score)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: StaleInterestSnapshot) {
+                scoring = null
+                fail("本机选题状态已变化，请核对后重新评分。")
+                retry++
+            } catch (_: Exception) {
+                scoring = null
+                fail("项目评分未保存，请检查本机存储后重试。")
+            } finally {
+                busy = false
+            }
+        }
     }
 
     fun record(item: BriefItem, pick: BriefPick?, save: Boolean) {
@@ -151,7 +199,7 @@ internal fun BriefDesk(
         busy = true
         scope.launch {
             try {
-                val fresh = withContext(Dispatchers.IO) { vault.load() }
+                val fresh = withContext(Dispatchers.IO) { checkedVault() }
                 val activeNow = fresh.active
                 val bucket = pick?.bucket ?: briefBucket(item, activeNow.entries, activeNow.brief)
                 val at = System.currentTimeMillis()
@@ -163,8 +211,10 @@ internal fun BriefDesk(
                     return@launch
                 }
                 val updated = withContext(Dispatchers.IO) {
+                    if (!activeSpace()) throw StaleInterestSnapshot()
                     vault.save(fresh.change(activeNow.copy(brief = next)))
                 }
+                if (!activeSpace()) return@launch
                 atlas = updated
                 onAtlasChanged(updated)
                 notice = (if (save) "已收藏" else "已忽略，减少同类推荐") + " · 可撤销"
@@ -195,7 +245,7 @@ internal fun BriefDesk(
         busy = true
         scope.launch {
             try {
-                val fresh = withContext(Dispatchers.IO) { vault.load() }
+                val fresh = withContext(Dispatchers.IO) { checkedVault() }
                 val activeNow = fresh.active
                 val next = activeNow.brief.undoLast()
                 if (next == activeNow.brief) {
@@ -204,8 +254,10 @@ internal fun BriefDesk(
                     return@launch
                 }
                 val updated = withContext(Dispatchers.IO) {
+                    if (!activeSpace()) throw StaleInterestSnapshot()
                     vault.save(fresh.change(activeNow.copy(brief = next)))
                 }
+                if (!activeSpace()) return@launch
                 atlas = updated
                 onAtlasChanged(updated)
                 notice = "已撤销刚才的收藏或忽略"
@@ -235,19 +287,24 @@ internal fun BriefDesk(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton({ if (original) original = false else close() }, Modifier.size(48.dp)) {
-                    Glyph(Mark.BACK, Navy, 21.dp, if (original) "返回推荐" else "返回")
+                IconButton(close, Modifier.size(48.dp)) {
+                    Glyph(Mark.BACK, Navy, 21.dp, "返回")
                 }
                 Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                     Strong(BRIEF_FEED_TITLE, 20, Navy, lines = 2)
                     Small(
                         listOfNotNull(
-                            if (original) "全部原刊" else "每日简报图文推荐",
+                            if (original) "全部原刊" else "本机精选",
                             document.day?.toString(),
                             document.title.takeUnless { it.isBlank() || it == document.feedTitle },
                         ).joinToString("  ·  "),
                         lines = 2,
                     )
+                }
+                if (current != null && full.isNotEmpty()) {
+                    TextButton({ directory = true }, Modifier.heightIn(min = 48.dp).testTag("brief-directory")) {
+                        Text("目录 · ${full.size}", color = Tide)
+                    }
                 }
             }
             if (current == null) {
@@ -282,7 +339,9 @@ internal fun BriefDesk(
                 if (busy) LinearProgressIndicator(Modifier.fillMaxSize(), color = Tide)
             }
             LaunchedEffect(original) {
-                briefList.scrollToItem(0)
+                val destination = jump
+                jump = 0
+                briefList.scrollToItem(destination)
             }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth().testTag("brief-list"),
@@ -290,109 +349,84 @@ internal fun BriefDesk(
                 contentPadding = PaddingValues(start = 17.dp, end = 17.dp, bottom = 30.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                if (!original) {
-                    item(key = "brief-head") {
-                        PanelBox(color = Navy, pad = 17, modifier = Modifier.testTag("brief-quota")) {
-                            Strong("本期图文推荐", 22, Panel)
-                            Small(
-                                "共 ${plan.picks.size} 条 · 按你的收藏与忽略在本机调整",
-                                Cloud, lines = 2,
-                            )
-                            if (plan.picks.isNotEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Row(
-                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
-                                    if (plan.count(BriefBucket.FRESH) > 0)
-                                        Tag("新发现 ${plan.count(BriefBucket.FRESH)}", Tide, SoftSea)
-                                    if (plan.count(BriefBucket.PREFERENCE) > 0)
-                                        Tag("常看主题 ${plan.count(BriefBucket.PREFERENCE)}", Lime, SoftBlue)
-                                    if (plan.count(BriefBucket.HOT) > 0)
-                                        Tag("热门 ${plan.count(BriefBucket.HOT)}", Apricot, SoftOrange)
-                                }
-                            }
-                            Spacer(Modifier.height(7.dp))
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                TextButton(
-                                    { help = true },
-                                    Modifier.heightIn(min = 48.dp).testTag("brief-help"),
-                                ) { Text("说明", color = Foam) }
-                                TextButton(
-                                    { original = true },
-                                    Modifier.heightIn(min = 48.dp).testTag("brief-all-open"),
-                                ) { Text("查看全部原刊", color = Foam) }
+                item(key = "brief-head") {
+                    PanelBox(Modifier.testTag(if (original) "brief-all-head" else "brief-quota"), color = Navy, pad = 15) {
+                        Strong("本期图文推荐", 21, Panel)
+                        Small(if (original) "全部原刊 ${full.size} 项  ·  按原文顺序，重复项目已合并"
+                            else "本机精选 ${rows.size} 项  ·  按收藏与忽略调整", Cloud, lines = 3)
+                        if (!original && rows.isNotEmpty()) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                if (plan.count(BriefBucket.FRESH) > 0)
+                                    Tag("新发现 ${plan.count(BriefBucket.FRESH)}", Tide, SoftSea)
+                                if (plan.count(BriefBucket.PREFERENCE) > 0)
+                                    Tag("常看主题 ${plan.count(BriefBucket.PREFERENCE)}", Lime, SoftBlue)
+                                if (plan.count(BriefBucket.HOT) > 0)
+                                    Tag("热门 ${plan.count(BriefBucket.HOT)}", Apricot, SoftOrange)
                             }
                         }
-                    }
-                    if (plan.picks.isEmpty()) item(key = "brief-empty") {
-                        Notice("本期可推荐的条目都已处理，可查看全部原刊或撤销刚才的操作。")
-                    }
-                    plan.picks.forEachIndexed { index, pick ->
-                        val row = pick.item
-                        item(key = "brief-card-$index-${row.key}") {
-                            BriefCard(
-                                index = index,
-                                item = row,
-                                pick = pick,
-                                disposition = state.disposition(row.key),
-                                busy = busy,
-                                pictures = pictures,
-                                session = briefSession,
-                                account = document.account,
-                                accountCurrent = mediaAccountCurrent,
-                                style = readingStyle,
-                                onSave = { record(row, pick, true) },
-                                onIgnore = { record(row, pick, false) },
-                                onPlan = if (canPlan) ({ plan(row) }) else null,
-                            )
-                        }
-                    }
-                } else {
-                    item(key = "brief-all-head") {
-                        PanelBox(Modifier.testTag("brief-all-head"), color = SoftSea, pad = 15) {
-                            Strong("全部原刊", 20, Tide)
-                            Small("按原日报顺序显示；重复条目已合并。收藏、忽略和撤销仍会更新本期推荐。", lines = 3)
-                            TextButton(
-                                { original = false },
-                                Modifier.heightIn(min = 48.dp).testTag("brief-all-back"),
-                            ) { Text("返回推荐") }
-                        }
-                    }
-                    if (allSections.isEmpty()) item { Notice("这一期没有可显示的条目。") }
-                    var cardIndex = 0
-                    allSections.forEach { section ->
-                        item(key = "section-title-${cardIndex}-${section.title}") {
-                            Section(section.title)
-                        }
-                        section.items.forEach { row ->
-                            val index = cardIndex++
-                            item(key = "brief-card-$index-${row.key}") {
-                                BriefCard(
-                                    index = index,
-                                    item = row,
-                                    pick = picks[row.key],
-                                    disposition = state.disposition(row.key),
-                                    busy = busy,
-                                    pictures = pictures,
-                                    session = briefSession,
-                                    account = document.account,
-                                    accountCurrent = mediaAccountCurrent,
-                                    style = readingStyle,
-                                    onSave = { record(row, picks[row.key], true) },
-                                    onIgnore = { record(row, picks[row.key], false) },
-                                    onPlan = if (canPlan) ({ plan(row) }) else null,
-                                )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton({ original = !original }, Modifier.weight(1f, fill = false)
+                                .heightIn(min = 48.dp).testTag(if (original) "brief-all-back" else "brief-all-open")) {
+                                Text(if (original) "本机精选 · ${plan.picks.size}" else "查看全部原刊 · ${full.size}", color = Foam)
+                            }
+                            TextButton({ help = true }, Modifier.heightIn(min = 48.dp).testTag("brief-help")) {
+                                Text("说明", color = Foam)
                             }
                         }
                     }
                 }
+                if (rows.isEmpty()) item {
+                    Notice(if (original) "这一期没有可显示的条目。" else "本期精选都已处理，可以切换到全部原刊。")
+                }
+                rows.forEachIndexed { index, row ->
+                    val pick = if (original) null else plan.picks[index]
+                    val score = state.scores[repoBriefKey(row.repo)]
+                    item(key = "brief-card-$index-${row.key}") {
+                        BriefCard(
+                            index, row, pick, state.disposition(row.key), busy, pictures, briefSession,
+                            document.account, mediaAccountCurrent, readingStyle, score,
+                            onScore = { scoring = row },
+                            onFeedback = { feedback = row },
+                            onSave = { record(row, pick, true) },
+                            onIgnore = { record(row, pick, false) },
+                            onPlan = if (canPlan) ({ openTopic(row, score) }) else null,
+                        )
+                    }
+                }
             }
         }
+    }
+    if (directory) BriefDirectory(full, { directory = false }) { index ->
+        directory = false
+        if (original) scope.launch { briefList.scrollToItem(index + 1) }
+        else {
+            jump = index + 1
+            original = true
+        }
+    }
+    scoring?.let { item ->
+        ProjectRating(item.repo, state.scores[repoBriefKey(item.repo)], busy, canPlan,
+            close = { if (!busy) scoring = null }, save = { score, create -> rate(item, score, create) })
+    }
+    feedback?.let { item ->
+        val binding by SourceSchedule.bindingRevision.collectAsStateWithLifecycle()
+        val service by ServiceProfile.revision.collectAsStateWithLifecycle()
+        val ticket by RssRequests.reading.generation.collectAsStateWithLifecycle()
+        val generation = listOf(binding, service, ticket, accountRevision, space)
+        val opened = remember { generation }
+        if (generation != opened || !activeSpace()) {
+            LaunchedEffect(Unit) {
+                feedback = null
+                fail("已切换账号或服务，请重新打开题材反馈核对评分。")
+            }
+            return@let
+        }
+        val client = remember(document.account, item.repo) {
+            radar?.invoke(item.repo) ?: RadarFeedback(c, document.account, item.repo)
+        }
+        TopicFeedback(item.repo, client, { activeSpace() }) { feedback = null }
     }
     if (canPlan) topic?.let { TopicDesk(it) { topic = null } }
     LaunchedEffect(canPlan) { if (!canPlan) topic = null }
@@ -402,9 +436,9 @@ internal fun BriefDesk(
             title = { Text("简报说明") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("收藏或忽略后会补充下一条，可撤销。只在设备上计算，不上传历史或偏好，不写回 GitHub；离线也可操作，失败可再次点按重试。")
-                    Text("日报保存在本机 RSS 缓存；收藏、忽略和撤销随当前兴趣馆空间加密保存，不修改 GitHub Star 或原订阅。")
-                    Text("插图沿用 RSS 阅读的图片开关；关闭自动载入时可在图注上方按需载入。")
+                    Text("默认显示全部原刊。本机精选最多 10 项，只在设备上计算，收藏或忽略后自动补位，可以撤销。")
+                    Text("项目评分保存在本机兴趣馆，可带入选题。打开题材反馈时用仓库名查询分类，确认发送后才会修改后续雷达偏好。")
+                    Text("插图沿用 RSS 阅读的图片开关。可按需加载，点开后双指缩放。")
                 }
             },
             confirmButton = {
@@ -426,6 +460,9 @@ private fun BriefCard(
     account: String,
     accountCurrent: () -> Boolean,
     style: ReadingStyle,
+    score: Int?,
+    onScore: () -> Unit,
+    onFeedback: () -> Unit,
     onSave: () -> Unit,
     onIgnore: () -> Unit,
     onPlan: (() -> Unit)?,
@@ -456,7 +493,7 @@ private fun BriefCard(
                     17, Print, Modifier.fillMaxWidth().testTag("brief-title-$index"), lines = Int.MAX_VALUE,
                 )
                 if (item.tagline.isNotBlank()) {
-                    Small(item.tagline, Print, lines = 3, modifier = Modifier.padding(top = 2.dp))
+                    Small(item.tagline, Print, lines = Int.MAX_VALUE, modifier = Modifier.padding(top = 2.dp))
                 }
             }
         }
@@ -491,6 +528,20 @@ private fun BriefCard(
             )
         }
         Spacer(Modifier.height(7.dp))
+        if (item.kind == BriefItemKind.REPOSITORY && TopicSources.repo(item.repo) == item.repo) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalButton(onScore, Modifier.weight(1f).heightIn(min = 48.dp).testTag("brief-rate-$index"),
+                    enabled = !busy, contentPadding = PaddingValues(4.dp)) {
+                    Text(if (score == null) "项目评分" else "已评 $score 分")
+                }
+                FilledTonalButton(onFeedback, Modifier.weight(1f).heightIn(min = 48.dp).testTag("brief-feedback-$index"),
+                    enabled = !busy, contentPadding = PaddingValues(4.dp)) { Text("题材反馈") }
+                if (onPlan != null)
+                    Button(onPlan, Modifier.weight(1f).heightIn(min = 48.dp).testTag("brief-plan-$index")
+                        .semantics { contentDescription = "加入选题 $display" },
+                        enabled = !busy, contentPadding = PaddingValues(4.dp)) { Text("加入选题") }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
@@ -515,11 +566,6 @@ private fun BriefCard(
                     .semantics { contentDescription = "忽略 $display" },
                 enabled = !busy && disposition != BriefDisposition.IGNORED,
             ) { Text(if (disposition == BriefDisposition.IGNORED) "已忽略" else "忽略") }
-            if (onPlan != null && item.kind == BriefItemKind.REPOSITORY)
-                TextButton(onPlan, Modifier.heightIn(min = 48.dp).testTag("brief-plan-$index")
-                    .semantics { contentDescription = "加入选题 $display" }, enabled = !busy) {
-                    Text("加入选题")
-                }
         }
     }
 }

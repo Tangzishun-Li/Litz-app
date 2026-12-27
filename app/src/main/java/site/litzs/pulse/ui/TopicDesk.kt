@@ -213,7 +213,7 @@ private fun ManualTopic(state: TopicDeskState) {
     }
 }
 
-internal enum class RadarMode(val label: String) { CURRENT("最新简报"), SAVED("简报收藏"), PASTE("粘贴链接") }
+internal enum class RadarMode(val label: String) { CURRENT("最新简报"), SAVED("简报收藏"), PASTE("粘贴链接"), RATED("我的评分") }
 
 @Composable
 private fun TopicPicker(state: TopicDeskState) {
@@ -237,6 +237,7 @@ private fun TopicPicker(state: TopicDeskState) {
     key(stars, mode, space, incoming, account, interests, rss, retry) {
         var rows by remember { mutableStateOf<List<String>?>(if (pasted) state.pastedRepos else null) }
         var note by remember { mutableStateOf("") }
+        var scores by remember { mutableStateOf(emptyMap<String, Int>()) }
         var sourceAccount by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(Unit) {
             list.scrollToItem(0)
@@ -248,6 +249,8 @@ private fun TopicPicker(state: TopicDeskState) {
             }
             InterestSessions.register(currentCoroutineContext().job)
             try {
+                val active = withContext(Dispatchers.IO) { InterestVault(app).load().active }
+                if (!stars) scores = active.brief.scores
                 if (current) {
                     val doc = withContext(Dispatchers.IO) { BriefSource.latestForCurrent(app) }
                     if (doc != null && BriefSource.isCurrentAccount(app, doc.account)) {
@@ -259,11 +262,20 @@ private fun TopicPicker(state: TopicDeskState) {
                         rows = emptyList()
                     }
                 } else {
-                    val (spaceName, repos) = withContext(Dispatchers.IO) {
-                        val active = InterestVault(app).load().active
-                        active.name to if (stars) TopicSources.stars(active) else TopicSources.savedBrief(active)
+                    val repos = withContext(Dispatchers.Default) {
+                        when {
+                            stars -> TopicSources.stars(active)
+                            mode == RadarMode.RATED -> active.brief.scores.entries
+                                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                                .mapNotNull { TopicSources.repo(it.key.removePrefix("g:")) }
+                            else -> TopicSources.savedBrief(active)
+                        }
                     }
-                    note = "$spaceName  ·  " + if (stars) "当前兴趣馆的 GitHub Stars 和仓库收藏" else "已在简报中收藏的仓库"
+                    note = active.name + "  ·  " + when {
+                        stars -> "当前兴趣馆的 GitHub Stars 和仓库收藏"
+                        mode == RadarMode.RATED -> "本机项目评分，从高到低排列"
+                        else -> "已在简报中收藏的仓库"
+                    }
                     if (repos.isEmpty()) note += "。此来源暂时没有可选仓库。"
                     rows = repos
                 }
@@ -316,12 +328,14 @@ private fun TopicPicker(state: TopicDeskState) {
             }
             if (rows == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if (!rows.isNullOrEmpty()) item {
-                Small("只带入仓库名，收藏备注和简报原文留在本机。", Tide, lines = 3)
+                Small(if (scores.isEmpty()) "只带入仓库名，收藏备注和简报原文留在本机。"
+                    else "新选题带入本机项目评分。已有选题保留原记录，确认同步后才发送到博客。", Tide, lines = 3)
                 OutlinedTextField(query, { query = it.take(140) }, Modifier.fillMaxWidth(),
                     singleLine = true, placeholder = { Text("筛选 ${rows.orEmpty().size} 个仓库") })
                 if (filtered.isEmpty()) Small("没有匹配的仓库")
             }
             items(filtered, key = { it }) { repo ->
+                val score = scores[repoBriefKey(repo)]
                 val known = state.local.orEmpty().any { it.repo.equals(repo, true) } ||
                     state.remote.orEmpty().any { it.draft.repo.equals(repo, true) }
                 PanelBox(color = Paper, pad = 14, click = {
@@ -329,10 +343,11 @@ private fun TopicPicker(state: TopicDeskState) {
                     if (!pasted && (!Part.INTERESTS.enabled(app) || space != InterestVault.spaceRevision.value ||
                         (current && (!Part.READ_YOU.enabled(app) || !BriefSource.isCurrentAccount(app, sourceAccount.orEmpty()))))) {
                         retry++
-                    } else state.pick(repo, if (stars) TopicSource.STARS else TopicSource.RADAR)
+                    } else state.pick(repo, if (stars) TopicSource.STARS else TopicSource.RADAR, score)
                 }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Strong(repo, 16, modifier = Modifier.weight(1f), lines = 4)
+                        if (score != null) Small("$score 分  ", Tide)
                         Small(if (known) "继续编辑" else "选用", Tide)
                         Glyph(Mark.NEXT, Tide, 17.dp)
                     }

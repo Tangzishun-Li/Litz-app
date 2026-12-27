@@ -6,6 +6,7 @@
 
 | 边界 | 现有依据 | 改动时要保留的行为 |
 | --- | --- | --- |
+| RSS 与兴趣馆 | [GitHub 雷达反馈](radar-feedback.md) | 仅在确认后写入配对网关，重试复用事件编号，账号或版本变化时重新核对。 |
 | 兴趣馆与博客工作室 | [选题工作台](repo-topics.md) | 只上传明确选择的仓库，私人笔记不进入文章。旧站点和离线时保留原功能，版本冲突需核对后再写。 |
 | 模块与宿主 | [Part](../../app/src/main/java/site/litzs/pulse/data/Sections.kt) 与 [RefreshPlan](../../app/src/main/java/site/litzs/pulse/widget/RefreshPlan.kt) | 不随显示名称更改既有标识。停用后取消本模块的在途工作和调度，再次启用不产生重复任务 |
 | 书房与书库 | [同步与冲突处理](../library.md) | 书籍、来源、文件夹和进度的合并条件分开验证。恢复旧快照不能静默覆盖更新的阅读进度 |
