@@ -1,8 +1,10 @@
 package site.litzs.pulse
 
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
@@ -501,8 +503,23 @@ class RepoTopicTest {
             waitFor(hasTestTag("topic-note"))
             ui.onNodeWithText("选入下一期").performScrollTo().performClick()
             ui.onNodeWithTag("topic-note").performScrollTo().performTextReplacement(draftNote)
+            ui.onNodeWithTag("topic-note").assertTextContains(draftNote)
             ui.onNodeWithTag("topic-sync").assertDoesNotExist()
-            ui.onNodeWithTag("topic-keep").performClick()
+            // The IME moves the footer outside Compose's clock. Let it settle before one real tap.
+            Espresso.closeSoftKeyboard()
+            ui.waitForIdle()
+            val keep = ui.onNodeWithTag("topic-keep").assertHasClickAction()
+            var bounds = keep.fetchSemanticsNode().boundsInRoot
+            var settledAt = SystemClock.elapsedRealtime()
+            ui.waitUntil(6_000) {
+                val now = keep.fetchSemanticsNode().boundsInRoot
+                if (bounds != now) {
+                    bounds = now
+                    settledAt = SystemClock.elapsedRealtime()
+                }
+                bounds.width > 0 && bounds.height > 0 && SystemClock.elapsedRealtime() - settledAt >= 350
+            }
+            keep.assertIsDisplayed().assertIsEnabled().performClick()
             waitFor(hasText("已保存到本机，未发送给站点"))
             val stored = runBlocking { store.list(null) }.filterNot { it in before }.single()
             assertEquals(repo, stored.repo)
