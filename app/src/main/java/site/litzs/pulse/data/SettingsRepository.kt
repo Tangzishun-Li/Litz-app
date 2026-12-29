@@ -61,6 +61,9 @@ data class SettingsState(
     // Local scope only. A card must never acquire a different grant after a suspension.
     val fleetAuthEpoch: Long = 0L,
     val fleetRevision: Long = 0L,
+    // Rebinding an imported snapshot is an identity change even if the URI is temporary.
+    val quotaDocumentEpoch: Long = 0L,
+    val quotaDocumentRows: Set<String>? = null,
 )
 
 val SettingsState.deviceToMeasure: String
@@ -290,6 +293,10 @@ class SettingsRepository(context: Context) {
     private val keyInvisible =
         androidx.datastore.preferences.core.stringSetPreferencesKey("quota_invisible")
     private val keyQuotaDocument = stringPreferencesKey("quota_document")
+    private val keyQuotaDocumentEpoch =
+        androidx.datastore.preferences.core.longPreferencesKey("quota_document_epoch")
+    private val keyQuotaDocumentRows =
+        androidx.datastore.preferences.core.stringSetPreferencesKey("quota_document_rows")
     private val keyHiddenQuotaIds =
         androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_quota_ids")
     private val keyQuotaProviderFailures =
@@ -567,6 +574,8 @@ class SettingsRepository(context: Context) {
                 defaultCommand = prefs[keyDefaultCommand] ?: AppDefaults.DEFAULT_COMMAND,
                 subscriptions = decodeSubscriptions(prefs[keySubscriptions]),
                 quotaDocument = prefs[keyQuotaDocument].orEmpty(),
+                quotaDocumentEpoch = prefs[keyQuotaDocumentEpoch] ?: 0L,
+                quotaDocumentRows = prefs[keyQuotaDocumentRows],
                 hiddenSubscriptions = prefs[keyInvisible].orEmpty(),
                 quotaProviderFailures = prefs[keyQuotaProviderFailures].orEmpty(),
                 quotaProviderFailureReasons = decodeFailureReasons(prefs[keyQuotaFailureReasons]),
@@ -980,14 +989,22 @@ class SettingsRepository(context: Context) {
             val merged =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
             val hidden = if (reconnect) emptySet() else prefs[keyHiddenQuotaIds].orEmpty()
+            val previousMembers = prefs[keyQuotaDocumentRows]
+            val replacing = reconnect && (document.isBlank() || document != prefs[keyQuotaDocument])
             if (reconnect) {
+                prefs[keyQuotaDocumentEpoch] = (prefs[keyQuotaDocumentEpoch] ?: 0L) + 1L
                 prefs[keyQuotaDocument] = document
                 prefs.remove(keyHiddenQuotaIds)
             }
             var failures = prefs[keyQuotaProviderFailures].orEmpty()
+            val members = mutableSetOf<String>()
             for (s in records) {
                 if (s.id in hidden) continue
-                val old = merged[s.id]
+                // Never compare timestamps or copy private notes across unrelated imports.
+                val hash = quotaDigest(s.id)
+                val unrelated = replacing || previousMembers?.contains(hash) == false
+                val old = merged[s.id]?.takeUnless { unrelated && it.source == QUOTA_DOCUMENT_SOURCE }
+                if (s.source == QUOTA_DOCUMENT_SOURCE) members.add(hash)
                 if (old?.measuredAt != null && (s.measuredAt ?: 0) < old.measuredAt) continue
                 merged[s.id] =
                     s.copy(
@@ -996,6 +1013,7 @@ class SettingsRepository(context: Context) {
                     )
                 failures = failures - s.id
             }
+            prefs[keyQuotaDocumentRows] = members
             prefs[keySubscriptions] = encodeSubscriptions(merged.values.toList())
             if (failures.isEmpty()) prefs.remove(keyQuotaProviderFailures)
             else if (failures != prefs[keyQuotaProviderFailures].orEmpty()) prefs[keyQuotaProviderFailures] = failures
@@ -1074,6 +1092,8 @@ class SettingsRepository(context: Context) {
     suspend fun unlinkQuotaDocument() {
         store.edit {
             it.remove(keyQuotaDocument)
+            it[keyQuotaDocumentEpoch] = (it[keyQuotaDocumentEpoch] ?: 0L) + 1L
+            it.remove(keyQuotaDocumentRows)
             it.remove(keyHiddenQuotaIds)
             it.remove(keyQuotaDocumentFailed)
         }

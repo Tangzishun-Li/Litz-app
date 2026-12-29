@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import site.litzs.pulse.widget.QuotaRefreshWorker
 import site.litzs.pulse.widget.RefreshPlan
 
 /** Shared by manual, foreground and scheduled refreshes. Only a deliberate start requests a reading. */
@@ -19,6 +20,9 @@ internal object QuotaAlerts {
     val revision = changes.asStateFlow()
 
     fun enabled(context: Context) = QuotaWatchStore(context.applicationContext).enabled
+
+    fun hasDaily(context: Context): Boolean = Part.AI.enabled(context) &&
+        QuotaWatchStore(context.applicationContext).read().values.any { it.daily != null && !it.paused }
 
     fun notificationBlock(context: Context): String? = QuotaNotice.blocked(context)?.detail
 
@@ -38,6 +42,7 @@ internal object QuotaAlerts {
 
     fun onModuleChanged(context: Context, enabled: Boolean) {
         val app = context.applicationContext
+        if (!enabled) QuotaRefreshWorker.stopBaselines()
         synchronized(gate) {
             if (!enabled) {
                 clearNotices(app)
@@ -57,6 +62,7 @@ internal object QuotaAlerts {
 
     fun onAuthorizationChanged(context: Context) {
         val app = context.applicationContext
+        QuotaRefreshWorker.stopBaselines()
         synchronized(gate) {
             val store = QuotaWatchStore(app)
             // Measurements use whole seconds. A reading from the same second may predate rebinding.
@@ -93,21 +99,46 @@ internal object QuotaAlerts {
      * A deliberate start may take one sample even on a manual plan. Only the selected provider
      * or its linked document is read. Revalidate on entering its lock, after any older request.
      */
-    suspend fun refreshBaseline(context: Context, key: String, version: String, requestedAt: Long) {
+    suspend fun refreshBaseline(
+        context: Context,
+        key: String,
+        version: String,
+        explicitStart: Boolean,
+    ): QuotaBaseline {
         val app = context.applicationContext
-        val target = session(app) { baseline(key, version) } ?: return
-        val needed: suspend () -> Boolean = {
-            session(app) { baseline(key, version, requestedAt) != null } == true
+        suspend fun status(retry: Boolean = false): QuotaBaseline {
+            session(app) { baseline(key, version, retry) }?.let { return it }
+            if (!Part.AI.enabled(app) || SettingsRepository(app).quotaScope().pairing == null ||
+                QuotaWatchStore(app).read()[key]?.captureVersion != version) return QuotaBaseline.Retired
+            return QuotaBaseline.Retry
         }
-        if (target.source == QUOTA_DOCUMENT_SOURCE) {
-            QuotaDocument(app).refresh(needed)
-        } else {
-            val provider = AiProvider.entries.firstOrNull { it.id == target.id && it != AiProvider.QWEN }
-            if (provider != null) QuotaService(app).refreshForAlert(provider, needed)
+        val target = status(explicitStart)
+        if (target !is QuotaBaseline.Read) return target
+        val needed: suspend () -> Boolean = { status() is QuotaBaseline.Read }
+        if (target.provider == null) QuotaDocument(app).refresh(needed)
+        else QuotaService(app, Seoul::readQuotaBaseline).refreshForAlert(target.provider, needed)
+        return when (val after = status()) {
+            is QuotaBaseline.Read -> QuotaBaseline.Retry
+            else -> after
         }
-        session(app) {
-            if (baseline(key, version) != null) evaluate(key)
+    }
+
+    // Even if the visible subscriptions are changing, retire only this still-pending request.
+    suspend fun baselineFailed(context: Context, key: String, version: String): Unit =
+        withContext(Dispatchers.IO) {
+            synchronized(gate) {
+                val store = QuotaWatchStore(context.applicationContext)
+                val watches = store.read()
+                val watch = watches[key] ?: return@synchronized
+                if (watch.captureVersion != version || watch.captureSince == 0L || watch.paused) return@synchronized
+                val updated = watches + (key to watch.copy(captureFailed = true))
+                if (store.write(updated, store.enabled)) changes.value++
+            }
         }
+
+    /** Retry undelivered goals after an Android permission change without fetching any data. */
+    suspend fun retryPending(context: Context) {
+        if (enabled(context) && notificationBlock(context) == null) session(context) { evaluate(pendingOnly = true) }
     }
 
     suspend fun evaluate(context: Context) {
@@ -153,6 +184,8 @@ internal object QuotaAlerts {
                     settings.hiddenSubscriptions != current.hiddenSubscriptions ||
                     settings.subscriptions != current.subscriptions ||
                     settings.quotaDocument != current.quotaDocument ||
+                    settings.quotaDocumentEpoch != current.quotaDocumentEpoch ||
+                    settings.quotaDocumentRows != current.quotaDocumentRows ||
                     settings.quotaFailures != current.quotaFailures || connected != service.configured()) {
                     return@withLock null
                 }
