@@ -26,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -194,6 +195,16 @@ private fun QuotaAlertSheet(
         }
     }
     val snapshot = data
+    // A deferred worker may not run before the local timeout. Re-read once at the
+    // earliest deadline so an open sheet can offer a retry even without a new sample.
+    val deadline = snapshot?.accounts?.asSequence()
+        ?.filter { it.captureExpiresAt > 0L && it.needsBaseline }
+        ?.minOfOrNull { it.captureExpiresAt }
+    LaunchedEffect(owner, deadline) {
+        if (deadline == null) return@LaunchedEffect
+        delay(deadline * 1000L - System.currentTimeMillis())
+        retry++
+    }
     val account = snapshot?.accounts?.find { it.key == selected }
     LibrarySheet("AI 额度提醒", ::back, initiallyFull = true) {
         if (account != null) {
