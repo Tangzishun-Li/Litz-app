@@ -81,8 +81,8 @@ class GalleryTest {
 
     private fun awaitHome() {
         ui.waitUntil(15_000L) {
-            ui.onAllNodesWithTag("home-cover", useUnmergedTree = true).fetchSemanticsNodes().size == 4 &&
-                ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).fetchSemanticsNodes().size == 4
+            ui.onAllNodesWithTag("home-cover", useUnmergedTree = true).fetchSemanticsNodes().size >= 1 &&
+                ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).fetchSemanticsNodes().size >= 1
         }
         ui.onNodeWithTag("home-music").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithTag("home-book").assertIsDisplayed().assertHasClickAction().assertTextContains("继续看")
@@ -91,13 +91,26 @@ class GalleryTest {
         ui.onNodeWithContentDescription("打开设置").assertDoesNotExist()
         ui.onNodeWithTag("home-radar").assertIsDisplayed()
         ui.onNodeWithTag("home-digest").assertIsDisplayed()
-        ui.onAllNodesWithTag("home-follow-Bilibili").assertCountEquals(2)
-        ui.onAllNodesWithTag("home-follow-YouTube").assertCountEquals(2)
-        ui.onNodeWithTag("home-follow-Repository").assertHasClickAction()
-        ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).assertCountEquals(4)
+        ui.onNodeWithTag("home-radar-0").assertTextContains("今天晚间").assertHasClickAction()
+        ui.onNodeWithTag("home-radar-1").assertTextContains("今天午间").assertHasClickAction()
+        ui.onNodeWithTag("home-digest-0").assertTextContains("今天").assertHasClickAction()
+        ui.onNodeWithTag("home-digest-1").assertTextContains("昨天").assertHasClickAction()
+        ui.onNodeWithText("从清晨到黄昏", substring = true).assertDoesNotExist()
         listOf("工作台", "最新文章", "未读", "已星标", "主机负载", "台在线", "尚未开启").forEach {
             ui.onNodeWithText(it, substring = true).assertDoesNotExist()
         }
+    }
+
+    private fun awaitExpandedStories() {
+        ui.waitUntil(15_000L) {
+            ui.onAllNodesWithTag("home-cover", useUnmergedTree = true).fetchSemanticsNodes().size == 4 &&
+                ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).fetchSemanticsNodes().size == 5
+        }
+        ui.onAllNodesWithTag("home-follow-Bilibili").assertCountEquals(3)
+        ui.onAllNodesWithTag("home-follow-YouTube").assertCountEquals(2)
+        ui.onNodeWithTag("home-follow-Repository").assertHasClickAction()
+        ui.onAllNodesWithTag("home-avatar", useUnmergedTree = true).assertCountEquals(5)
+        ui.onAllNodesWithTag("home-cover", useUnmergedTree = true).assertCountEquals(4)
     }
 
     @Test fun renderGallery(){
@@ -166,6 +179,7 @@ class GalleryTest {
             }
         }
         val status=PulseUi(fresh=true,index=PulseService.cachedFeeds(c))
+        val homeTarget = java.util.concurrent.atomic.AtomicReference<HomeUpdateTarget?>()
         val homeState = state.copy(reminders = listOf(Reminder("garden", "给阳台的植物浇水", "18:30"),
             Reminder("walk", "沿河散步", "20:00")))
         val rssAccount = readerScope("gallery", "synthetic", java.util.UUID.randomUUID().toString())
@@ -265,7 +279,7 @@ class GalleryTest {
                     Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when (target) {
-                                Destination.HOME -> Workspace(homeState, status, {})
+                                Destination.HOME -> Workspace(homeState, status, {}, onUpdate = homeTarget::set)
                                 Destination.LIBRARY -> Workspace(state, status, {}, true)
                                 Destination.INTERESTS -> site.litzs.pulse.interests.InterestDesk(true, null, {})
                                 Destination.DEVICES -> Monitors(state,status,{},{ refreshTaps.incrementAndGet() },{})
@@ -368,23 +382,56 @@ class GalleryTest {
             ui.runOnIdle{target=screen}
             if (screen == Destination.HOME) {
                 val demo = HomeGallery(c)
+                val initialDeck = LitzPlayer.state.value
                 try {
                     demo.show()
+                    val art = c.resources.openRawResource(R.drawable.art_coast).use { ReleaseLookup.store(c, it.readBytes()) }
+                    val first = Track("816721478144508331956771", "潮汐信笺", "十二月的回声", "海边三重奏",
+                        "本机", 245, "song", "", "", 0, "", pressing = Pressing(art = art))
+                    val second = first.copy(key = "816721478144508331956772", name = "小城夜航",
+                        album = "夜航", pressing = Pressing())
+                    val deck = Deck(songs = listOf(first, second), position = 91_000L, duration = 245_000L)
+                    ui.runOnIdle { LitzPlayer.publish(c, deck) }
                     awaitHome()
+                    ui.waitUntil(8_000) {
+                        ui.onAllNodesWithTag("home-song-art", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                    }
+                    ui.onNodeWithTag("home-music").assertTextContains(first.name)
+                    ui.onNodeWithTag("home-music-action").assertIsDisplayed().assertHasClickAction()
+                    ui.onNodeWithContentDescription("首页下一首").assertIsDisplayed()
+                    val viewport = ui.onNodeWithTag("home-list").getUnclippedBoundsInRoot()
+                    val bottom = ui.onNodeWithTag("home-activity").assertIsDisplayed().getUnclippedBoundsInRoot()
+                    Assert.assertTrue("Default overview should fit above the dock", bottom.bottom <= viewport.bottom + 1.dp)
+                    ui.onNodeWithTag("home-reminders").assertIsDisplayed()
                     capture(name)
-                    ui.onNodeWithTag("home-list").performScrollToIndex(3)
-                    ui.onNodeWithTag("home-following").assertIsDisplayed()
-                    capture("home-following")
+                    // Advance the paused fixture without starting audio or touching a device library.
+                    ui.runOnIdle { LitzPlayer.publish(c, deck.at(1)) }
+                    ui.onNodeWithTag("home-music").assertTextContains(second.name)
+                    ui.onNodeWithTag("home-song-art", useUnmergedTree = true).assertDoesNotExist()
+                    ui.onNodeWithTag("home-sleeve-print", useUnmergedTree = true).assertIsDisplayed()
+                    for ((tag, article) in listOf("home-radar-1" to "sample-7", "home-radar-0" to "sample-4",
+                        "home-digest-1" to "sample-6", "home-digest-0" to "sample-5")) {
+                        ui.onNodeWithTag(tag).assertIsDisplayed().performClick()
+                        ui.waitUntil(8_000) { (homeTarget.get() as? HomeUpdateTarget.Article)?.entryId == article }
+                    }
                     ui.onNodeWithTag("home-show-more").performClick()
+                    awaitExpandedStories()
+                    ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-following"))
+                    ui.onNodeWithTag("home-following").performScrollTo().assertIsDisplayed()
+                    capture("home-following")
                     ui.onNodeWithText("雨后的港口").performScrollTo().assertIsDisplayed()
                     ui.onNodeWithTag("home-show-more").performScrollTo().performClick()
                     ui.onNodeWithText("雨后的港口").assertDoesNotExist()
                     ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-reminders"))
                     ui.onNodeWithTag("home-reminders").performScrollTo().assertIsDisplayed()
+                    ui.onNodeWithTag("home-reminders-details").performClick()
+                    ui.onNodeWithTag("home-reminder-list").performScrollTo().assertIsDisplayed()
+                    ui.onNodeWithText("沿河散步").assertIsDisplayed()
                     ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-activity"))
                     ui.onNodeWithTag("home-activity").performScrollTo().assertIsDisplayed()
                     capture("home-reminders")
                 } finally {
+                    ui.runOnIdle { LitzPlayer.publish(c, initialDeck) }
                     demo.close()
                 }
                 continue
@@ -523,6 +570,9 @@ class GalleryTest {
             ui.onNodeWithContentDescription("首页下一首").assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithTag("home-music").assertTextContains("潮汐信笺")
             capture("b5-playback-bar")
+            ui.onNodeWithTag("home-show-more").performScrollTo().performClick()
+            awaitExpandedStories()
+            ui.onNodeWithTag("home-show-more").performScrollTo().performClick()
         } finally {
             playingDemo.close()
         }

@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -54,12 +55,13 @@ private inline fun <T> cachedOrNull(read: () -> T): T? = try {
     null
 }
 
-// Match the article list's thumbnail and byline keys. No body, flags, tokens or feed URLs.
+// Match the reader's effective read state, including an unsynced mark or undo. No body or feed URLs.
 // Narrow the cursor before looking up media. The model still checks exact sources and event paths.
 private const val STORIES = """SELECT a.id, a.source, a.title, a.published, a.link, s.name, s.kind,
     (SELECT value FROM meta WHERE key='byline.'||a.id),
     COALESCE(NULLIF(a.thumbnail,''), (SELECT value FROM meta WHERE key='cover.'||a.id)),
-    (SELECT value FROM meta WHERE key='icon.'||a.source)
+    (SELECT value FROM meta WHERE key='icon.'||a.source),
+    COALESCE(a.want_read,a.seen)
     FROM articles a JOIN sources s ON a.source=s.feed
     WHERE s.subscribed=1 AND s.paused=0 AND s.feed>0
     AND (instr(s.name,'每日')>0 OR instr(s.name,'雷达')>0 OR instr(s.name,'$BRIEF_FEED_TITLE')>0
@@ -103,7 +105,7 @@ private suspend fun cachedStories(
                     GatewayImages.visible(if (radar) BriefSource.displayIssueTitle(title) else title),
                     GatewayImages.visible(BriefSource.displayTitle(source)), rows.getLong(3).takeIf { it in 1..253402300799L } ?: 0L,
                     kind, rows.getString(4).orEmpty(), GatewayImages.visible(rows.getString(7).orEmpty()),
-                    cover, icon, radar,
+                    cover, icon, radar, unread = rows.getInt(10) == 0,
                 )
             }
         }
@@ -118,6 +120,14 @@ private suspend fun readerUpdates(
     if (!Part.READ_YOU.enabled(c)) return@withContext HomeUpdates()
     val account = ReaderSchedule.owner(c) ?: return@withContext HomeUpdates()
     if (exact != null && exact.account != account) return@withContext HomeUpdates()
+    if (exact == null) {
+        // A quick Back can beat mark-on-open to the disk lock. Wait behind already queued local
+        // actions without holding that lock or waiting for the server to acknowledge them.
+        val saved = CompletableDeferred<Unit>()
+        ReaderIntents.submit(account) { saved.complete(Unit) }
+        saved.await()
+        if (revision != ReaderRevision()) return@withContext HomeUpdates()
+    }
     val stories = cachedOrNull { cachedStories(c, account, exact) } ?: return@withContext HomeUpdates()
     if (revision == ReaderRevision() && BriefSource.isCurrentAccount(c, account)) stories else HomeUpdates()
 }
@@ -211,7 +221,8 @@ private fun rememberStories(c: Context, modules: Int): HomeUpdates {
             if (gateway) highlights.unregisterOnSharedPreferenceChangeListener(listener)
         }
     }
-    LaunchedEffect(c, owner, revision, refreshed) {
+    val today = rememberCurrentDay()
+    LaunchedEffect(c, owner, revision, refreshed, today) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val fresh = readerUpdates(c)
             if (revision == ReaderRevision()) stories = fresh

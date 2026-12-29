@@ -1,22 +1,28 @@
 package site.litzs.pulse.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import site.litzs.pulse.data.Reminder
-import site.litzs.pulse.data.SettingsState
+import site.litzs.pulse.data.*
+import site.litzs.pulse.widget.Device
 import site.litzs.pulse.ops.opsGlobalHealth
 import site.litzs.pulse.ops.rememberOpsElapsed
 import site.litzs.pulse.ops.rememberOpsView
-import site.litzs.pulse.widget.Device
 
 @Composable
 internal fun HomeLink(mark: Mark, title: String, open: () -> Unit) {
@@ -31,8 +37,83 @@ internal fun HomeLink(mark: Mark, title: String, open: () -> Unit) {
 }
 
 @Composable
-internal fun HomeReminders(reminders: List<Reminder>, open: () -> Unit) {
-    PanelBox(Modifier.testTag("home-reminders"), pad = 15, click = open) {
+internal fun HomeUtilities(settings: SettingsState, ai: Boolean, reminders: Boolean, open: (Destination) -> Unit) {
+    val subscriptions = if (ai) settings.visibleSubscriptions else emptyList()
+    val now = if (subscriptions.isEmpty()) 0L else quotaDisplayTime(subscriptions)
+    val failed = subscriptions.any { it.id in settings.quotaFailures }
+    val single = subscriptions.singleOrNull()
+    val reading = single?.quotaReading(now, failed = failed)
+    val window = reading?.windows?.firstOrNull()
+    val caption = when {
+        failed -> "同步失败"
+        window != null && reading?.freshness == Freshness.Valid ->
+            when (window.label) {
+                "7d" -> "7 天剩余 "
+                "5h" -> "5 小时剩余 "
+                "月度" -> "每月剩余 "
+                "周期" -> "本期剩余 "
+                else -> "剩余 "
+            } + quotaPercent(window.remaining)
+        reading?.freshness == Freshness.Stale -> "采样已过期"
+        else -> subscriptions.joinToString(" · ") { it.name }
+    }
+    val first = if (reminders) settings.reminders.minByOrNull { it.time } else null
+    var detail by rememberSaveable { mutableStateOf("") }
+    @Composable fun Tile(
+        modifier: Modifier, tag: String, title: String, subtitle: String, icon: Mark,
+        expandable: Boolean, destination: Destination,
+    ) {
+        Row(modifier.testTag(tag).clip(RoundedCornerShape(18.dp)).background(Panel),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).clickable(role = Role.Button) { open(destination) }
+                .heightIn(min = 60.dp).padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Glyph(icon, if (icon == Mark.QUOTA) Plum else Copper, 17.dp)
+                    Strong(title, 14, lines = 2)
+                }
+                if (subtitle.isNotEmpty()) Small(subtitle,
+                    if (destination == Destination.AI && failed) Copper else Quiet, lines = 1)
+            }
+            if (expandable) {
+                val label = (if (detail == tag) "收起" else "展开") + title
+                Box(Modifier.testTag("$tag-details").clip(Corners)
+                    .clickable(role = Role.Button) { detail = if (detail == tag) "" else tag }
+                    .size(48.dp), contentAlignment = Alignment.Center) {
+                    Glyph(Mark.DOWN, Quiet, 17.dp, label, Modifier.rotate(if (detail == tag) 180f else 0f))
+                }
+            }
+        }
+    }
+    @Composable fun Tiles(modifier: Modifier, compact: Boolean = false) {
+        val summary = if (compact && !failed && window != null && reading?.freshness == Freshness.Valid)
+            "剩余 " + quotaPercent(window.remaining) else caption
+        if (ai) Tile(modifier, "home-quota", "AI 订阅", summary, Mark.QUOTA,
+            subscriptions.isNotEmpty(), Destination.AI)
+        if (first != null) Tile(modifier, "home-reminders", "今日提醒",
+            first.time + " " + first.title, Mark.CLOCK, true, Destination.TOOLS)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val usable = maxWidth / LocalDensity.current.fontScale
+            if (usable < 304.dp && ai && reminders) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { Tiles(Modifier.fillMaxWidth()) }
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Tiles(Modifier.weight(1f), compact = usable < 360.dp && ai && first != null)
+            }
+        }
+        if (detail == "home-quota" && subscriptions.isNotEmpty()) {
+            QuotaDetail(settings, now) { open(Destination.AI) }
+        } else if (detail == "home-reminders" && first != null) {
+            HomeReminders(settings.reminders) { open(Destination.TOOLS) }
+        }
+    }
+}
+
+@Composable
+private fun HomeReminders(reminders: List<Reminder>, open: () -> Unit) {
+    PanelBox(Modifier.testTag("home-reminder-list"), pad = 12, click = open) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Glyph(Mark.CLOCK, Tide, 21.dp)
             Strong("今日提醒", modifier = Modifier.weight(1f))

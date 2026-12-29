@@ -2,6 +2,7 @@ package site.litzs.pulse.ui
 
 import java.net.URI
 import java.net.URLDecoder
+import java.time.LocalDate
 import java.util.Locale
 
 internal enum class HomeUpdateKind { Radar, Digest, Repository, Bilibili, YouTube }
@@ -24,6 +25,7 @@ internal data class HomeUpdate(
     val thumbnail: String?,
     val avatar: String?,
     val target: HomeUpdateTarget,
+    val unread: Boolean = false,
 ) {
     override fun toString() = "HomeUpdate($kind)"
 }
@@ -78,8 +80,8 @@ private fun videoId(host: String, url: URI, path: List<String>): Pair<HomeUpdate
     return id?.takeIf(youtubeId::matches)?.let { HomeUpdateKind.YouTube to it }
 }
 
-/** One in-memory pass over subscribed stories and tracked releases. Read flags never enter ranking. */
-internal class HomeUpdates {
+/** One in-memory pass over subscribed stories and tracked releases. Only daily issues use read state. */
+internal class HomeUpdates(private val today: LocalDate = LocalDate.now()) {
     private val candidates = mutableListOf<UpdateCandidate>()
     private val untyped = mutableMapOf<Pair<String, Long>, MutableList<UpdateCandidate>>()
 
@@ -94,20 +96,26 @@ internal class HomeUpdates {
     fun article(
         target: HomeUpdateTarget.Article, title: String, source: String, published: Long,
         kind: String, link: String, author: String = "", thumbnail: String? = null, avatar: String? = null,
-        radar: Boolean = false,
+        radar: Boolean = false, unread: Boolean = false,
     ) {
         if (target.feedId <= 0 || target.entryId.isBlank() || target.account.isBlank()) return
         val name = source.label()
         val heading = title.label().take(300)
         if (name.isBlank() || heading.isBlank()) return
+        if (radar || name in dailySources) {
+            // Delivery checks can share the radar subscription and the issue's date and time.
+            if (radar && heading.endsWith("未通过送达检查")) return
+            val type = if (radar) HomeUpdateKind.Radar else HomeUpdateKind.Digest
+            val row = HomeUpdate(type, heading, name, published, null, null, target, unread)
+            candidates += UpdateCandidate(row, name, target.entryId)
+            return
+        }
         fun add(type: HomeUpdateKind, label: String, key: String, confirmed: Boolean = true) {
             val row = HomeUpdate(type, heading, label, published, thumbnail, avatar, target)
             val candidate = UpdateCandidate(row, label.lowercase(Locale.ROOT), key)
             if (confirmed) candidates += candidate
             else untyped.getOrPut(target.account to target.feedId) { mutableListOf() }.add(candidate)
         }
-        if (radar) return add(HomeUpdateKind.Radar, name, target.entryId)
-        if (name in dailySources) return add(HomeUpdateKind.Digest, name, target.entryId)
         if (link.length !in 8..2048 || !link.contains("youtu", true) &&
             !link.contains("bilibili", true) && !link.contains("github", true)) return
         val youtube = kind == "youtube" || channelId.matches(name) || youtubeName.containsMatchIn(name)
@@ -144,7 +152,7 @@ internal class HomeUpdates {
 
     // Retain just the selected rows on the home screen. Each source can refresh independently.
     fun snapshot(exact: HomeUpdateTarget.Article? = null, media: (String?) -> String? = { it }): HomeUpdates {
-        val result = HomeUpdates()
+        val result = HomeUpdates(today)
         val all = supported()
         for (candidate in selected(if (exact == null) all else all.filter { it.row.target == exact })) {
             val item = candidate.row
@@ -158,8 +166,13 @@ internal class HomeUpdates {
         selected(supported() + other?.supported().orEmpty()).map { it.row }
 
     private fun selected(items: List<UpdateCandidate>) = HomeUpdateKind.entries.flatMap { kind ->
-        val max = if (kind == HomeUpdateKind.Radar || kind == HomeUpdateKind.Digest) 1 else 8
-        val sorted = items.filter { it.row.kind == kind }
+        val group = items.filter { it.row.kind == kind }
+        if (kind == HomeUpdateKind.Radar || kind == HomeUpdateKind.Digest) {
+            return@flatMap homeEditions(group.map { it.row }, kind, today).map { edition ->
+                group.first { it.row === edition.item }
+            }
+        }
+        val sorted = group
             .sortedByDescending { it.row.published }.distinctBy { it.identity }.distinctBy { it.row.target }
         // Kotlin's stable sort preserves newest-first order within each round.
         val counts = mutableMapOf<String, Int>()
@@ -167,6 +180,6 @@ internal class HomeUpdates {
             val round = counts[candidate.author] ?: 0
             counts[candidate.author] = round + 1
             round to candidate
-        }.sortedBy { it.first }.take(max).map { it.second }
+        }.sortedBy { it.first }.take(8).map { it.second }
     }
 }
