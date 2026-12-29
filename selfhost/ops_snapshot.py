@@ -105,6 +105,35 @@ def safe_list(value):
     return value if isinstance(value, list) else []
 
 
+def source_issues(nas):
+    """Only explicit, unambiguous references may move a local NAS issue to its source."""
+    by_host = defaultdict(set)
+    moved = set()
+    if not isinstance(nas, dict):
+        return moved, by_host
+    issues = safe_list(nas.get("issues"))
+    by_index = defaultdict(list)
+    for ref in safe_list(nas.get("sourceIssues")):
+        if isinstance(ref, dict) and type(ref.get("index")) is int:
+            by_index[ref["index"]].append(ref)
+    for index, refs in by_index.items():
+        if len(refs) != 1 or not 0 <= index < len(issues) or not isinstance(issues[index], str):
+            continue
+        kind = refs[0].get("kind")
+        sources = safe_list(refs[0].get("hosts"))
+        issue = issues[index]
+        # Some legacy collection warnings also mention ciphertext. A separate
+        # storage check, even with a misplaced reference, must stay on the NAS.
+        storage = "校验异常" in issue or ("密文" in issue and "采集有异常" not in issue)
+        if (storage or kind not in ("backup_failed", "backup_late") or code(issue) not in (kind, "other")
+                or not sources or not all(sid in HOSTS[:-1] for sid in sources)):
+            continue
+        moved.add(index)
+        for sid in sources:
+            by_host[sid].add(kind)
+    return moved, by_host
+
+
 def host_row(sid, item, maintenance, checked):
     output = {"id": sid, "reachable": isinstance(item, dict) and bool(item), "issues": []}
     if not output["reachable"]:
@@ -157,7 +186,8 @@ def host_row(sid, item, maintenance, checked):
                 field(output, item, key)
         services = {}
         for srv in safe_list(item.get("services")):
-            if isinstance(srv, dict) and srv.get("id") in SERVICES and srv.get("state") in STATES:
+            if (isinstance(srv, dict) and isinstance(srv.get("id"), str)
+                    and srv["id"] in SERVICES and srv.get("state") in STATES):
                 # Prefer the worst result when several checks share a public role.
                 previous = services.get(srv["id"])
                 severity = ("up", "unknown", "unexpected", "down")
@@ -198,44 +228,58 @@ def policy_rows(items):
 
 
 def backup_rows(rows, policies, checked, extra):
-    """Only ledger metadata. Rechecks update checked, so it is never an upload time."""
-    grouped = defaultdict(list)
+    """Count retained versions, but all stage times belong to the current collection only."""
+    grouped = defaultdict(lambda: defaultdict(list))
     for rec in rows:
         key = rec.get("sid"), rec.get("code")
-        if key not in policies or rec.get("status") not in ("ok", "pending", "missing", "expired"):
+        if key not in policies or rec.get("status") not in ("ok", "pending", "missing"):
             continue
         collected = timestamp(rec["stamp"])
-        if 0 < collected <= checked and rec["status"] != "expired":
-            grouped[key].append((collected, rec))
-    evidence = {}
-    for entry in safe_list(extra.get("groups")):
-        if isinstance(entry, dict):
-            evidence[entry.get("host"), entry.get("group")] = entry
+        if 0 < collected <= checked:
+            grouped[key][collected].append(rec)
+
+    evidence = defaultdict(list)
+    batch = datetime.fromtimestamp(checked, TZ).strftime(CHECKED)
+    groups = extra.get("groups") if isinstance(extra, dict) and extra.get("checked") == batch else None
+    for entry in safe_list(groups):
+        if not isinstance(entry, dict):
+            continue
+        identity = entry.get("host"), entry.get("group"), entry.get("stamp")
+        if all(isinstance(part, str) for part in identity) and identity[:2] in policies:
+            evidence[identity].append(entry)
+
     out = []
     for key, rule in sorted(policies.items()):
-        records = sorted(grouped[key], key=lambda pair: pair[0], reverse=True)
-        good = [(at, r) for at, r in records if r["status"] == "ok"]
-        facts = evidence.get(key, {})
-        latest = good[0][1] if good else None
-        facts_match = latest is not None and facts.get("stamp") == latest["stamp"]
-        row = dict(rule, versions=len(good), pending=sum(r["status"] == "pending" for _, r in records),
-                   failed=(facts_match and facts.get("failed") is True) or
-                          bool(records and records[0][1]["status"] == "missing"),
-                   empty=not good)
-        if records:
-            row["collectedAt"] = records[0][0]
-        if good:
-            at, latest = good[0]
-            if "checked" in latest:
-                verified = timestamp(latest["checked"])
-                if at <= verified <= checked:
-                    row["verifiedAt"] = verified
-            if facts_match:
-                for name in ("uploadedAt", "presentAt", "drillAt"):
-                    value = facts.get(name)
-                    if number(value, True) and at <= value <= checked:
-                        row[name] = value
+        versions = grouped[key]
+        good = {at for at, group in versions.items() if all(r["status"] == "ok" for r in group)}
+        pending = sum(any(r["status"] == "pending" for r in group) for group in versions.values())
+        row = dict(rule, versions=len(good), pending=pending, failed=False, empty=not good)
         out.append(row)
+        if not versions:
+            continue
+        at = max(versions)
+        row["collectedAt"] = at
+        current = versions[at]
+        matches = evidence[(*key, current[0]["stamp"])]
+        row["failed"] = (any(r["status"] == "missing" for r in current)
+                         or any(f.get("failed") is True for f in matches))
+        if at not in good:
+            continue
+        # A ledger recheck proves decryption, never upload, presence or a restore.
+        for record in current:
+            try:
+                verified = timestamp(record.get("checked"))
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+            if at <= verified <= checked:
+                row["verifiedAt"] = max(verified, row.get("verifiedAt", 0))
+        # Duplicated sidecar facts cannot grant success by file order. Keep explicit failures.
+        if len(matches) != 1 or type(matches[0].get("failed", False)) is not bool:
+            continue
+        for name in ("uploadedAt", "presentAt", "verifiedAt", "drillAt"):
+            value = matches[0].get(name)
+            if number(value, True) and at <= value <= checked:
+                row[name] = max(value, row.get(name, 0))
     return out
 
 
@@ -246,24 +290,32 @@ def snapshot(entry, policies=None, ledger=(), maintenance=None, extra=None, dril
         raise ValueError("invalid snapshot")
     if not set(HOSTS).intersection(hosts) and not entry["issues"]:
         raise ValueError("invalid fleet")
-    extra = extra if extra and extra.get("checked") == entry["checked"] else {}
+    extra = extra if isinstance(extra, dict) and extra.get("checked") == entry["checked"] else {}
+    addons = extra.get("hosts") if isinstance(extra.get("hosts"), dict) else {}
+    moved, source_codes = source_issues(hosts.get("nas"))
     raw_issues = set()
     out = dict(v=1, checked=checked, scheduled=entry["scheduled"], hosts=[], backups=[], issues=[])
     for sid in HOSTS:
         item = hosts.get(sid)
         if isinstance(item, dict):
             raw_issues.update(s for s in safe_list(item.get("issues")) if isinstance(s, str))
-            addon = extra.get("hosts", {}).get(sid, {})
+            addon = addons.get(sid)
             item = dict(item)
-            for name in ("services", "retained"):
-                if name in addon:
-                    item[name] = addon[name]
-        out["hosts"].append(host_row(sid, item, (maintenance or {}).get(sid), checked))
+            if sid == "nas" and moved:
+                item["issues"] = [s for i, s in enumerate(item["issues"]) if i not in moved]
+            if item and isinstance(addon, dict):
+                # A malformed or partial supplement cannot erase a directly observed outage.
+                item["services"] = safe_list(item.get("services")) + safe_list(addon.get("services"))
+                field(item, addon, "retained")
+        row = host_row(sid, item, (maintenance or {}).get(sid), checked)
+        # An absent source stays unreachable. Its backup fault is independent of its offline state.
+        row["issues"] = sorted(source_codes[sid].union(row["issues"]))
+        out["hosts"].append(row)
     # The old generator mirrors every per-host issue with a local display name.
     # Missing hosts already have reachable=false. Never send the display names.
     unknown = {code(text) for text in entry["issues"] if isinstance(text, str)
                and text.split("\u3000", 1)[-1] not in raw_issues and "未能完成检查" not in text}
-    unknown.update(x for x in safe_list(extra.get("issues")) if x in ISSUES)
+    unknown.update(x for x in safe_list(extra.get("issues")) if isinstance(x, str) and x in ISSUES)
     out["issues"] = sorted(unknown)
     nas = hosts.get("nas")
     when = extra.get("backupAt")
