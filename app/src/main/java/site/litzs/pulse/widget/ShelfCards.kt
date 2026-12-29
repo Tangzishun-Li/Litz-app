@@ -10,7 +10,6 @@ import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import androidx.work.*
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -254,10 +253,11 @@ internal object ShelfCards {
         budget: Int,
         widget: Int,
         notice: RefreshNotice? = null,
-        face: ReadingFace = ReadingFace(),
-        updates: ReadingUpdates = ReadingUpdates(),
+        card: ReadingSnapshot? = null,
     ): RemoteViews {
-        val on = p.enabled(c)
+        val on = card?.enabled ?: p.enabled(c)
+        val face = card?.face ?: ReadingFace()
+        val updates = card?.updates ?: ReadingUpdates()
         val refresh = on && p != Part.READER
         val edit = on && p == Part.TRAFFIC && size.width >= 166
         val dest =
@@ -275,7 +275,9 @@ internal object ShelfCards {
                 c, size.width, size.height, budget,
                 notice = notice, editVisible = edit, refreshEnabled = refresh,
             ) {
-                if (!on) dormant(p) else if (p == Part.READER) reading(c, face, g, updates) else shelf(p, g)
+                if (!on) dormant(p)
+                else if (card != null) reading(c, face, g, updates, card.book)
+                else shelf(p, g)
             }
         val baseDescription =
             if (!on) p.title + "已关闭"
@@ -352,32 +354,72 @@ internal object ShelfCards {
         }
     }
 
-    private val followRevision = AtomicLong()
+    private data class ReadingSnapshot(
+        val revision: Long,
+        val face: ReadingFace,
+        val enabled: Boolean,
+        val book: String = "",
+        val updates: ReadingUpdates? = null,
+    )
+
+    // A chapter-only redraw must not invalidate a pending privacy mask on a different face.
+    private val readingGate = Any()
+    private var readingRevision = 0L
+    @Volatile private var followRevision = 0L
+
+    private fun publishReading(
+        c: Context, manager: AppWidgetManager, id: Int, card: ReadingSnapshot, result: RemoteViews,
+    ) {
+        // Serialize the final check and the host write with every new reading redraw, including
+        // disabled and empty faces. Catalogue reads and bitmap work stay outside this gate.
+        synchronized(readingGate) {
+            val latest = if (card.updates != null) followRevision else readingRevision
+            if (card.revision != latest || card.enabled != Part.READER.enabled(c)) return
+            if (!BookWidgets.owns(c, id) || BookWidgets.face(c, id) != card.face) return
+            if (card.updates != null) {
+                if (!card.updates.visible(c)) return
+            } else if (card.enabled && card.book != BookWidgets.visibleBook(c, card.face)) return
+            try {
+                manager.updateAppWidget(id, result)
+            } catch (_: IllegalArgumentException) {
+                // The host may remove an instance independently of our publication gate.
+            }
+        }
+    }
 
     fun redrawReadingUpdates(c: Context) = redraw(c, Part.READER, onlyUpdates = true)
 
     @Suppress("DEPRECATION")
     fun redraw(c: Context, p: Part, receiver: BroadcastReceiver? = null, onlyUpdates: Boolean = false) {
         if (p !in parts) return
-        val revision = if (p == Part.READER) followRevision.incrementAndGet() else 0L
+        val revision = if (p == Part.READER) synchronized(readingGate) {
+            followRevision++
+            if (!onlyUpdates) readingRevision = followRevision
+            followRevision
+        } else 0L
         val manager = AppWidgetManager.getInstance(c)
         val ids = ids(c,p)
         if (ids.isEmpty()) return
-        val g = if (onlyUpdates) Glimpse() else Highlights.get(c, p)
+        val readingEnabled = p == Part.READER && p.enabled(c)
+        val last = if (readingEnabled && !onlyUpdates) ReaderStore.last(c) else ""
+        val g = if (onlyUpdates || (p == Part.READER && !readingEnabled)) Glimpse() else Highlights.get(c, p)
         val hiddenMusic = p == Part.MUSIC && MusicRoutes.prefs(c).getBoolean("hide-song", false)
         val now = System.currentTimeMillis() / 1000
         val follow = mutableMapOf<Int, ReadingFace>()
         ids.forEach { id ->
             val face = if (p == Part.READER) BookWidgets.face(c, id) else ReadingFace()
-            if (face.kind == READING_FOLLOW && p.enabled(c)) {
+            if (face.kind == READING_FOLLOW && readingEnabled) {
                 follow[id] = face
                 return@forEach
             }
             if (onlyUpdates) return@forEach
+            val book = if (readingEnabled) BookWidgets.visibleBook(c, face, last) else ""
+            val card = if (p == Part.READER) ReadingSnapshot(revision, face, readingEnabled, book) else null
             val rawContent =
                 when (p) {
                     Part.TRAFFIC -> current(c, id, g)
-                    Part.READER -> BookWidgets.current(c, face, g)
+                    Part.READER -> if (!readingEnabled || (face.kind in 0..1 && book.isEmpty())) Glimpse()
+                        else BookWidgets.current(c, face, g)
                     else -> g
                 }
             val content = if (p == Part.MUSIC) redactMusicGlimpse(rawContent, hiddenMusic) else rawContent
@@ -393,8 +435,12 @@ internal object ShelfCards {
                 )
             val result =
                 sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, budget ->
-                    layout(c, p, content, size, budget, id, notice, face)
+                    layout(c, p, content, size, budget, id, notice, card)
                 }
+            if (card != null) {
+                publishReading(c, manager, id, card, result)
+                return@forEach
+            }
             try {
                 manager.updateAppWidget(id, result)
             } catch (_: IllegalArgumentException) {}
@@ -403,20 +449,15 @@ internal object ShelfCards {
         // All sizes and instances share one local lookup. A later redraw supersedes this snapshot.
         val app = c.applicationContext
         fun drawUpdates() {
-            if (followRevision.get() != revision || !Part.READER.enabled(app)) return
+            if (followRevision != revision || !Part.READER.enabled(app)) return
             val updates = ReadingUpdates.load(app)
             for ((id, face) in follow) {
-                if (followRevision.get() != revision) return
+                if (followRevision != revision) return
+                val card = ReadingSnapshot(revision, face, enabled = true, updates = updates)
                 val result = sizedLayouts(app, manager.getAppWidgetOptions(id)) { size, budget ->
-                    layout(app, Part.READER, Glimpse(), size, budget, id, face = face, updates = updates)
+                    layout(app, Part.READER, Glimpse(), size, budget, id, card = card)
                 }
-                if (!BookWidgets.owns(app, id) || BookWidgets.face(app, id) != face) continue
-                if (!updates.visible(app) || followRevision.get() != revision) return
-                try {
-                    manager.updateAppWidget(id, result)
-                } catch (_: IllegalArgumentException) {
-                    // The host may have removed this instance while its layouts were being drawn.
-                }
+                publishReading(app, manager, id, card, result)
             }
         }
         if (Looper.myLooper() != Looper.getMainLooper()) drawUpdates()
