@@ -62,7 +62,7 @@ internal fun CloudLibrary(close: () -> Unit) {
     }
     fun refresh() = perform {
         if (!SettingsRepository(c).current().servicesReady)
-            throw LibraryIssue("请先到「设置 → 连接设置」绑定这台手机，再回来同步")
+            throw LibraryIssue("请先到「设置 → 账号设置」绑定这台手机，再回来同步")
         revisions = sync.poll()
         sync.lastNotice
     }

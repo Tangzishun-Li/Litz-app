@@ -1,10 +1,8 @@
 package site.litzs.pulse.widget
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -20,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
@@ -31,6 +30,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
+import site.litzs.pulse.rss.ReaderSchedule
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,77 +94,113 @@ private fun Days(days: Int, update: (Int) -> Unit) {
             }
         }
     }
-    Small("按手机本地时间执行。可同时选择多个星期。", lines = 2)
 }
 
 @Composable
 private fun CustomMinutes(entry: String, update: (String) -> Unit) {
     val value = entry.toIntOrNull() ?: -1
-    fun scaleFor(n: Int) = if (n > 1440) 2 else if (n > 180) 1 else 0
-    var scale by rememberSaveable { mutableIntStateOf(scaleFor(value)) }
-    val limits = listOf(15..180, 180..1440, 1440..10080)
-    val range = limits[scale]
-    Section("推荐")
-    for (items in listOf(15, 30, 60, 120, 360, 720, 1440, 0).chunked(4)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (n in items) {
-                val active = value == n
-                Box(Modifier.weight(1f).height(43.dp).clip(RoundedCornerShape(15.dp))
-                    .background(if (active) Navy else Paper).clickable {
-                        update(n.toString())
-                        scale = scaleFor(n)
-                    }.semantics { selected = active }, contentAlignment = Alignment.Center) {
-                    Strong(if (n == 0) "手动" else interval(n).removePrefix("每 ").trim(), 13,
-                        if (active) Color.White else Print)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth / LocalDensity.current.fontScale >= 287.dp) 4 else 2
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val presets = listOf(15, 30, 60, 120, 360, 720, 1440, 0)
+            for (items in presets.chunked(columns)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (n in items) {
+                        val active = value == n
+                        Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 45.dp).clip(RoundedCornerShape(15.dp))
+                            .background(if (active) Navy else Paper).clickable { update(n.toString()) }
+                            .semantics { selected = active }.padding(horizontal = 3.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center) {
+                            Strong(if (n == 0) "手动" else interval(n).removePrefix("每 ").trim(), 14,
+                                if (active) Color.White else Print, lines = 2)
+                        }
+                    }
                 }
             }
         }
     }
-    Section("自定间隔")
-    ChoiceRow(listOf("分钟", "小时", "天"), scale) {
-        scale = it
-        update(value.coerceIn(limits[it]).toString())
-    }
-    Slider(value.coerceIn(range).toFloat(), {
-        val step = listOf(1,5,15)[scale]
-        update(((it / step).roundToInt() * step).coerceIn(range).toString())
-    }, valueRange = range.first.toFloat()..range.last.toFloat(), steps = listOf(32,20,11)[scale])
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        for (v in listOf(range.first, (range.first + range.last) / 2, range.last))
-            Small(interval(v).removePrefix("每 "))
-    }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton({ update((value - 1).coerceIn(15,10080).toString()) }, enabled = value > 15) { Text("−") }
+        FilledTonalButton({ update((value - 1).coerceIn(15, 10080).toString()) },
+            enabled = value > 15, contentPadding = PaddingValues(10.dp),
+            modifier = Modifier.size(48.dp).semantics { contentDescription = "减少一分钟" }) { Text("−") }
         OutlinedTextField(if (value == 0) "" else entry, {
-            val n = it.filter { ch -> ch in '0'..'9' }.take(5)
-            update(n)
-            n.toIntOrNull()?.let { v -> scale = scaleFor(v) }
-        }, Modifier.weight(1f), singleLine = true, placeholder = { Text("填分钟数") },
-            label = { Text("间隔") }, suffix = { Text("分钟") }, isError = value != 0 && value !in 15..10080,
+            update(it.filter { ch -> ch in '0'..'9' }.take(5))
+        }, Modifier.weight(1f), singleLine = true, placeholder = { Text("15–10080") },
+            label = { Text("自定间隔") }, suffix = { Text("分钟") }, isError = value != 0 && value !in 15..10080,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), shape = RoundedCornerShape(16.dp))
-        FilledTonalButton({ update((value + 1).coerceIn(15,10080).toString()) }, enabled = value < 10080) { Text("+") }
+        FilledTonalButton({ update((value + 1).coerceIn(15, 10080).toString()) },
+            enabled = value < 10080, contentPadding = PaddingValues(10.dp),
+            modifier = Modifier.size(48.dp).semantics { contentDescription = "增加一分钟" }) { Text("+") }
     }
-    if (value != 0 && value !in 15..10080) Small("请填写 15 至 10080 分钟，或点上方手动。", Copper)
+    if (value != 0 && value !in 15..10080) Notice("请输入 15 至 10080 分钟", true)
 }
 
 @Composable
-private fun PriorityPicker(live: Boolean, choice: Priority, seconds: Int,
+internal fun GlobalPlanEditor(close: () -> Unit) {
+    val c = LocalContext.current
+    val active = LocalParts.current
+    val revision by ReaderSchedule.accountsChanged.collectAsState()
+    val opened = rememberSaveable { revision }
+    val owner = remember { if (Part.READ_YOU in active) ReaderSchedule.owner(c) else null }
+    val initial = remember { RefreshPlan.globalMinutes(c) }
+    var entry by rememberSaveable { mutableStateOf((initial ?: 30).toString()) }
+    var background by rememberSaveable { mutableStateOf(initial == null || RefreshPlan.globalBackground(c)) }
+    val value = entry.toIntOrNull() ?: -1
+    val valid = value == 0 || value in 15..10080
+    val readerOwn = remember(c, owner, revision) {
+        revision == opened && owner != null && !ReaderSchedule.followsGlobal(c, owner)
+    }
+    val independent = RefreshPlan.entries.filter { it.part in active && it.independent(c) }.map { it.title } +
+        if (readerOwn)
+            listOf("RSS 阅读") else emptyList()
+    LibrarySheet("全局计划", close) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Section("自动刷新间隔")
+            CustomMinutes(entry) { entry = it }
+            if (valid && value > 0)
+                BookSwitch("没有桌面卡也刷新", background, showFullText = true) { background = it }
+            if (independent.isNotEmpty()) {
+                HorizontalDivider(color = Line)
+                Strong("保留独立计划", 16)
+                Strong(independent.joinToString(" · "), 15, Quiet, lines = Int.MAX_VALUE)
+            }
+        }
+        Button({
+            RefreshPlan.saveGlobal(c, value, background, owner.takeIf { opened == ReaderSchedule.accountsChanged.value })
+            close()
+        }, Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp)
+            .testTag("global-plan-save"), enabled = valid) {
+            Text(if (valid) "应用 · " + interval(value) else "应用")
+        }
+    }
+}
+
+@Composable
+private fun PriorityPicker(live: Boolean, rss: Boolean, choice: Priority, seconds: Int,
     change: (Priority) -> Unit, adjust: (Int) -> Unit) {
-    Section("刷新等级")
-    ChoiceRow(if (live) listOf("常规","节省流量","高优先级") else listOf("常规","节省流量"),
+    Section("刷新方式")
+    ChoiceRow(if (live) listOf("常规", "省流省电", "前台加速") else listOf("常规", "省流省电"),
         choice.ordinal) { change(Priority.entries[it]) }
     when (choice) {
-        Priority.SAVER -> Small("后台只在非计费网络、电量充足时执行。", lines = 3)
-        Priority.NORMAL -> Small("按所选频率检查，断网时等待联网。")
+        Priority.SAVER -> Strong("非计费网络 · 电量充足时", 15, Tide, lines = 2)
+        Priority.NORMAL -> Unit
         Priority.LIVE -> {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Strong("前台每 " + seconds + " 秒", 19, Tide, modifier = Modifier.weight(1f))
-                OutlinedButton({ adjust(seconds - 1) }, enabled = seconds > 5) { Text("−") }
-                Spacer(Modifier.width(6.dp))
-                OutlinedButton({ adjust(seconds + 1) }, enabled = seconds < 300) { Text("+") }
+            Strong(if (rss) "订阅维护页 · 查询未读数" else "查看设备时 · 读取主机状态", 16, lines = 2)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ adjust(seconds - 1) }, enabled = seconds > 5,
+                    contentPadding = PaddingValues(10.dp),
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = "减少一秒" }) { Text("−") }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Strong("每 $seconds 秒", 19, Tide, lines = 2)
+                }
+                OutlinedButton({ adjust(seconds + 1) }, enabled = seconds < 300,
+                    contentPadding = PaddingValues(10.dp),
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = "增加一秒" }) { Text("+") }
             }
-            Slider(seconds.toFloat(), { adjust(it.roundToInt().coerceIn(5,300)) }, valueRange = 5f..300f)
-            Small("只在查看对应页面时加快状态查询。离开页面立即停止，不会每几秒派发抓取任务。", lines = 4)
+            Slider(seconds.toFloat(), { adjust(it.roundToInt().coerceIn(5, 300)) }, valueRange = 5f..300f,
+                modifier = Modifier.semantics { contentDescription = "页面刷新间隔，单位秒" })
         }
     }
 }
@@ -172,19 +208,16 @@ private fun PriorityPicker(live: Boolean, choice: Priority, seconds: Int,
 @Composable
 private fun UnreadOption(on: Boolean, set: (Boolean) -> Unit) {
     val c = LocalContext.current
-    var allowed by remember { mutableStateOf(SourceSchedule.canNotify(c)) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        allowed = SourceSchedule.canNotify(c)
-        set(allowed)
+        set(it && SourceSchedule.canNotify(c))
     }
-    BookSwitch("未读增加时提醒", on, "首次保存当前数量作为基准。高优先级每分钟至多提醒一次，其他等级为 15 分钟。") {
-        if (it && !SourceSchedule.canNotify(c) && Build.VERSION.SDK_INT >= 33)
+    BookSwitch("未读增加时发系统通知", on, showFullText = true) {
+        if (it && Build.VERSION.SDK_INT >= 33 &&
+            c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             ask.launch(Manifest.permission.POST_NOTIFICATIONS)
-        else { allowed = SourceSchedule.canNotify(c); set(it) }
+        else set(it)
     }
-    if (!allowed && (on || Build.VERSION.SDK_INT < 33)) TextButton({
-        c.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.packageName))
-    }) { Text("打开系统通知设置") }
+    SystemNotificationRow(SourceSchedule.CHANNEL, "订阅未读变化")
 }
 
 @Composable
@@ -212,7 +245,9 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
     val source = remember(feed?.id) { feed?.let { SourceSchedule.find(c, it.id) } }
     val original = remember { source?.clock ?: plan.clock(c) }
     val service = remember { if (rss) features ?: PulseService.cachedFeeds(c) else null }
-    val canGrab = rss && if (feed == null) service?.supports("refresh") != false
+    val hasExceptions = remember(session) { rss && feed == null && SourceSchedule.all(c).isNotEmpty() }
+    val canGrab = rss && if (feed == null) service?.supports("refresh") != false &&
+        (!hasExceptions || service?.supports("single") == true)
         else service?.supports("single") == true && !service.feedUnavailable && !feed.disabled
     var fixed by rememberSaveable { mutableStateOf(original.fixed) }
     var at by rememberSaveable { mutableIntStateOf(original.at.takeIf { it >= 0 } ?: 540) }
@@ -233,56 +268,55 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
     val level = Priority.entries[priority].takeIf { it != Priority.LIVE || allowLive } ?: Priority.NORMAL
     val rule = if (valid && value > 0) Schedule(value, if (fixed) at else -1, days, level, seconds) else Schedule(0)
     val title = if (feed != null) "单源计划" else if (rss) "RSS 刷新计划" else plan.title + "刷新计划"
-    val summary = if (!valid) "请检查时间" else if (rule.live) rule.caption() + " · 后台" + interval(value) else rule.caption()
-    LibrarySheet(title, close, feed?.title ?: summary) {
+    val custom = feed == null && plan.independent(c)
+    val separate = if (feed != null) source != null else custom
+    LibrarySheet(title, close, feed?.title.orEmpty()) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (feed != null && valid && value > 0) {
+                UnreadOption(notify) { notify = it }
+                HorizontalDivider(color = Line)
+            }
             ChoiceRow(listOf("按间隔", "定时"), if (fixed) 1 else 0) { fixed = it == 1 }
             if (fixed) {
-                TimeTile("执行时刻", at) { at = it }
+                TimeTile("手机本地时间", at) { at = it }
                 Days(days) { days = it }
                 val next = remember(rule) {
                     rule.next(Instant.now().epochSecond)?.let { Instant.ofEpochSecond(it)
                         .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM 月 dd 日 HH:mm")) }
                 }
-                Notice("下一次计划时间  ·  " + next)
-            } else CustomMinutes(entry) { entry = it }
+                if (next != null) Strong("下次 · " + next, 15, Tide, lines = 2)
+            } else {
+                Strong(if (rule.live) "后台检查间隔" else "刷新间隔", 16)
+                CustomMinutes(entry) { entry = it }
+            }
             if (valid && value > 0) {
-                PriorityPicker(allowLive, level, seconds, { priority = it.ordinal }) { seconds = it }
+                PriorityPicker(allowLive, rss, level, seconds, { priority = it.ordinal }) { seconds = it }
                 if (feed == null && plan != RefreshPlan.TRAFFIC) {
-                    BookSwitch("没有桌面卡也刷新", background || grab,
-                        if (rss) "读取分类、未读和服务健康" else "未添加小组件时也按此计划执行") {
-                            backgroundChoice = it
+                    BookSwitch("没有桌面卡也刷新", background || grab, showFullText = true) {
+                        backgroundChoice = it
                         if (!it) grab = false
                     }
                 }
-                if (fixed && !background && !grab && feed == null && plan != RefreshPlan.TRAFFIC)
-                    Small("仅在已添加对应桌面卡或另有后台任务时执行。", Copper, lines = 3)
-                if (canGrab) BookSwitch(if (feed == null) "同时请求抓取全部订阅" else "同时请求抓取此源", grab,
-                    if (feed == null) "全量抓取包含设有单源计划的订阅。只想定时抓取个别源时请关闭。"
-                    else "只向服务器派发此源的任务。默认只读状态。") { grab = it }
-                if (feed != null) {
-                    if (!canGrab) Small("此源当前只支持检查状态，抓取由服务器安排。", lines = 2)
-                    UnreadOption(notify) { notify = it }
-                }
-                Small("Android 后台任务最短间隔为 15 分钟，省电策略、网络和系统调度可能让实际执行稍晚。", lines = 4)
-            } else if (valid) Small(if (feed == null) "停止本模块自动刷新。保留手动操作、独立单源计划和到期提醒。"
-                else "停用本源的独立轮询、抓取和提醒。", lines = 3)
-            if (feed != null) {
-                Notice("单源计划独立执行。FreshRSS 本身的任务和全量抓取不受影响。")
-                if (source != null && session != null) TextButton({
-                    SourceSchedule.edit(c, session) { SourceSchedule.save(c, feed, null, false, false) }
-                    close()
-                }) {
-                    Text("移除单源计划，跟随全局")
-                }
+                if (canGrab) BookSwitch(if (feed == null) "请求抓取未单独设置的订阅" else "请求服务器抓取此源",
+                    grab, showFullText = true) { grab = it }
+                else if (hasExceptions) Strong("当前服务仅支持检查状态", 15, Copper, lines = 2)
             }
             if (plan == RefreshPlan.TRAFFIC) {
                 Section("提前提醒时刻")
-                BookSwitch("指定当天时间", reminder >= 0, "提前天数在每条套餐里选择。到期当天仍按实际到期时间提醒。") {
-                    reminder = if (it) 540 else -1
-                }
+                BookSwitch("指定当天时间", reminder >= 0) { reminder = if (it) 540 else -1 }
                 if (reminder >= 0) TimeTile("提前提醒", reminder) { reminder = it }
+            }
+            if (separate) {
+                TextButton({
+                    if (session != null) SourceSchedule.edit(c, session) {
+                        if (feed != null) SourceSchedule.save(c, feed, null, false, false)
+                        else plan.followGlobal(c)
+                    } else plan.followGlobal(c)
+                    close()
+                }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(if (feed != null) "移除单源计划，跟随全局" else "恢复跟随全局")
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -309,124 +343,6 @@ internal fun SourcePlanList() {
 }
 
 @Composable
-internal fun QuotaAlertEntry() {
-    val c = LocalContext.current
-    var saved by remember { mutableStateOf(QuotaAlerts.prefs(c)) }
-    var open by rememberSaveable { mutableStateOf(false) }
-    val summary =
-        if (saved.enabled) "剩余不高于 " + saved.threshold + "% 时提醒 · 跟随 AI 订阅后台刷新"
-        else "关闭"
-    Shortcut(Mark.QUOTA, "AI 额度低余量提醒", summary, Tide, SoftSea) { open = true }
-    if (!open) return
-    var enabled by remember(saved) { mutableStateOf(saved.enabled) }
-    var threshold by remember(saved) { mutableStateOf(saved.threshold.toString()) }
-    var notice by remember { mutableStateOf("") }
-    var alertRecords by remember { mutableStateOf<List<AlertRecord>>(emptyList()) }
-    val partRevision by Part.revision.collectAsState()
-    LaunchedEffect(open, saved, partRevision) {
-        if (open) alertRecords = QuotaAlerts.records(c)
-    }
-    val permission =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                enabled = true
-                notice = ""
-            } else {
-                enabled = false
-                notice = "未授予通知权限，额度提醒保持关闭。"
-            }
-        }
-    fun changeEnabled(on: Boolean) {
-        if (!on) {
-            enabled = false
-            return
-        }
-        if (
-            Build.VERSION.SDK_INT >= 33 &&
-                c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-        ) {
-            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            enabled = true
-        }
-    }
-    fun save() {
-        val value = threshold.toIntOrNull()
-        if (value == null || value !in 1..100) {
-            notice = "低余量阈值需在 1% 到 100% 之间。"
-            return
-        }
-        if (
-            enabled &&
-                Build.VERSION.SDK_INT >= 33 &&
-                c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-        ) {
-            changeEnabled(true)
-            notice = "请先允许通知权限再保存。"
-            return
-        }
-        runCatching {
-            QuotaAlerts.save(c, QuotaAlertPrefs(enabled, value))
-            RefreshPlan.QUOTA.schedule(c, true)
-            if (enabled && !RefreshPlan.QUOTA.clock(c).manual) QuotaRefreshWorker.enqueue(c)
-        }.onSuccess {
-            saved = QuotaAlerts.prefs(c)
-            open = false
-        }.onFailure {
-            notice = it.message ?: "保存失败，请重试。"
-        }
-    }
-    LibrarySheet(
-        "AI 额度低余量提醒",
-        { open = false },
-        "复用 AI 订阅后台刷新；低于阈值且读数新鲜时提醒一次，恢复后更新",
-    ) {
-        Column(
-            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                .padding(vertical = 8.dp)
-        ) {
-            BookSwitch(
-                "低余量提醒",
-                enabled,
-                "仅在已绑定账号且有新鲜百分比额度时判断；过期、同步失败、未知或未授权不会按零提醒。",
-                showFullText = true,
-            ) { changeEnabled(it) }
-            OutlinedTextField(
-                threshold,
-                { threshold = it.filter(Char::isDigit).take(3) },
-                Modifier.fillMaxWidth().testTag("quota-alert-threshold"),
-                label = { Text("剩余阈值 (%)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                shape = RoundedCornerShape(16.dp),
-                enabled = enabled,
-            )
-            Small("可设 1–100%，剩余百分比小于等于阈值时提醒。未开启提醒时不会通知。", lines = 3)
-            Small("沿用「AI 订阅」的刷新计划；设为仅手动时不会自动检查或提醒。", lines = 3)
-            AlertRecordsPanel(
-                records = alertRecords,
-                title = "额度提醒记录",
-                testTag = "quota-alert-records",
-            )
-            if (notice.isNotBlank()) {
-                Spacer(Modifier.height(7.dp))
-                Notice(notice, true)
-            }
-            Spacer(Modifier.height(8.dp))
-            Button(
-                ::save,
-                Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp)
-                    .testTag("quota-alert-save"),
-            ) {
-                Text("保存")
-            }
-        }
-    }
-}
-
-@Composable
 private fun SourcePlanList(session: String) {
     val c = LocalContext.current
     val revision by RefreshPlan.changed.collectAsState()
@@ -434,8 +350,11 @@ private fun SourcePlanList(session: String) {
     var opened by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableLongStateOf(-1) }
     var remove by remember { mutableStateOf<Feed?>(null) }
-    Shortcut(Mark.RSS, "单源刷新与提醒", "单独安排重要的订阅源和视频", Tide, SoftSea,
-        if (rules.isEmpty()) "添加" else rules.size.toString() + " 个") { opened = true }
+    PanelBox(pad = 4) {
+        SettingRow(Mark.RSS, "单源刷新与提醒", if (rules.isEmpty()) "添加" else "${rules.size} 个") {
+            opened = true
+        }
+    }
     if (!opened) return
     val index = remember(revision) { PulseService.cachedFeeds(c) }
     val rows = remember(index, rules) {
@@ -449,7 +368,7 @@ private fun SourcePlanList(session: String) {
         PlanEditor(RefreshPlan.RSS, current, index) { selected = -1 }
         return
     }
-    LibrarySheet("单源刷新与提醒", { opened = false }, "点按订阅设置，滑动列表可查看更多") {
+    LibrarySheet("单源刷新与提醒", { opened = false }) {
         var filter by rememberSaveable { mutableStateOf("") }
         OutlinedTextField(filter, { filter = it.take(100) }, Modifier.fillMaxWidth(),
             label = { Text("查找订阅源") }, singleLine = true, shape = RoundedCornerShape(18.dp))
@@ -465,7 +384,7 @@ private fun SourcePlanList(session: String) {
                     Column(Modifier.weight(1f)) {
                         Shortcut(if (feed.kind == "rss") Mark.RSS else Mark.PLAY, feed.title,
                             if (plan == null) "跟随全局" else plan.clock.caption() +
-                                (if (plan.grab) " · 抓取" else "") + (if (plan.notify) " · 提醒" else "")) { selected = feed.id }
+                                (if (plan.grab) " · 抓取" else "") + (if (plan.notify) " · 系统通知" else "")) { selected = feed.id }
                     }
                     if (plan != null) IconButton({ remove = feed }) {
                         Glyph(Mark.CLOSE, Quiet, 20.dp, "移除计划 " + feed.title)

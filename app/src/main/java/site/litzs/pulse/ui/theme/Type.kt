@@ -2,6 +2,10 @@ package site.litzs.pulse.ui.theme
 
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -63,26 +67,34 @@ private fun fontSetting(): Pair<Boolean, (Boolean) -> Unit> {
 internal fun FontOption() {
     val (enabled, change) = fontSetting()
     var license by remember { mutableStateOf(false) }
-    PanelBox(pad = 16) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Strong("界面使用霞鹜文楷")
-                Small("关闭后使用系统字体。阅读正文可以单独设置。", lines = 3)
-            }
-            Spacer(Modifier.width(10.dp))
-            Switch(checked = enabled, onCheckedChange = change)
-        }
-        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "清风徐来，水波不兴。",
-                Modifier.weight(1f),
-                fontFamily = WenKai,
-                fontSize = 18.sp,
-                color = Print,
-            )
-            TextButton(onClick = { license = true }) { Text("许可") }
-        }
+    var open by remember { mutableStateOf(false) }
+    SettingRow(Mark.EDIT, "界面字体", if (enabled) "霞鹜文楷" else "系统字体") { open = true }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("界面字体") },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    listOf(true, false).forEach { useWenKai ->
+                        Row(Modifier.fillMaxWidth().selectable(
+                            selected = enabled == useWenKai,
+                            onClick = { change(useWenKai) },
+                            role = Role.RadioButton,
+                        ).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Strong(if (useWenKai) "霞鹜文楷" else "系统字体")
+                                Text("清风徐来，水波不兴。",
+                                    fontFamily = if (useWenKai) WenKai else FontFamily.Default,
+                                    fontSize = 18.sp, lineHeight = 26.sp, color = Print)
+                            }
+                            RadioButton(selected = enabled == useWenKai, onClick = null)
+                        }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { license = true }) { Text("许可") } },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("完成") } },
+        )
     }
     if (license) {
         val c = LocalContext.current

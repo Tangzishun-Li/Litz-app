@@ -728,26 +728,13 @@ private fun ArticleSample(installed: Int, edit: () -> Unit) {
         Column(Modifier.fillMaxWidth().heightIn(min = 124.dp).testTag("article-widget-preview")
             .background(Color(0xff102d3e), Corners).padding(horizontal = 17.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center) {
-            Strong(sample.title, 15, Color(0xff8fe5d6))
-            Spacer(Modifier.height(3.dp))
-            if (sample.message != null) {
-                Text(sample.message, color = Color(0xfff2fafd), fontSize = 13.sp, lineHeight = 19.sp, maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            } else {
-                for (line in sample.lines.take(2)) {
-                    Text(line.title, color = Color(0xfff2fafd), fontSize = 13.sp, lineHeight = 18.sp,
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Text(site.litzs.pulse.rss.readerRowMeta(line), color = Color(0xffabded3), fontSize = 10.sp,
-                        lineHeight = 14.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-            }
+            site.litzs.pulse.ui.ReaderCardPreview(sample)
         }
         Row(Modifier.fillMaxWidth().padding(top = 7.dp, start = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
                 Strong("文章小组件", 16, lines = 2)
-                Small(if (installed > 0) "已添加 " + installed + " 张 · 共用当前账号设置" else "最新文章 · 按源频率更新 · 可设 5/15 条")
+                Small(if (installed > 0) "已添加 " + installed + " 张" else "最新文章")
             }
             FilledTonalButton(edit, Modifier.testTag("rss-widget-settings")) {
                 Text(if (installed > 0) "管理" else "配置并添加")
@@ -806,7 +793,7 @@ private fun FeatureCard(
                     else
                         when (p) {
                             Part.AI -> "额度与重置时间"
-                            Part.READER -> "续读、摘录与七日足迹"
+                            Part.READER -> "续读、摘录、七日足迹与追更"
                             Part.RSS -> "分类未读与服务健康"
                             Part.TRAFFIC -> "剩余流量与到期日期"
                             else -> "飞牛入库状态"
@@ -1056,28 +1043,20 @@ private fun RecordSample(style:RecordStyle,ids:List<Int>,manage:Boolean,add:()->
     val c=LocalContext.current
     val album=style==RecordStyle.ALBUM
     PanelBox(color=Panel,pad=14) {
-        Column(Modifier.fillMaxWidth().testTag("record-widget-preview-${style.name}").clip(RoundedCornerShape(23.dp))
-            .background(androidx.compose.ui.graphics.Brush.linearGradient(if(album)
-                listOf(Color(0xff392f44),Color(0xff95543c)) else listOf(Color(0xff142f39),Color(0xff1a504a))))
-            .padding(16.dp)) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                if(album) {
-                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(site.litzs.pulse.R.drawable.player_disk),
-                        null,Modifier.size(94.dp))
-                    Spacer(Modifier.width(16.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    if(album)Small("LP    01   /   06",Apricot)
-                    Strong(if(album)"潮汐信笺" else "有一只小小的白船",19,Color.White,lines=2)
-                    Small(if(album)"十二月的回声" else "绕过长满青草的岛屿",if(album)Apricot else Foam)
-                    Row(Modifier.fillMaxWidth().padding(top=11.dp),verticalAlignment=Alignment.CenterVertically,
-                        horizontalArrangement=Arrangement.spacedBy(17.dp)) {
-                        if(!album)Small("潮汐信笺",Apricot,Modifier.weight(1f),lines=1)
-                        Box(Modifier.graphicsLayer {scaleX=-1f}) {Glyph(Mark.NEXT,Color.White,17.dp)}
-                        Glyph(Mark.PLAY,Foam,22.dp)
-                        Glyph(Mark.NEXT,Color.White,17.dp)
-                    }
-                }
+        if (album) AlbumSleevePreview() else Column(
+            Modifier.fillMaxWidth().testTag("record-widget-preview-" + style.name).clip(RoundedCornerShape(23.dp))
+                .background(androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xff142f39), Color(0xff1a504a))))
+                .padding(16.dp),
+        ) {
+            Strong("有一只小小的白船", 19, Color.White, lines = 2)
+            Small("绕过长满青草的岛屿", Foam)
+            Row(Modifier.fillMaxWidth().padding(top = 11.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(17.dp)) {
+                Small("潮汐信笺", Apricot, Modifier.weight(1f), lines = 1)
+                Box(Modifier.graphicsLayer { scaleX = -1f }) { Glyph(Mark.NEXT, Color.White, 17.dp) }
+                Glyph(Mark.PLAY, Foam, 22.dp)
+                Glyph(Mark.NEXT, Color.White, 17.dp)
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {

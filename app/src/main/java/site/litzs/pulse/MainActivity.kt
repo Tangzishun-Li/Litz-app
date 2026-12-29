@@ -197,9 +197,11 @@ private fun RemoteControlApp(
     var pendingArticle by remember { mutableStateOf<String?>(null) }
     var homeTarget by remember { mutableStateOf<HomeUpdateTarget?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
+    var followWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
     val open: (Destination) -> Unit = { dest ->
+        if (dest != Destination.BOOKS) followWidget = 0
         if (dest == Destination.READING) {
             bookWidget = 0
             bookEntry++
@@ -263,6 +265,8 @@ private fun RemoteControlApp(
                 bookWidget = it.widgetId
                 bookEntry = it.serial
             }
+            followWidget = if (it.target == Destination.BOOKS && it.widgetId > 0 &&
+                it.book == null && it.ruleLink == null && Part.READER in activeParts) it.widgetId else 0
             trafficWidget = if (it.target == Destination.WIDGETS) it.widgetId else 0
             if (it.target == Destination.CARD) {
                 cardId = it.widgetId
@@ -373,6 +377,7 @@ private fun RemoteControlApp(
                 RefreshPlan.QUOTA.clock(context).let { it.periodSeconds > 0 && it.canPoll(context) }) {
                 try {
                     QuotaService(context).refreshVisible()
+                    if (QuotaAlerts.enabled(context)) QuotaAlerts.evaluate(context)
                     site.litzs.pulse.widget.QuotaWidgetProvider.update(context)
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { /* retain the most recent reading */ }
@@ -557,13 +562,17 @@ private fun RemoteControlApp(
                                             Workspace(settings, status, open, true)
                                         Destination.TRAFFIC -> TrafficDesk(active = !behind)
                                         Destination.MUSIC -> MusicDesk(settings, active = !behind)
-                                        Destination.BOOKS -> Bookshelf(active = !behind) { open(Destination.READING) }
+                                        Destination.BOOKS -> Bookshelf(
+                                            active = !behind,
+                                            followWidget = followWidget,
+                                            consumeFollow = { followWidget = 0 },
+                                        ) { open(Destination.READING) }
                                         Destination.READING ->
                                             key(bookEntry) { ReadingRoom(back, bookWidget) }
                                         Destination.UPDATES -> UpdatesPage()
                                         Destination.SETTINGS -> PreferencesDesk(settings,open)
                                         Destination.MODULES -> ModulePreferences(open)
-                                        Destination.SCHEDULE -> SchedulePreferences()
+                                        Destination.SCHEDULE -> SchedulePreferences(profile)
                                         Destination.DETAIL -> DeviceDetail(settings, node, open, status)
                                         Destination.GATEWAY ->
                                             if (behind) Heading("飞牛网关")

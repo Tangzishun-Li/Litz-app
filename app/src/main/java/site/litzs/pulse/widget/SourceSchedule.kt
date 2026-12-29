@@ -206,11 +206,20 @@ internal object SourceSchedule {
 
     // One explicit full-refresh permission and a separate, per-ID permission. Reads never
     // silently turn into writes. An unavailable or paused feed cannot trigger a POST.
-    fun targets(index: FeedIndex, full: Boolean, due: List<SourceRule>): List<String> {
-        if (index.busy || index.feedUnavailable) return emptyList()
-        if (full && index.supports("refresh")) return listOf("all")
-        if (!index.supports("single")) return emptyList()
+    fun targets(
+        index: FeedIndex, full: Boolean, due: List<SourceRule>, excluded: Set<Long> = emptySet(),
+    ): List<String> {
+        if (index.busy || index.feedUnavailable || index.cached) return emptyList()
         val enabled = index.feeds.filterNot { it.disabled }.map { it.id }.toSet()
+        if (full) {
+            if (!index.supports("refresh") || enabled.isEmpty()) return emptyList()
+            if (excluded.isEmpty()) return listOf("all")
+            // Full refresh cannot carry exclusions. Never fall back to "all" on
+            // an older gateway or silently include an independent manual source.
+            if (!index.supports("single")) return emptyList()
+            return enabled.filterNot { it in excluded }.sorted().map { it.toString() }
+        }
+        if (!index.supports("single")) return emptyList()
         return due.filter { it.grab && !it.clock.manual && it.id in enabled }.map { it.id.toString() }.distinct()
     }
 
@@ -234,15 +243,28 @@ internal object SourceSchedule {
         if (!connected()) return@withNetworkSession
         Highlights.rss(c, index)
         deliver(expected, index)
-        for (target in targets(index, full, due)) {
-            if (!connected() || index.busy || index.feedUnavailable) break
-            if (target == "all") {
+        val excluded = if (full) all(c).mapTo(mutableSetOf()) { it.id } else emptySet()
+        val available = targets(index, full, due, excluded)
+        if (available.isEmpty()) return@withNetworkSession
+        val split = full && excluded.isNotEmpty()
+        val cursor = "rotation." + namespace(c)
+        val start = if (split) prefs(c).getInt(cursor, 0).coerceAtLeast(0) % available.size else 0
+        // Bound writes like take() and rotate across periods when a server
+        // only accepts one ID per request. A busy gateway can stop us early.
+        for (offset in 0 until minOf(8, available.size)) {
+            if (!connected() || !isCurrent(c, origin) || index.busy || index.feedUnavailable) break
+            val position = (start + offset) % available.size
+            val target = available[position]
+            val id = target.toLongOrNull()
+            if (full) {
                 if (!RefreshPlan.RSS.rssOption(c, "grab") || RefreshPlan.RSS.clock(c).manual) break
-            } else {
-                val id = target.toLong()
-                if (find(c, id)?.grab != true || index.feeds.none { it.id == id && !it.disabled }) continue
-            }
-            PulseService.refresh(c, pair, index, FeedAction(target, "计划抓取"), ticket)
+                if (id == null && all(c).isNotEmpty()) break
+                if (id != null && find(c, id) != null) continue
+            } else if (id == null || find(c, id)?.grab != true) continue
+            val action = FeedAction(target, "计划抓取")
+            if (!index.allows(action)) continue
+            PulseService.refresh(c, pair, index, action, ticket)
+            if (split) prefs(c).edit().putInt(cursor, position + 1).apply()
             for (i in 1..6) {
                 delay(2400L)
                 if (!connected()) return@withNetworkSession

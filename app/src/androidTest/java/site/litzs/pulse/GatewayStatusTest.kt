@@ -936,7 +936,7 @@ class GatewayStatusTest {
         ui.runOnIdle { assertEquals(Destination.GATEWAY, target.value) }
         await("手机尚未通过验证")
         ui.onNodeWithContentDescription("刷新网关状态").assertDoesNotExist()
-        ui.onNodeWithText("打开连接设置").performClick()
+        ui.onNodeWithText("打开账号设置").performClick()
         ui.runOnIdle { assertEquals(Destination.CONNECTION, target.value) }
     }
 

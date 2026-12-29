@@ -559,7 +559,7 @@ private fun FeedDesk(
                 if (canAdd) Tool(Mark.ADD, "添加视频订阅", Color.White, Navy) { draft = null; add = true }
             }
         }
-        if (profile == null) item { Shortcut(Mark.SETTINGS, "连接设置", "维护订阅需绑定手机，阅读可直连 FreshRSS") { onPair() } }
+        if (profile == null) item { Shortcut(Mark.SETTINGS, "账号设置", "维护订阅需绑定手机，阅读可直连 FreshRSS") { onPair() } }
         item { Options(listOf("订阅源", "服务健康", "视频订阅"), tab, selectTab) }
         if (busy) item {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {

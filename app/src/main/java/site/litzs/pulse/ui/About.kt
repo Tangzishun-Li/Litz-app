@@ -160,7 +160,7 @@ internal fun UpdatePanel() {
         Strong(r?.channel?.let { it.title + "预览版" } ?: "正式版",18)
         if(BuildConfig.VERSION_CODE==18) Small(
             if(ServiceProfile.migrated)"本机服务地址已保留。可继续覆盖更新，切勿卸载。"
-            else "本机地址还未保存，请先检查连接设置。",Tide,lines=3)
+            else "本机地址还未保存，请先检查账号设置。",Tide,lines=3)
         Small("安装前会校验 SHA-256、包名、版本和签名。更新保留本机数据。",lines=4)
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("每天首次启动时检查正式版", modifier=Modifier.weight(1f))

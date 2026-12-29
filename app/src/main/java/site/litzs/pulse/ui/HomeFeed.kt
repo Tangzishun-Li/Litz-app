@@ -85,8 +85,8 @@ internal fun DailyReading(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     issues.forEach { EditionTile(it, visit, Modifier.fillMaxWidth()) }
                 }
-            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                issues.forEach { EditionTile(it, visit, Modifier.weight(1f)) }
+            } else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                issues.forEach { EditionTile(it, visit, Modifier.weight(1f).fillMaxHeight()) }
             }
         }
     }
@@ -97,7 +97,7 @@ private fun EditionTile(issues: List<HomeEdition>, visit: (HomeUpdate) -> Unit, 
     val latest = issues.first().item
     val radar = latest.kind == HomeUpdateKind.Radar
     val tag = if (radar) "home-radar" else "home-digest"
-    val title = if (radar) "GitHub 雷达" else "每日邮件"
+    val title = if (radar) site.litzs.pulse.rss.BRIEF_FEED_TITLE else "每日邮件"
     val accent = if (radar) Lime else Copper
     val tint = if (radar) Color(0xfff0f4fd) else Color(0xfffff4eb)
     Column(modifier.testTag(tag).clip(RoundedCornerShape(16.dp)).background(tint)
@@ -107,6 +107,7 @@ private fun EditionTile(issues: List<HomeEdition>, visit: (HomeUpdate) -> Unit, 
             EditionArt(radar)
             Strong(title, 14, Navy, Modifier.weight(1f), lines = 2)
         }
+        Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp)) {
             issues.forEachIndexed { index, issue ->
                 val label = issue.label

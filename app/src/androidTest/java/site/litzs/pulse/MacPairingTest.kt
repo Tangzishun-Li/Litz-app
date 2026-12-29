@@ -213,12 +213,12 @@ class MacPairingTest {
         assertNull(MacLink.from(settings))
         ui.setContent { ChajianTheme { MacPairingEntry(settings) } }
         ui.onNodeWithText("连接 Mac 或 Windows").performClick()
-        val pairingHint = "先在连接设置中配对这部手机，再为电脑生成一次性配对码。"
+        val pairingHint = "先在账号设置中配对这部手机，再为电脑生成一次性配对码。"
         ui.onNodeWithText(pairingHint).assertIsDisplayed()
         ui.onNodeWithText("生成配对码").assertDoesNotExist()
         ui.onNodeWithText("完成").performClick()
         ui.onNodeWithText(pairingHint).assertDoesNotExist()
-        ui.onNodeWithText("先在连接设置中配对").assertIsDisplayed()
+        ui.onNodeWithText("先在账号设置中配对").assertIsDisplayed()
     }
 
     @Test fun codeIsExplicitlyCopiedThenCancelledWithoutRevokingCurrentMac() {

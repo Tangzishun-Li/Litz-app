@@ -438,7 +438,7 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Heading("连接设置", "手机授权与可选电脑通道")
+        Heading("账号设置")
         ConnectionEditor(settings, pulse)
         MacPairingEntry(settings)
         site.litzs.pulse.sync.RealtimeSyncEntry()

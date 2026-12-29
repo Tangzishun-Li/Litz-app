@@ -80,7 +80,7 @@ internal fun PhoneGate(content: @Composable () -> Unit) {
         }
         Strong(if(locked) "重新绑定这台手机" else "从这里开始",25)
         if (!locked) {
-            Small("书房、摘录、订阅管理与桌面卡片可以独立使用。想要监控设备时，再从连接设置配对。",lines=4)
+            Small("书房、摘录、订阅管理与桌面卡片可以独立使用。想要监控设备时，再从账号设置配对。",lines=4)
             FilledTonalButton(onClick={scope.launch{repo.useLocally();attempt++}},modifier=Modifier.fillMaxWidth().height(50.dp)) {Text("仅本机使用")}
             HorizontalDivider(color=Line)
         }

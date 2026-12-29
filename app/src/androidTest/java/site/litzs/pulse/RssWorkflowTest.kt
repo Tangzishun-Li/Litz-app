@@ -2935,6 +2935,11 @@ class RssWorkflowTest {
             val one = index.value.copy(feeds=listOf(a, b.copy(disabled=true)))
             assertEquals(listOf("81"), SourceSchedule.targets(one, false, due))
             assertEquals(listOf("all"), SourceSchedule.targets(one, true, due))
+            val both = one.copy(feeds = listOf(a, b))
+            assertEquals(listOf("81"), SourceSchedule.targets(both, true, due, setOf(82L)))
+            assertTrue(SourceSchedule.targets(one, true, due, setOf(81L)).isEmpty())
+            assertTrue(SourceSchedule.targets(both.copy(capabilities = setOf("refresh")),
+                true, due, setOf(82L)).isEmpty())
             for (blocked in listOf(one.copy(busy=true), one.copy(feedUnavailable=true),
                 one.copy(capabilities=setOf("refresh")), one.copy(feeds=emptyList())))
                 assertTrue(SourceSchedule.targets(blocked, false, due).isEmpty())

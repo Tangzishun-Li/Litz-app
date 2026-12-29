@@ -159,7 +159,7 @@ internal object Seoul {
                             409 -> "服务器正在抓取，请稍后再试"
                             401 ->
                                 if (path.startsWith("/quota/")) "密钥验证失败，请核对 API Key 和服务器配对"
-                                else "请检查系统时间或在连接设置中重新绑定"
+                                else "请检查系统时间或在账号设置中重新绑定"
                             403 ->
                                 if (path == "/quota/opencode-go") "此密钥未获 Go 授权，请核对工作区和订阅账号"
                                 else "请核对套餐权限"

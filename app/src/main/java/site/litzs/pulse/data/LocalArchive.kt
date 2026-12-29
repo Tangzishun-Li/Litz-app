@@ -45,7 +45,10 @@ internal object LibrarySettings {
                     }
                 }
                 "refresh" -> {
+                    RefreshPlan.globalMinutes(c)?.let { data.put("global-minutes", it) }
+                    if (local) data.put("global-background", RefreshPlan.globalBackground(c))
                     RefreshPlan.entries.forEach {
+                        data.put("own-" + it.name, it.independent(c))
                         data.put(it.name,it.minutes(c))
                         val clock = it.clock(c)
                         // Carry wall time and frequency. A file from another phone never turns on
@@ -108,6 +111,13 @@ internal object LibrarySettings {
             if (!local && part == Part.READ_YOU && flag && !part.enabled(c)) continue
             if(flag!=part.enabled(c))part.change(c,flag)
         }
+        // Restore the defaults as metadata. Importing a file must never reschedule a
+        // different RSS reader account or grant background access on a new phone.
+        val global = plan.optInt("global-minutes", -1).takeIf { it == 0 || it in 15..10080 }
+        val defaults = c.getSharedPreferences("refresh", 0).edit()
+        if (global == null) defaults.remove("global-minutes") else defaults.putInt("global-minutes", global)
+        defaults.putBoolean("global-background", local && global != null && global > 0 &&
+            plan.optBoolean("global-background", false)).apply()
         for(p in RefreshPlan.entries){
             val n=plan.optInt(p.name,-1)
             if (n != 0 && n !in 15..10080) continue
@@ -118,7 +128,9 @@ internal object LibrarySettings {
                 p == RefreshPlan.RSS && plan.optBoolean("rss_background")) else p.detached(c)
             val grab = p == RefreshPlan.RSS &&
                 (if (local) plan.optBoolean("rss_grab") else p.rssOption(c, "grab") && p.clock(c) == rule)
-            p.save(c, rule, bg, grab)
+            val own = plan.optBoolean("own-" + p.name, true) || grab ||
+                global != null && rule != Schedule(global) || !local && bg
+            p.save(c, rule, bg, grab, own)
         }
         if (plan.has("alert_time")) TrafficAlerts.setMinute(c, plan.optInt("alert_time", -1).coerceIn(-1,1439))
         Part.revision.update{it+1}

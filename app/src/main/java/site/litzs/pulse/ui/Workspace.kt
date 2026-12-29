@@ -51,7 +51,7 @@ internal enum class Destination(
     MODULES("模块与导航", "site.litzs.pulse.OPEN_MODULES"),
     SCHEDULE("刷新与提醒", "site.litzs.pulse.OPEN_SCHEDULE"),
     SETTINGS("设置", "site.litzs.pulse.OPEN_SETTINGS"),
-    CONNECTION("连接设置", "site.litzs.pulse.OPEN_CONNECTION"),
+    CONNECTION("账号设置", "site.litzs.pulse.OPEN_CONNECTION"),
     MANAGE("设备管理", "site.litzs.pulse.OPEN_MANAGE", Part.DEVICES),
     DETAIL("设备详情", null, Part.DEVICES),
     GATEWAY("飞牛网关", null, Part.DEVICES),
@@ -197,21 +197,26 @@ internal fun BookArt(g: Glimpse, defaultTitle: String = "书房") {
 @Composable
 internal fun HubTile(p: Part, g: Glimpse, modifier: Modifier = Modifier, click: () -> Unit) {
     val music = p == Part.MUSIC
-    PanelBox(modifier, if (music) SoftOrange else SoftSea, pad = 14, click = click) {
+    PanelBox(modifier, pad = 14, click = click) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Strong(if (music) "音乐库" else "阅读", 17, modifier = Modifier.weight(1f))
-            Glyph(Mark.NEXT, Print, 15.dp)
+            Glyph(p.mark, if (music) Copper else Tide, 19.dp)
+            Spacer(Modifier.width(7.dp))
+            Strong(if (music) "音乐库" else "阅读", 16, modifier = Modifier.weight(1f), lines = 2)
+            Glyph(Mark.NEXT, Quiet, 15.dp)
         }
-        Box(Modifier.height(89.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(15.dp))
+            .background(if (music) SoftOrange else SoftSea), contentAlignment = Alignment.Center) {
             if (music) Vinyl(Modifier.size(78.dp)) else BookArt(g)
         }
+        Spacer(Modifier.height(9.dp))
         Strong(
             if (music) (if (g.at > 0) g.c.toString() + " 首已入库" else "搜索与下载")
             else g.title.ifBlank { "导入或在线找书" },
             14,
         )
         Small(
-            if (music) g.note.ifBlank { "服务器派单 · 飞牛接收" }
+            if (music) g.note.ifBlank { "网易云收藏" }
             else if (g.at > 0) "已读 " + g.a + "%  ·  " + g.b + " 本书" else "小说、漫画与文档",
             Print.copy(alpha = .74f),
             lines = 1,
@@ -277,27 +282,94 @@ private fun ContentAccess(parts: List<Part>, open: (Destination) -> Unit) {
 
 @Composable
 private fun LibraryReaderAccess(open: (Destination) -> Unit) {
-    val prefix = "library-"
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(SoftSea)
-        .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.weight(1f).testTag(prefix + "open-READ_YOU").clip(Corners)
-            .clickable(role = Role.Button, onClickLabel = "打开最新文章") { open(Destination.READ_YOU) }
-            .heightIn(min = 58.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Badge(Mark.NOTE, Foam, Navy, 40.dp)
-            Column(Modifier.weight(1f)) {
-                Strong("RSS 阅读", 17, Navy)
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(Corners).background(Panel)) {
+        val stacked = maxWidth / LocalDensity.current.fontScale < 265.dp
+        @Composable fun Entry(modifier: Modifier) {
+            Row(modifier.testTag("library-open-READ_YOU")
+                .clickable(role = Role.Button, onClickLabel = "打开最新文章") { open(Destination.READ_YOU) }
+                .heightIn(min = 74.dp).padding(start = 15.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Badge(Mark.NOTE, Tide, SoftSea)
+                Strong("RSS 阅读", 16, lines = Int.MAX_VALUE)
             }
         }
-        Row(Modifier.testTag(prefix + "resume-READ_YOU").clip(CircleShape).background(Panel)
-            .clickable(role = Role.Button, onClickLabel = "继续上篇或打开最新文章") { open(Destination.RSS_RESUME) }
-            .heightIn(min = 48.dp).padding(horizontal = 13.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Strong("接着读", 15, Tide)
-            Glyph(Mark.NEXT, Tide, 15.dp)
+        @Composable fun Resume(modifier: Modifier) {
+            Row(modifier.testTag("library-resume-READ_YOU").clip(CircleShape).background(SoftSea)
+                .clickable(role = Role.Button, onClickLabel = "继续上篇或打开最新文章") { open(Destination.RSS_RESUME) }
+                .heightIn(min = 48.dp).padding(horizontal = 11.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Strong("接着读", 15, Tide)
+                Glyph(Mark.NEXT, Tide, 14.dp)
+            }
+        }
+        if (stacked) Column {
+            Entry(Modifier.fillMaxWidth())
+            Resume(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp))
+        } else Row(Modifier.fillMaxWidth().padding(end = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Entry(Modifier.weight(1f))
+            Resume(Modifier)
         }
     }
+}
+
+@Composable
+private fun ToolPair(
+    left: @Composable (Modifier) -> Unit,
+    right: @Composable (Modifier) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth / LocalDensity.current.fontScale < 282.dp) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                left(Modifier.fillMaxWidth())
+                right(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                left(Modifier.weight(1f).fillMaxHeight())
+                right(Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServiceTool(
+    modifier: Modifier, title: String, mark: Mark, tint: Color, background: Color,
+    value: String?, tag: String, open: () -> Unit,
+) {
+    PanelBox(modifier.testTag(tag), pad = 15, click = open) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Badge(mark, tint, background, 40.dp)
+            Spacer(Modifier.weight(1f))
+            Glyph(Mark.NEXT, Quiet, 16.dp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Strong(title, 16, lines = Int.MAX_VALUE)
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Strong(value, 14, tint, lines = Int.MAX_VALUE)
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionTools(rss: Glimpse, open: (Destination) -> Unit) {
+    val serviceState = if (rss.services > 0) "${rss.ready} / ${rss.services} 就绪" else null
+    val channels = if (rss.videoCount > 0) "${rss.videoCount} 个频道" else null
+    val warning = rss.ready < rss.services
+    ToolPair(
+        left = {
+            ServiceTool(it, "服务健康", Mark.CHART, if (warning) Copper else Tide,
+                if (warning) SoftOrange else SoftSea, serviceState, "library-service-health") {
+                open(Destination.HEALTH)
+            }
+        },
+        right = {
+            ServiceTool(it, "视频订阅", Mark.PLAY, Lime, SoftBlue, channels, "library-video-subscriptions") {
+                open(Destination.VIDEOS)
+            }
+        },
+    )
 }
 
 @Composable
@@ -354,11 +426,13 @@ internal fun Workspace(
         if (library && Part.TRAFFIC in active) item { TrafficEntry { open(Destination.TRAFFIC) } }
         if (library && active.any { it == Part.READER || it == Part.MUSIC }) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (Part.MUSIC in active)
-                        HubTile(Part.MUSIC, music, Modifier.weight(1f)) { open(Destination.MUSIC) }
-                    if (Part.READER in active)
-                        HubTile(Part.READER, book, Modifier.weight(1f)) { open(Destination.BOOKS) }
+                when {
+                    Part.MUSIC !in active -> HubTile(Part.READER, book) { open(Destination.BOOKS) }
+                    Part.READER !in active -> HubTile(Part.MUSIC, music) { open(Destination.MUSIC) }
+                    else -> ToolPair(
+                        left = { HubTile(Part.MUSIC, music, it) { open(Destination.MUSIC) } },
+                        right = { HubTile(Part.READER, book, it) { open(Destination.BOOKS) } },
+                    )
                 }
             }
         }
@@ -388,46 +462,7 @@ internal fun Workspace(
                 }
             }
         if (library && Part.RSS in active)
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PanelBox(
-                        Modifier.weight(1f),
-                        SoftSea,
-                        pad = 14,
-                        click = { open(Destination.HEALTH) },
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Glyph(Mark.CHART, Tide, 19.dp)
-                            Spacer(Modifier.weight(1f))
-                            Glyph(Mark.NEXT, Tide, 14.dp)
-                        }
-                        Spacer(Modifier.height(15.dp))
-                        Strong("服务健康", 17)
-                        if (rss.services > 0) Small(
-                            rss.ready.toString() + " / " + rss.services + " 项就绪",
-                            if (rss.ready < rss.services) Copper else Tide,
-                        )
-                    }
-                    PanelBox(
-                        Modifier.weight(1f),
-                        SoftBlue,
-                        pad = 14,
-                        click = { open(Destination.VIDEOS) },
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Glyph(Mark.PLAY, Lime, 19.dp)
-                            Spacer(Modifier.weight(1f))
-                            Glyph(Mark.NEXT, Lime, 14.dp)
-                        }
-                        Spacer(Modifier.height(15.dp))
-                        Strong("视频订阅", 17)
-                        if (rss.videoCount > 0) Small(
-                            rss.videoCount.toString() + " 个频道",
-                            Lime,
-                        )
-                    }
-                }
-            }
+            item { SubscriptionTools(rss, open) }
         if (library && Part.INTERESTS in active) item {
             Shortcut(Mark.BOOKMARK, "收藏夹", tint = Plum, fill = SoftPlum) {
                 open(Destination.INTERESTS)

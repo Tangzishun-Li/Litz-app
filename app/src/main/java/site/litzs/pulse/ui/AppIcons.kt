@@ -114,21 +114,11 @@ internal fun currentAppMark(): Int {
 }
 
 @Composable
-internal fun AppIconOption() {
+internal fun AppIconOption(current: AppIcon, changed: (AppIcon) -> Unit) {
     val c = LocalContext.current
-    var current by remember(c) { mutableStateOf(LauncherIcons.current(c)) }
     var open by rememberSaveable { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
-    PanelBox(pad = 14, click = { open = true }) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-            Image(painterResource(current.art), null, Modifier.size(44.dp))
-            Column(Modifier.weight(1f)) {
-                Strong("应用图标")
-                Small(if (current == AppIcon.PAWS) "搓手手 · 默认" else current.title)
-            }
-            Glyph(Mark.NEXT, Quiet, 17.dp)
-        }
-    }
+    SettingRow(Mark.GRID, "应用图标", current.title) { open = true }
     if (!open) return
     LibrarySheet("应用图标", { open = false }, initiallyFull = LocalDensity.current.fontScale >= 1.5f) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).selectableGroup()
@@ -146,10 +136,10 @@ internal fun AppIconOption() {
                                 .selectable(on, role = Role.RadioButton) {
                                     try {
                                         LauncherIcons.select(c, icon)
-                                        current = icon
+                                        changed(icon)
                                         failure = false
                                     } catch (_: RuntimeException) {
-                                        current = LauncherIcons.current(c)
+                                        changed(LauncherIcons.current(c))
                                         failure = true
                                     }
                                 }.padding(vertical = 14.dp, horizontal = 6.dp),
