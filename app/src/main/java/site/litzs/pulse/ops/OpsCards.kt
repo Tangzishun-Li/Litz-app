@@ -77,9 +77,12 @@ internal fun OpsHostGrid(hosts: List<OpsHost>, health: OpsGlobalHealth, select: 
         val columns = if (maxWidth >= minWidth * 2 + gap && density.fontScale < 1.2f) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(gap)) {
             ordered.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                val paired = row.size == 2
+                val height = if (paired) Modifier.height(IntrinsicSize.Min) else Modifier
+                Row(Modifier.fillMaxWidth().then(height), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     row.forEach { host ->
-                        OpsHostCard(host, health.hostHealth.getValue(host.id), Modifier.weight(1f).fillMaxHeight()) {
+                        val tile = Modifier.weight(1f).then(if (paired) Modifier.fillMaxHeight() else Modifier)
+                        OpsHostCard(host, health.hostHealth.getValue(host.id), tile, paired = paired) {
                             select(host.id)
                         }
                     }
@@ -95,6 +98,7 @@ internal fun OpsHostCard(
     host: OpsHost,
     health: OpsHostHealth,
     modifier: Modifier = Modifier,
+    paired: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val problem = health.level == "issue" || health.level == "unreachable"
@@ -116,8 +120,8 @@ internal fun OpsHostCard(
         color = if (problem) Color(0xfffff1e7) else Panel,
         pad = 12, click = onClick,
     ) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Strong(opsHostLabel(host.id), 17, modifier = Modifier.padding(end = 6.dp), lines = 2)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Strong(opsHostLabel(host.id), 17, modifier = Modifier.weight(1f).padding(end = 6.dp), lines = Int.MAX_VALUE)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Dot(tint, 6)
                 Text(status, fontSize = 14.sp, lineHeight = 23.sp, color = tint, fontWeight = FontWeight.SemiBold)
@@ -139,8 +143,15 @@ internal fun OpsHostCard(
             }
             listOf(opsLoadLabel(host), services)
         }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (paired) {
+            // FlowRow can report one intrinsic line, then wrap at the actual tile width.
+            // Count both metric lines before equalizing heights. Keep the disk rows aligned.
+            Spacer(Modifier.weight(1f))
             metrics.forEach { Text(it, color = Print, fontSize = 14.sp, lineHeight = 21.sp) }
+        } else {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                metrics.forEach { Text(it, color = Print, fontSize = 14.sp, lineHeight = 21.sp) }
+            }
         }
         val disk = when {
             used == null -> "容量 未记录"
@@ -153,7 +164,7 @@ internal fun OpsHostCard(
         }
         if (used != null && host.id != "nas") {
             Spacer(Modifier.height(6.dp))
-            Box(Modifier.fillMaxWidth().height(4.dp).background(Line, CircleShape)) {
+            Box(Modifier.fillMaxWidth().height(4.dp).testTag("ops-disk-bar-" + host.id).background(Line, CircleShape)) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(used.toFloat()).background(tint, CircleShape))
             }
         }
