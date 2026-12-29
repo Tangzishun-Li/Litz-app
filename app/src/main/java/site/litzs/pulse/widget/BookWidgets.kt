@@ -299,6 +299,13 @@ internal object BookWidgets {
         prefs(c).edit().remove(id.toString()).apply()
     }
 
+    fun visibleBook(c: Context, face: ReadingFace, last: String = ReaderStore.last(c)): String =
+        when (face.kind) {
+            0 -> face.id.ifBlank { last }
+            1 -> face.id
+            else -> ""
+        }.takeUnless { ShelfFolders.hidden(c, it) }.orEmpty()
+
     fun current(c: Context, config: ReadingFace, default: Glimpse): Glimpse {
         if (config.kind == READING_FOLLOW) return Glimpse()
         val p = ReaderStore.prefs(c)
@@ -353,6 +360,7 @@ internal object BookWidgets {
 
 internal fun Board.reading(
     ctx: Context, face: ReadingFace, g: Glimpse, updates: ReadingUpdates = ReadingUpdates(),
+    coverBook: String = BookWidgets.visibleBook(ctx, face),
 ) {
     if (face.kind == READING_FOLLOW) return readingFollow(ctx, face.detail, updates)
     val ink = Color(0xff193a3b)
@@ -446,17 +454,14 @@ internal fun Board.reading(
         return
     }
     base(ink)
-    val key = face.id.ifBlank { ReaderStore.last(ctx) }.takeUnless {
-        site.litzs.pulse.reader.ShelfFolders.hidden(ctx,it)
-    }.orEmpty()
     val cw = min(w * .295f, (h - 22f) * .7f)
     val ch = cw * 1.435f
     val top = (h - ch) * .5f
     var offset = pad
     if (plan.showCover && cw > 22f) {
         val cover =
-            if (key.matches(Regex("[0-9a-f]{32}")))
-                File(ReaderStore.folder(ctx, key), "widget-cover")
+            if (coverBook.matches(Regex("[0-9a-f]{32}")))
+                File(ReaderStore.folder(ctx, coverBook), "widget-cover")
                     .takeIf { it.exists() }
                     ?.let { BitmapFactory.decodeFile(it.path) }
             else null
