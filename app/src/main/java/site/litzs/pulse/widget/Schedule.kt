@@ -63,7 +63,7 @@ internal fun dayText(days: Int) = when (days) {
 
 internal fun Schedule.caption() = when {
     fixed -> dayText(days) + " " + clockText(at)
-    live -> "前台每 " + seconds + " 秒"
+    live -> "查看时每 " + seconds + " 秒"
     else -> interval(minutes)
 }
 

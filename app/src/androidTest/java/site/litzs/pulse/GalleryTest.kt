@@ -467,7 +467,7 @@ class GalleryTest {
                     ui.onNodeWithContentDescription("刷新设备读数").performClick()
                     ui.waitUntil(5_000) { refreshTaps.get() == 1 }
                     plan.save(c, Schedule(30,priority=Priority.LIVE,seconds=27),false)
-                    ui.waitUntil(5_000) { ui.onAllNodesWithText("前台每 27 秒",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                    ui.waitUntil(5_000) { ui.onAllNodesWithText("查看时每 27 秒",substring=true).fetchSemanticsNodes().isNotEmpty() }
                     Assert.assertEquals(1,refreshTaps.get())
                 } finally {
                     plan.save(c,original,detached)
