@@ -127,6 +127,13 @@ internal object SourceSchedule {
         bindings.update { it + 1 }
     }
 
+    // Local encrypted restore points may restore POST authorization only for the
+    // verified original account at the original endpoint, never an unknown owner.
+    fun backupScope(c: Context): String? {
+        val route = scope().takeIf { it.isNotEmpty() } ?: return null
+        return account(c)?.let { route + it }
+    }
+
     private fun key(c: Context, id: Long) = namespace(c) + id
     fun find(c: Context, id: Long) = SourceRule.read(id, prefs(c).getString(key(c, id), null))
     fun all(c: Context): List<SourceRule> {
@@ -263,8 +270,10 @@ internal object SourceSchedule {
             } else if (id == null || find(c, id)?.grab != true) continue
             val action = FeedAction(target, "计划抓取")
             if (!index.allows(action)) continue
-            PulseService.refresh(c, pair, index, action, ticket)
+            // Advance before the POST so a single permanently failing source
+            // cannot starve the rest. Propagate its error to the worker.
             if (split) prefs(c).edit().putInt(cursor, position + 1).apply()
+            PulseService.refresh(c, pair, index, action, ticket)
             for (i in 1..6) {
                 delay(2400L)
                 if (!connected()) return@withNetworkSession

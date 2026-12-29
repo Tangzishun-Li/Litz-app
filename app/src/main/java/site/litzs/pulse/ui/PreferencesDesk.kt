@@ -18,7 +18,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.ui.theme.FontOption
@@ -262,17 +264,16 @@ internal fun SchedulePreferences(profile: Pairing? = null) {
         if (hasReader) item {
             val accounts by ReaderSchedule.accountsChanged.collectAsState()
             val revision by RefreshPlan.changed.collectAsState()
-            val value = remember(accounts, revision, readerPlan) {
-                val owner = ReaderSchedule.owner(c)
-                when {
-                    owner == null -> "未连接"
-                    RefreshPlan.globalMinutes(c) == ReaderSchedule.plan(c, owner).minutes &&
-                        ReaderSchedule.followsGlobal(c, owner) -> "跟随全局"
-                    else -> readerInterval(ReaderSchedule.plan(c, owner).minutes)
+            val status by produceState("", accounts, revision, readerPlan) {
+                value = withContext(Dispatchers.IO) {
+                    val owner = ReaderSchedule.owner(c) ?: return@withContext "未连接"
+                    val current = ReaderSchedule.plan(c, owner).minutes
+                    if (RefreshPlan.globalMinutes(c) == current && ReaderSchedule.followsGlobal(c, owner))
+                        "跟随全局" else readerInterval(current)
                 }
             }
             PanelBox(pad = 4) {
-                SettingRow(Mark.NOTE, "RSS 阅读同步与提醒", value) { readerPlan = true }
+                SettingRow(Mark.NOTE, "RSS 阅读同步与提醒", status) { readerPlan = true }
             }
         }
         if (Part.DEVICES in active) {

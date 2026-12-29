@@ -49,8 +49,13 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
     // and a saved value equal to today's default are both deliberate exceptions.
     fun independent(ctx: Context): Boolean {
         val prefs = ctx.getSharedPreferences("refresh", 0)
-        return prefs.getBoolean("own-$name", prefs.contains(name) || prefs.contains("clock-$name") ||
-            detached(ctx) || this == RSS && rssOption(ctx, "grab"))
+        if (this == RSS && rssOption(ctx, "grab")) return true
+        if (!prefs.contains("own-$name"))
+            return prefs.contains(name) || prefs.contains("clock-$name") || detached(ctx)
+        if (prefs.getBoolean("own-$name", true)) return true
+        // A downgrade can change the effective values without touching our marker.
+        return prefs.getString("inherited-clock-$name", null) != clock(ctx).encode() ||
+            prefs.getBoolean("inherited-background-$name", false) != detached(ctx)
     }
 
     private fun write(
@@ -59,6 +64,9 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
         require(!rule.live || this == DEVICES || this == RSS)
         val fetch = this == RSS && !rule.manual && grab
         edit.putInt(name, rule.minutes).putString("clock-$name", rule.encode()).putBoolean("own-$name", own)
+        if (own) edit.remove("inherited-clock-$name").remove("inherited-background-$name")
+        else edit.putString("inherited-clock-$name", rule.encode())
+            .putBoolean("inherited-background-$name", !rule.manual && background)
         if (this == RSS) edit.putBoolean("rss_background", !rule.manual && (background || fetch))
             .putBoolean("rss_grab", fetch)
         else edit.putBoolean("background-$name", !rule.manual && background)
@@ -81,6 +89,7 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
         // Before the first global edit restore the original per-module defaults.
         val edit = ctx.getSharedPreferences("refresh", 0).edit()
             .remove(name).remove("clock-$name").remove("own-$name").remove("background-$name")
+            .remove("inherited-clock-$name").remove("inherited-background-$name")
         if (this == RSS) edit.remove("rss_background").remove("rss_grab")
         edit.apply()
         schedule(ctx, true)
@@ -187,7 +196,9 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
 
         // Keep the old effective values in the same transaction so an older app
         // can still understand every affected clock. This grants no RSS writes.
-        fun saveGlobal(c: Context, minutes: Int, background: Boolean, readerOwner: String?) {
+        fun saveGlobal(
+            c: Context, minutes: Int, background: Boolean, readerOwner: String?, readerRevision: Long,
+        ) {
             val rule = Schedule(minutes)
             val targets = entries.filterNot { it.independent(c) }
             val edit = c.getSharedPreferences("refresh", 0).edit()
@@ -195,8 +206,10 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
             targets.forEach { it.write(edit, rule, background, grab = false, own = false) }
             edit.apply()
             targets.forEach { it.schedule(c, replace = true) }
-            if (readerOwner != null && Part.READ_YOU.enabled(c))
-                ReaderSchedule.followGlobal(c, minutes, readerOwner)
+            if (readerOwner != null) synchronized(RssRequests) {
+                if (readerRevision == ReaderSchedule.accountsChanged.value && Part.READ_YOU.enabled(c))
+                    ReaderSchedule.followGlobal(c, minutes, readerOwner)
+            }
             changed.update { it + 1 }
         }
     }

@@ -810,7 +810,7 @@ internal fun MonitoringOptions() {
             RefreshPlan.DEVICES.schedule(c, true)
             if (it && manual) planOpen = true
         }
-        if (active && manual)
+        if ((active || alerts) && manual)
             TextButton({ planOpen = true }) { Text("自动采样暂停 · 设置频率") }
         HorizontalDivider(color = Line)
         BookSwitch("服务器负载与离线提醒", alerts, showFullText = true) { on ->
@@ -818,7 +818,7 @@ internal fun MonitoringOptions() {
                 permission.launch(Manifest.permission.POST_NOTIFICATIONS)
             else setAlerts(on)
         }
-        if (alerts && !active && !RefreshPlan.DEVICES.installed(c))
+        if (alerts && !manual && !active && !RefreshPlan.DEVICES.installed(c))
             TextButton({ planOpen = true }) { Text("仅查看时检查 · 设置后台刷新") }
         SystemNotificationRow("load", "设备负载")
     }

@@ -21,6 +21,7 @@ import site.litzs.pulse.ui.ModuleLayout
 import site.litzs.pulse.widget.RefreshPlan
 import site.litzs.pulse.widget.Priority
 import site.litzs.pulse.widget.Schedule
+import site.litzs.pulse.widget.SourceSchedule
 
 /** A closed set of editable data. No credentials, pairing, server addresses or installation IDs. */
 internal object LibrarySettings {
@@ -59,8 +60,13 @@ internal object LibrarySettings {
                     }
                     data.put("alert_time", TrafficAlerts.minute(c))
                     // A portable restore must not authorize writing to a different RSS server.
-                    if(local) for(key in listOf("background","grab"))
-                        data.put("rss_$key",RefreshPlan.RSS.rssOption(c,key))
+                    if (local) synchronized(RssRequests) {
+                        data.put("rss_background", RefreshPlan.RSS.rssOption(c, "background"))
+                        val scope = SourceSchedule.backupScope(c)
+                        val grab = scope != null && RefreshPlan.RSS.rssOption(c, "grab")
+                        data.put("rss_grab", grab)
+                        if (grab) data.put("rss_grab_scope", scope)
+                    }
                 }
             }
             for((k,v) in c.getSharedPreferences(name,0).all) {
@@ -126,11 +132,14 @@ internal object LibrarySettings {
                 saved.copy(priority = Priority.NORMAL) else saved
             val bg = if (local) plan.optBoolean("background-" + p.name,
                 p == RefreshPlan.RSS && plan.optBoolean("rss_background")) else p.detached(c)
-            val grab = p == RefreshPlan.RSS &&
-                (if (local) plan.optBoolean("rss_grab") else p.rssOption(c, "grab") && p.clock(c) == rule)
-            val own = plan.optBoolean("own-" + p.name, true) || grab ||
+            val own = plan.optBoolean("own-" + p.name, true) ||
                 global != null && rule != Schedule(global) || !local && bg
-            p.save(c, rule, bg, grab, own)
+            if (p == RefreshPlan.RSS) synchronized(RssRequests) {
+                val grab = if (local) plan.optBoolean("rss_grab") &&
+                    SourceSchedule.backupScope(c)?.let { it == plan.optString("rss_grab_scope") } == true
+                else p.rssOption(c, "grab") && p.clock(c) == rule
+                p.save(c, rule, bg, grab, own || grab)
+            } else p.save(c, rule, bg, own = own)
         }
         if (plan.has("alert_time")) TrafficAlerts.setMinute(c, plan.optInt("alert_time", -1).coerceIn(-1,1439))
         Part.revision.update{it+1}

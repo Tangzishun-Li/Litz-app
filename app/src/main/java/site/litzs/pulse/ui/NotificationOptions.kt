@@ -26,7 +26,7 @@ import site.litzs.pulse.data.QuotaAlerts
 
 /** Android owns channel sound and heads-up policy. Never infer a banner from app permission. */
 @Composable
-internal fun SystemNotificationRow(channelId: String, channelName: String) {
+internal fun SystemNotificationRow(channelId: String, channelName: String, onEnabled: () -> Unit = {}) {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(NotificationManager::class.java) }
     val revision = rememberAlertRevision()
@@ -35,6 +35,7 @@ internal fun SystemNotificationRow(channelId: String, channelName: String) {
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         denied = !it
         response++
+        if (it) onEnabled()
     }
     val permission = remember(context, revision, response) {
         Build.VERSION.SDK_INT < 33 ||

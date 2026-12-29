@@ -28,6 +28,11 @@ import androidx.compose.ui.window.DialogProperties
 import java.time.*
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.rss.ReaderSchedule
@@ -64,15 +69,16 @@ private fun Dial(start: Int, dismiss: () -> Unit, choose: (Int) -> Unit) {
 @Composable
 private fun TimeTile(label: String, minute: Int, change: (Int) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SoftSea)
-        .clickable { open = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f)) {
-            Small(label, Tide)
-            Strong(clockText(minute), 32, Navy)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SoftSea)
+        .clickable { open = true }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Strong(label, 15, Tide, modifier = Modifier.weight(1f), lines = 2)
+            Strong("点按调时", 14, Tide)
         }
-        Strong("点按调时", 14, Tide)
-        Glyph(Mark.CLOCK, Tide, 24.dp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Strong(clockText(minute), 30, Navy, modifier = Modifier.weight(1f), lines = 2)
+            Glyph(Mark.CLOCK, Tide, 24.dp)
+        }
     }
     if (open) Dial(minute, { open = false }) { change(it); open = false }
 }
@@ -141,14 +147,21 @@ internal fun GlobalPlanEditor(close: () -> Unit) {
     val active = LocalParts.current
     val revision by ReaderSchedule.accountsChanged.collectAsState()
     val opened = rememberSaveable { revision }
-    val owner = remember { if (Part.READ_YOU in active) ReaderSchedule.owner(c) else null }
+    val owner = rememberSaveable {
+        if (Part.READ_YOU in active) ReaderSchedule.owner(c).orEmpty() else ""
+    }.takeIf { it.isNotEmpty() }
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     val initial = remember { RefreshPlan.globalMinutes(c) }
     var entry by rememberSaveable { mutableStateOf((initial ?: 30).toString()) }
     var background by rememberSaveable { mutableStateOf(initial == null || RefreshPlan.globalBackground(c)) }
     val value = entry.toIntOrNull() ?: -1
     val valid = value == 0 || value in 15..10080
-    val readerOwn = remember(c, owner, revision) {
-        revision == opened && owner != null && !ReaderSchedule.followsGlobal(c, owner)
+    val readerOwn by produceState(false, c, owner, revision) {
+        this.value = revision == opened && owner != null && withContext(Dispatchers.IO) {
+            !ReaderSchedule.followsGlobal(c, owner)
+        }
     }
     val independent = RefreshPlan.entries.filter { it.part in active && it.independent(c) }.map { it.title } +
         if (readerOwn)
@@ -166,12 +179,30 @@ internal fun GlobalPlanEditor(close: () -> Unit) {
                 Strong(independent.joinToString(" · "), 15, Quiet, lines = Int.MAX_VALUE)
             }
         }
+        if (failed) Notice("部分计划未能更新，请重试", true)
         Button({
-            RefreshPlan.saveGlobal(c, value, background, owner.takeIf { opened == ReaderSchedule.accountsChanged.value })
-            close()
+            if (!saving) {
+                saving = true
+                failed = false
+                val detached = background
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            RefreshPlan.saveGlobal(c.applicationContext, value, detached, owner, opened)
+                        }
+                        close()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
         }, Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp)
-            .testTag("global-plan-save"), enabled = valid) {
-            Text(if (valid) "应用 · " + interval(value) else "应用")
+            .testTag("global-plan-save"), enabled = valid && !saving) {
+            Text(if (saving) "应用中…" else if (valid) "应用 · " + interval(value) else "应用")
         }
     }
 }
