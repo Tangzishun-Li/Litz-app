@@ -11,16 +11,20 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal class QuotaDocument(context: Context) {
-    private val resolver = context.applicationContext.contentResolver
+    private val app = context.applicationContext
+    private val resolver = app.contentResolver
     private val repo = SettingsRepository(context)
     private val readFlag = Intent.FLAG_GRANT_READ_URI_PERMISSION
 
-    suspend fun connect(uri: Uri) =
+    suspend fun connect(uri: Uri, expectedEpoch: Long? = null) =
         withContext(Dispatchers.IO) {
             lock.withLock {
                 require(uri.scheme == "content") { "请选择系统文件选择器中的文件" }
-                val records = read(uri)
-                val old = repo.current().quotaDocument
+                val scope = repo.quotaScope()
+                val state = repo.current()
+                check(expectedEpoch == null || expectedEpoch == state.quotaDocumentEpoch) { "文件关联已变化，请重新选择" }
+                val records = runInterruptible { read(uri) }
+                val old = state.quotaDocument
                 val persisted =
                     try {
                         resolver.takePersistableUriPermission(uri, readFlag)
@@ -30,7 +34,7 @@ internal class QuotaDocument(context: Context) {
                     }
                 val document = if (persisted) uri.toString() else ""
                 try {
-                    repo.importSubscriptions(records, document, true)
+                    repo.importQuotaRows(records, document, true, scope, state.quotaDocumentEpoch)
                 } catch (e: Exception) {
                     if (persisted && old != document) release(document)
                     throw e
@@ -43,27 +47,32 @@ internal class QuotaDocument(context: Context) {
     suspend fun refresh(needed: (suspend () -> Boolean)? = null): Boolean =
         withContext(Dispatchers.IO) {
             lock.withLock {
-                val uri = repo.current().quotaDocument
-                if (uri.isEmpty() || needed?.invoke() == false) return@withLock false
+                val scope = repo.quotaScope()
+                val state = repo.current()
+                val uri = state.quotaDocument
+                if (!Part.AI.enabled(app) || uri.isEmpty() || needed?.invoke() == false) return@withLock false
                 try {
                     val records = runInterruptible { read(Uri.parse(uri)) }
                     if (needed?.invoke() == false) return@withLock false
-                    repo.importSubscriptions(records, uri, false)
+                    repo.importQuotaRows(records, uri, false, scope, state.quotaDocumentEpoch)
                     true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (needed?.invoke() != false) repo.markQuotaDocumentFailed(uri)
+                    if (needed?.invoke() != false) repo.markQuotaDocumentFailed(uri, scope, state.quotaDocumentEpoch)
                     throw e
                 }
             }
         }
 
-    suspend fun disconnect() =
+    suspend fun disconnect(expectedEpoch: Long? = null) =
         withContext(Dispatchers.IO) {
             lock.withLock {
-                val old = repo.current().quotaDocument
-                repo.unlinkQuotaDocument()
+                val scope = repo.quotaScope()
+                val state = repo.current()
+                check(expectedEpoch == null || expectedEpoch == state.quotaDocumentEpoch) { "文件关联已变化，请重新选择" }
+                val old = state.quotaDocument
+                repo.unlinkQuotaDocument(scope, state.quotaDocumentEpoch)
                 release(old)
             }
         }

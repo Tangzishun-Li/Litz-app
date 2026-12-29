@@ -983,15 +983,27 @@ class SettingsRepository(context: Context) {
         records: List<Subscription>,
         document: String,
         reconnect: Boolean,
+    ) = importQuotaRows(records, document, reconnect, null, null)
+
+    private fun Preferences.acceptsQuotaFile(scope: QuotaScope?, epoch: Long?): Boolean {
+        if (scope == null) return true
+        val current = quotaScopeOf(this)
+        return Part.AI.enabled(app) && scope.moduleRevision == current.moduleRevision &&
+            (this[keyQuotaDocumentEpoch] ?: 0L) == epoch &&
+            scope.sameAccount(current.pairing, current.binding, current.authEpoch)
+    }
+
+    internal suspend fun importQuotaRows(
+        records: List<Subscription>, document: String, reconnect: Boolean, scope: QuotaScope?, epoch: Long?,
     ) {
         store.edit { prefs ->
+            check(prefs.acceptsQuotaFile(scope, epoch)) { "账号或文件关联已变化，请重新选择" }
             if (reconnect) check(Part.AI.enabled(app)) { "AI 订阅已关闭" }
             else if (!Part.AI.enabled(app) || prefs[keyQuotaDocument] != document) return@edit
             val merged =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
             val hidden = if (reconnect) emptySet() else prefs[keyHiddenQuotaIds].orEmpty()
             val previousMembers = prefs[keyQuotaDocumentRows]
-            val replacing = reconnect && (document.isBlank() || document != prefs[keyQuotaDocument])
             if (reconnect) {
                 prefs[keyQuotaDocumentEpoch] = (prefs[keyQuotaDocumentEpoch] ?: 0L) + 1L
                 prefs[keyQuotaDocument] = document
@@ -1006,7 +1018,9 @@ class SettingsRepository(context: Context) {
                 // refresh must never reclaim an ID subsequently switched to a provider.
                 if (!reconnect && existing != null && existing.source != QUOTA_DOCUMENT_SOURCE) continue
                 val hash = quotaDigest(s.id)
-                val unrelated = replacing || previousMembers?.contains(hash) == false
+                // Re-selecting the same URI may grant a different file at the old path.
+                // The "read again" action is the only way to keep its previous identity.
+                val unrelated = reconnect || previousMembers?.contains(hash) == false
                 val old = existing?.takeUnless { unrelated && it.source == QUOTA_DOCUMENT_SOURCE }
                 val sameFile = old?.takeIf { it.source == QUOTA_DOCUMENT_SOURCE }
                 if (old?.measuredAt != null && (s.measuredAt ?: 0) < old.measuredAt) {
@@ -1033,16 +1047,26 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    internal suspend fun markQuotaDocumentFailed(document: String) {
+    internal suspend fun markQuotaDocumentFailed(
+        document: String, scope: QuotaScope? = null, epoch: Long? = null,
+    ) {
         store.edit { prefs ->
-            if (Part.AI.enabled(app) && prefs[keyQuotaDocument] == document) {
+            if (Part.AI.enabled(app) && prefs.acceptsQuotaFile(scope, epoch) && prefs[keyQuotaDocument] == document) {
                 prefs[keyQuotaDocumentFailed] = true
             }
         }
     }
 
-    suspend fun setQuotaVisibility(id: String, name: String, show: Boolean) {
+    suspend fun setQuotaVisibility(
+        id: String, name: String, show: Boolean, fromFile: Boolean? = null, fileEpoch: Long? = null,
+    ) {
         store.edit { prefs ->
+            if (fromFile != null) {
+                if (!Part.AI.enabled(app)) return@edit
+                val current = decodeSubscriptions(prefs[keySubscriptions]).firstOrNull { it.id == id }
+                if (fromFile != (current?.source == QUOTA_DOCUMENT_SOURCE)) return@edit
+                if (fromFile && (prefs[keyQuotaDocumentEpoch] ?: 0L) != fileEpoch) return@edit
+            }
             val hidden = prefs[keyInvisible].orEmpty()
             prefs[keyInvisible] = if (show) hidden - id else hidden + id
             if (show) {
@@ -1131,8 +1155,11 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    suspend fun unlinkQuotaDocument() {
+    suspend fun unlinkQuotaDocument() = unlinkQuotaDocument(null, null)
+
+    internal suspend fun unlinkQuotaDocument(scope: QuotaScope?, epoch: Long?) {
         store.edit {
+            check(it.acceptsQuotaFile(scope, epoch)) { "账号或文件关联已变化，请重新选择" }
             it.remove(keyQuotaDocument)
             it[keyQuotaDocumentEpoch] = (it[keyQuotaDocumentEpoch] ?: 0L) + 1L
             it.remove(keyQuotaDocumentRows)
@@ -1141,11 +1168,21 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    suspend fun removeSubscription(id: String) {
+    suspend fun removeSubscription(
+        id: String, expected: Subscription? = null, fileEpoch: Long? = null,
+    ) {
         store.edit { prefs ->
-            if (!prefs[keyQuotaDocument].isNullOrBlank())
+            val rows = decodeSubscriptions(prefs[keySubscriptions])
+            if (expected != null) {
+                check(Part.AI.enabled(app) && expected == rows.firstOrNull { it.id == id } &&
+                    (expected.source != QUOTA_DOCUMENT_SOURCE ||
+                        fileEpoch == (prefs[keyQuotaDocumentEpoch] ?: 0L))) { "订阅已变化，请重新选择" }
+            }
+            if (!prefs[keyQuotaDocument].isNullOrBlank() &&
+                (expected == null || expected.source == QUOTA_DOCUMENT_SOURCE &&
+                    prefs[keyQuotaDocumentRows]?.contains(quotaDigest(id)) != false))
                 prefs[keyHiddenQuotaIds] = prefs[keyHiddenQuotaIds].orEmpty() + id
-            val list = decodeSubscriptions(prefs[keySubscriptions]).filterNot { it.id == id }
+            val list = rows.filterNot { it.id == id }
             prefs[keySubscriptions] = encodeSubscriptions(list)
             clearProviderFailure(prefs, id)
         }

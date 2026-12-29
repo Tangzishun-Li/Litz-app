@@ -3,6 +3,8 @@ package site.litzs.pulse.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +40,15 @@ internal fun ProviderManager(
     var configuring by rememberSaveable { mutableStateOf(initialProvider.takeIf { paired }) }
     var openedAt by rememberSaveable { mutableLongStateOf(task.revision) }
     val provider = AiProvider.entries.find { it.id == configuring && it.requiresKey }
+    val linked = settings.quotaDocument.isNotBlank()
+    val files = settings.subscriptions.filter { it.source == QUOTA_DOCUMENT_SOURCE }
+    val count = files.count { settings.linkedQuotaRow(it) }
+    val epoch = settings.quotaDocumentEpoch
+    var confirmFile by remember(settings.quotaDocumentEpoch) { mutableStateOf<Uri?>(null) }
+    var disconnect by remember(settings.quotaDocumentEpoch) { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && Part.AI.enabled(context)) confirmFile = uri
+    }
     LaunchedEffect(task.revision) { if (task.revision > openedAt) configuring = null }
     // A single scroll owner; status and navigation stay outside the list.
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
@@ -45,32 +56,76 @@ internal fun ProviderManager(
             Text("添加订阅", Modifier.weight(1f), fontSize = 30.sp, fontWeight = FontWeight.Bold)
             TextButton(onClick = close) { Text("完成") }
         }
-        Text(
-            if (paired) "用量由服务器 查询。关闭显示可暂停更新，保留连接。"
-            else "正在载入服务配置",
-            style = MaterialTheme.typography.bodySmall,
-            color = Quiet,
+        val feedback = if (task.busy) "正在处理…" else task.messageFor(settings)
+        if (feedback.isNotBlank()) Text(
+            feedback, modifier = Modifier.padding(vertical = 8.dp),
+            style = MaterialTheme.typography.bodyMedium, color = Print,
         )
-        Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.CenterStart) {
-            Text(
-                if (task.busy) "正在处理…" else task.messageFor(settings).ifBlank { "选择服务，连接后自动加入仪表" },
-                maxLines = 2,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Print,
-            )
-        }
         LazyColumn(
             Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(AiProvider.entries, key = { it.id }) { p ->
-                val visible = settings.visibleSubscriptions.any { it.id == p.id }
-                val ready =
+            item("link-usage-file") {
+                Surface(shape = RoundedCornerShape(18.dp), color = Panel, contentColor = Print) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("多账号用量快照", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        if (linked || files.isNotEmpty()) Text(
+                            if (linked) "已关联 · $count 项" else "已导入 · ${files.size} 项", color = Quiet,
+                        )
+                        if (linked) FilledTonalButton(
+                            enabled = !task.busy, onClick = { model.refresh(epoch) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("重新读取") }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                enabled = !task.busy,
+                                onClick = {
+                                    try {
+                                        picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                                    } catch (_: android.content.ActivityNotFoundException) {
+                                        android.widget.Toast.makeText(context, "未找到系统文件选择器",
+                                            android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (linked) "更换文件" else "选择文件") }
+                            if (linked) TextButton(enabled = !task.busy, onClick = { disconnect = true },
+                                modifier = Modifier.weight(1f)) { Text("解除关联") }
+                        }
+                    }
+                }
+            }
+            items(
+                settings.subscriptions.filter { row ->
+                    row.source == QUOTA_DOCUMENT_SOURCE || AiProvider.entries.none { it.id == row.id }
+                },
+                key = { "subscription/" + it.id },
+            ) { s ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(settings.quotaAccountName(s))
+                        if (s.source == QUOTA_DOCUMENT_SOURCE)
+                            Text(if (settings.linkedQuotaRow(s)) "关联文件" else "单次快照", color = Quiet)
+                    }
+                    Switch(
+                        s.id !in settings.hiddenSubscriptions,
+                        { show ->
+                            model.visibility(s.id, s.name, show, epoch.takeIf { s.source == QUOTA_DOCUMENT_SOURCE })
+                        },
+                        enabled = !task.busy,
+                    )
+                }
+            }
+            items(AiProvider.entries, key = { "provider/" + it.id }) { p ->
+                val fromFile = files.any { it.id == p.id }
+                val visible = !fromFile && settings.visibleSubscriptions.any { it.id == p.id }
+                val ready = !fromFile && (
                     p in connected ||
                         p == AiProvider.CODEX &&
                             settings.subscriptions.any { it.id == p.id && it.measuredAt != null } ||
                         p == AiProvider.QWEN && settings.subscriptions.any { it.id == p.id }
+                    )
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = if (visible) Color(0xffdce7db) else Panel,
@@ -107,9 +162,9 @@ internal fun ProviderManager(
                             FilledTonalButton(
                                 onClick = {
                                     when (p) {
-                                        AiProvider.CODEX -> model.queryCodex()
+                                        AiProvider.CODEX -> if (ready) model.refreshCodex() else model.queryCodex()
                                         AiProvider.QWEN ->
-                                            if (!ready) model.visibility(p.id, p.title, true)
+                                            if (!ready && !fromFile) model.visibility(p.id, p.title, true)
                                             else openQwen(context)
                                         else -> {
                                             openedAt = task.revision
@@ -117,13 +172,22 @@ internal fun ProviderManager(
                                         }
                                     }
                                 },
-                                enabled = !task.busy && (paired || p == AiProvider.QWEN),
+                                enabled = !task.busy && (paired || p == AiProvider.QWEN) &&
+                                    (p != AiProvider.CODEX || !ready || visible),
                             ) {
                                 Text(
                                     when (p) {
-                                        AiProvider.CODEX -> if (ready) "刷新额度" else "添加 Codex"
-                                        AiProvider.QWEN -> if (ready) "打开控制台 ↗" else "添加入口"
-                                        else -> if (ready) "管理密钥" else "连接"
+                                        AiProvider.CODEX -> when {
+                                            fromFile -> "换成服务器读数"
+                                            ready -> "刷新额度"
+                                            else -> "添加 Codex"
+                                        }
+                                        AiProvider.QWEN -> if (ready || fromFile) "打开控制台 ↗" else "添加入口"
+                                        else -> when {
+                                            p in connected -> "管理密钥"
+                                            fromFile -> "换成直连"
+                                            else -> "连接"
+                                        }
                                     }
                                 )
                             }
@@ -139,23 +203,37 @@ internal fun ProviderManager(
                     }
                 }
             }
-            items(
-                settings.subscriptions.filter { row ->
-                    AiProvider.entries.none { it.id == row.id }
-                },
-                key = { it.id },
-            ) { s ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(s.name, Modifier.weight(1f))
-                    Switch(
-                        s.id !in settings.hiddenSubscriptions,
-                        { model.visibility(s.id, s.name, it) },
-                        enabled = !task.busy,
-                    )
-                }
-            }
         }
     }
+    confirmFile?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { confirmFile = null },
+            title = { Text(if (linked) "更换用量快照？" else "关联用量快照？") },
+            text = {
+                Text("只选择可信的额度 JSON。同 ID 的新读数会替换原记录，关联后重新设置相应提醒。" +
+                    if (linked) "原文件将停止刷新。" else "")
+            },
+            confirmButton = {
+                TextButton(enabled = !task.busy, onClick = {
+                    confirmFile = null
+                    model.connect(uri, epoch)
+                }) { Text("继续") }
+            },
+            dismissButton = { TextButton(onClick = { confirmFile = null }) { Text("取消") } },
+        )
+    }
+    if (disconnect) AlertDialog(
+        onDismissRequest = { disconnect = false },
+        title = { Text("解除文件关联？") },
+        text = { Text("停止读取该文件及对应提醒，保留上次读数。") },
+        confirmButton = {
+            TextButton(enabled = !task.busy, onClick = {
+                disconnect = false
+                model.disconnect(epoch)
+            }) { Text("解除关联") }
+        },
+        dismissButton = { TextButton(onClick = { disconnect = false }) { Text("取消") } },
+    )
     if (provider != null)
         key(provider.id) {
             var secret by remember { mutableStateOf("") }

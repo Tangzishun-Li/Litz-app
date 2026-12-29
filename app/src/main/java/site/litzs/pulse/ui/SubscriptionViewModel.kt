@@ -37,29 +37,28 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun queryCodex() = run(failedProvider = AiProvider.CODEX.id) {
         service.codex()
-        repo.setQuotaVisibility(AiProvider.CODEX.id, "Codex", true)
+        repo.setQuotaVisibility(AiProvider.CODEX.id, "Codex", true, fromFile = false)
         "已从服务器读取 Codex 用量"
     }
 
-    fun visibility(id: String, name: String, show: Boolean) = run(
-        failedProvider = id.takeIf { show && it == AiProvider.CODEX.id },
-    ) {
-        if (show && id == AiProvider.CODEX.id && Seoul.supports(repo.current().pairing)) {
-            repo.setQuotaVisibility(id, name, true)
-            service.codex()
-        } else repo.setQuotaVisibility(id, name, show)
+    fun refreshCodex() = run(failedProvider = AiProvider.CODEX.id) {
+        if (service.refreshVisibleCodex()) "已从服务器读取 Codex 用量" else "订阅已变化，请重新打开"
+    }
+
+    fun visibility(id: String, name: String, show: Boolean, fileEpoch: Long? = null) = run {
+        repo.setQuotaVisibility(id, name, show, fromFile = fileEpoch != null, fileEpoch = fileEpoch)
         if (show) "已在仪表显示" else "已从仪表隐藏"
     }
 
     fun authorize(p: AiProvider, key: String) = run {
         service.connect(p, key)
-        repo.setQuotaVisibility(p.id, p.title, true)
+        repo.setQuotaVisibility(p.id, p.title, true, fromFile = false)
         "已验证并添加 " + p.title
     }
 
     fun forget(p: AiProvider) = run {
         service.disconnect(p)
-        repo.setQuotaVisibility(p.id, p.title, false)
+        repo.setQuotaVisibility(p.id, p.title, false, fromFile = false)
         "已断开 " + p.title + "，保留上次读数"
     }
 
@@ -131,14 +130,22 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun connect(uri: Uri) = run {
-        if (document.connect(uri)) "已关联文件并读取快照" else "已导入本次快照，文件提供方仅允许单次读取"
+    private suspend fun fileCount() = repo.current().let { state ->
+        state.subscriptions.count { state.linkedQuotaRow(it) }
     }
 
-    fun refresh() = run { if (document.refresh()) "已重新读取关联文件" else "请先关联快照文件" }
+    fun connect(uri: Uri, epoch: Long) = run {
+        if (document.connect(uri, epoch)) "已关联 · ${fileCount()} 项"
+        else "文件仅允许单次读取，已导入本次快照"
+    }
 
-    fun disconnect() = run {
-        document.disconnect()
+    fun refresh(epoch: Long) = run {
+        if (document.refresh { Part.AI.enabled(getApplication()) && repo.current().quotaDocumentEpoch == epoch })
+            "已读取 · ${fileCount()} 项" else "文件关联已变化，请重新打开"
+    }
+
+    fun disconnect(epoch: Long) = run {
+        document.disconnect(epoch)
         "已解除文件关联，保留现有记录"
     }
 
@@ -147,8 +154,8 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
         "已保存订阅"
     }
 
-    fun remove(id: String) = run {
-        repo.removeSubscription(id)
+    fun remove(row: Subscription, epoch: Long) = run {
+        repo.removeSubscription(row.id, row, epoch)
         "已移除订阅"
     }
 }
