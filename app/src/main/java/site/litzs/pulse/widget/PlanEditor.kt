@@ -346,7 +346,7 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
                     } else plan.followGlobal(c)
                     close()
                 }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text(if (feed != null) "移除单源计划，跟随全局" else "恢复跟随全局")
+                    Text(if (feed != null) "移除单源计划，跟随订阅维护" else "恢复跟随全局")
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -387,6 +387,7 @@ private fun SourcePlanList(session: String) {
         }
     }
     if (!opened) return
+    val defaultPlan = remember(revision) { RefreshPlan.RSS.clock(c).caption() }
     val index = remember(revision) { PulseService.cachedFeeds(c) }
     val rows = remember(index, rules) {
         val known = index?.feeds.orEmpty()
@@ -414,7 +415,7 @@ private fun SourcePlanList(session: String) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Shortcut(if (feed.kind == "rss") Mark.RSS else Mark.PLAY, feed.title,
-                            if (plan == null) "跟随全局" else plan.clock.caption() +
+                            if (plan == null) "跟随订阅维护 · $defaultPlan" else plan.clock.caption() +
                                 (if (plan.grab) " · 抓取" else "") + (if (plan.notify) " · 系统通知" else "")) { selected = feed.id }
                     }
                     if (plan != null) IconButton({ remove = feed }) {
@@ -426,7 +427,7 @@ private fun SourcePlanList(session: String) {
     }
     remove?.let { feed ->
         AlertDialog({ remove = null }, title = { Text("移除单源计划") },
-            text = { Text("「" + feed.title + "」将跟随全局计划，订阅仍会保留。") },
+            text = { Text("「" + feed.title + "」将跟随订阅维护（$defaultPlan），订阅仍会保留。") },
             confirmButton = { TextButton({
                 SourceSchedule.edit(c, session) { SourceSchedule.save(c, feed, null, false, false) }
                 remove = null

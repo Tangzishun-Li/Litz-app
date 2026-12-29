@@ -1592,6 +1592,8 @@ class RssWorkflowTest {
         val accounts = ReaderAccounts.load(c)
         val remote = ReaderLogin(freshEndpoint("https://reader.invalid/rss"), java.util.UUID.randomUUID().toString(), "fixture")
         val local = ReaderLogin("device", java.util.UUID.randomUUID().toString(), "local", ReaderService.Local)
+        val phone = c.getSharedPreferences("refresh", 0)
+        val previousGlobal = phone.getInt("global-minutes", -1)
         val wm = WorkManager.getInstance(c)
         fun jobs() = wm.getWorkInfosForUniqueWork("rss-reader-periodic").get(10, TimeUnit.SECONDS)
             .filterNot { it.state.isFinished }.map { it.id }
@@ -1599,6 +1601,7 @@ class RssWorkflowTest {
             ReaderAccounts().withLogin(login).save(c, RssRequests.reading.generation.value)
         }
         try {
+            phone.edit().remove("global-minutes").apply()
             select(remote)
             assertEquals(ReaderPlan(minutes = 30), ReaderSchedule.plan(c, remote.id))
             ui.waitUntil(10_000) { jobs().size == 1 }
@@ -1623,7 +1626,24 @@ class RssWorkflowTest {
             select(local)
             select(remote)
             assertEquals(custom, ReaderSchedule.plan(c, remote.id))
+
+            // First use and returning accounts inherit only if no custom plan was saved.
+            val fresh = ReaderLogin(freshEndpoint("https://reader.invalid/new"), java.util.UUID.randomUUID().toString(), "fixture")
+            phone.edit().putInt("global-minutes", 0).apply()
+            select(fresh)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, fresh.id))
+            ui.waitUntil(10_000) { jobs().isEmpty() }
+            phone.edit().putInt("global-minutes", 43).apply()
+            select(local)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, local.id))
+            select(fresh)
+            assertEquals(ReaderPlan(minutes = 43), ReaderSchedule.plan(c, fresh.id))
+            select(remote)
+            assertEquals(custom, ReaderSchedule.plan(c, remote.id))
         } finally {
+            val restore = phone.edit()
+            if (previousGlobal < 0) restore.remove("global-minutes") else restore.putInt("global-minutes", previousGlobal)
+            restore.apply()
             accounts.save(c, RssRequests.reading.generation.value)
         }
     }
@@ -2867,7 +2887,7 @@ class RssWorkflowTest {
             ui.setContent { ChajianTheme { SourcePlanList() } }
             tap("单源刷新与提醒")
             tap("甲的周报")
-            val remove = pendingClick(ui.onNodeWithText("移除单源计划，跟随全局").performScrollTo())
+            val remove = pendingClick(ui.onNodeWithText("移除单源计划，跟随订阅维护").performScrollTo())
             val save = pendingClick(ui.onNodeWithText("保存 · ", substring = true))
             ui.runOnIdle {
                 showAccount(second, "乙的周报")
@@ -3027,7 +3047,7 @@ class RssWorkflowTest {
             listItem("城市来信")
             tap("城市来信")
             ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
-            ui.onNodeWithText("移除单源计划，跟随全局").performScrollTo().performClick()
+            ui.onNodeWithText("移除单源计划，跟随订阅维护").performScrollTo().performClick()
             ui.waitUntil(5_000) { SourceSchedule.find(c,81) == null }
             assertTrue(actions.isEmpty())
         } finally { SourceSchedule.save(c, feed, null, false, false) }

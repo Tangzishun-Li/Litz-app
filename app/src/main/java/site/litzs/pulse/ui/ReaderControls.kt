@@ -175,9 +175,12 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                 actions.work {
                     try {
                         saveReminderSettings(settings.archive, edits)
-                        val chosen = if (choice == null)
-                            settings.copy(minutes = ReaderSchedule.plan(c, who).minutes) else settings
-                        ReaderSchedule.save(c, who, chosen, choice, expectedAccountRevision = opened)
+                        val chosen = withContext(Dispatchers.IO) {
+                            val plan = if (choice == null)
+                                settings.copy(minutes = ReaderSchedule.plan(c, who).minutes) else settings
+                            ReaderSchedule.save(c, who, plan, choice, expectedAccountRevision = opened)
+                            plan
+                        }
                         if (edits.isNotEmpty() && chosen.notify && chosen.automatic) withContext(Dispatchers.IO) {
                             ReaderReminders.deliver(c.applicationContext, changedFeeds = edits.keys, account = who)
                         }
