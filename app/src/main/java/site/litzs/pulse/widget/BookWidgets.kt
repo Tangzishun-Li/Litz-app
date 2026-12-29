@@ -1,6 +1,7 @@
 package site.litzs.pulse.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.graphics.*
 import android.text.StaticLayout
@@ -255,7 +256,7 @@ internal fun readingDaySummary(values: List<Int>): String {
 }
 
 internal object BookWidgets {
-    val names = listOf("续读", "摘录", "七日足迹")
+    val names = listOf("续读", "摘录", "七日足迹", FOLLOW_TAB)
 
     private fun prefs(c: Context) = c.getSharedPreferences("reading-cards", 0)
 
@@ -269,15 +270,15 @@ internal object BookWidgets {
             runCatching { JSONObject(prefs(c).getString(id.toString(), null).orEmpty()) }
                 .getOrNull() ?: return ReadingFace()
         return ReadingFace(
-            opt.optInt("kind").coerceIn(0, 2),
+            opt.optInt("kind").takeIf { it in names.indices } ?: 0,
             opt.optString("book"),
             opt.optString("mark"),
             opt.optBoolean("detail", false),
         )
     }
 
-    fun save(c: Context, id: Int, config: ReadingFace) {
-        if (!owns(c, id)) return
+    fun save(c: Context, id: Int, config: ReadingFace, receiver: BroadcastReceiver? = null) {
+        if (!Part.READER.enabled(c) || !owns(c, id) || config.kind !in names.indices) return
         prefs(c)
             .edit()
             .putString(
@@ -290,7 +291,7 @@ internal object BookWidgets {
                     .toString(),
             )
             .apply()
-        ShelfCards.redraw(c, Part.READER)
+        ShelfCards.redraw(c, Part.READER, receiver)
         WidgetListChanges.invalidate()
     }
 
@@ -299,6 +300,7 @@ internal object BookWidgets {
     }
 
     fun current(c: Context, config: ReadingFace, default: Glimpse): Glimpse {
+        if (config.kind == READING_FOLLOW) return Glimpse()
         val p = ReaderStore.prefs(c)
         if (config.kind == 2) {
             val dates = (6 downTo 0).map { LocalDate.now().minusDays(it.toLong()) }
@@ -324,19 +326,21 @@ internal object BookWidgets {
                     }
                     .getOrDefault(Glimpse())
         if (config.kind != 1) return g
-        val note = Notebook.byId(c, config.id, config.annotation)
-        return g.copy(note = note?.text.orEmpty().take(320), a = note?.point?.percent ?: 0)
+        val note = Notebook.byId(c, config.id, config.annotation) ?: return Glimpse()
+        return g.copy(note = note.text.take(320), a = note.point.percent)
     }
 
     suspend fun target(c: Context, id: Int): Volume? =
         withContext(Dispatchers.IO) {
-            if (!owns(c, id)) return@withContext null
+            if (!Part.READER.enabled(c) || !owns(c, id)) return@withContext null
             val face = face(c, id)
-            if (site.litzs.pulse.reader.ShelfFolders.hidden(c,face.id.ifBlank { ReaderStore.last(c) })) return@withContext null
-            val v =
-                runCatching { ReaderStore.load(c, face.id) }.getOrNull() ?: return@withContext null
+            if (face.kind !in 0..1 || (face.kind == 1 && face.id.isBlank())) return@withContext null
+            val book = face.id.ifBlank { ReaderStore.last(c) }
+            if (ShelfFolders.hidden(c, book)) return@withContext null
+            val v = runCatching { ReaderStore.load(c, book) }.getOrNull() ?: return@withContext null
+            if (v.secret || v.archived || v.quiet) return@withContext null
             if (face.kind != 1) return@withContext v
-            val entry = Notebook.byId(c, v.id, face.annotation) ?: return@withContext v
+            val entry = Notebook.byId(c, v.id, face.annotation) ?: return@withContext null
             val p = entry.point
             v.copy(
                 page = p.section.coerceIn(v.pages.indices),
@@ -347,7 +351,10 @@ internal object BookWidgets {
         }
 }
 
-internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
+internal fun Board.reading(
+    ctx: Context, face: ReadingFace, g: Glimpse, updates: ReadingUpdates = ReadingUpdates(),
+) {
+    if (face.kind == READING_FOLLOW) return readingFollow(ctx, face.detail, updates)
     val ink = Color(0xff193a3b)
     val vanilla = Color(0xfffff1d8)
     val accent = Color(0xfff8c684)

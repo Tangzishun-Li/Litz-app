@@ -326,6 +326,7 @@ internal fun WidgetLibrary(
             }
         }
     }
+    val pinScope = rememberCoroutineScope()
     fun pin(p: Part, reading: ReadingFace? = null, group:Boolean=false) {
         if (p == Part.READ_YOU) {
             articleSettings = true
@@ -337,13 +338,17 @@ internal fun WidgetLibrary(
         }
         previousCount = counts[p] ?: 0
         adding = p.name
-        val sent =
-            runCatching {
-                    if (p == Part.AI) QuotaWidgetProvider.pin(context, settings)
-                    else ShelfCards.pin(context, p, reading ?: ReadingFace(),group)
-                }
-                .getOrDefault(false)
-        help = if (sent) "请在桌面确认添加" else "长按桌面空白处，在「小组件 → Litz」里找到这张卡。"
+        fun request(updates: ReadingUpdates = ReadingUpdates()) {
+            val sent = runCatching {
+                if (p == Part.AI) QuotaWidgetProvider.pin(context, settings)
+                else ShelfCards.pin(context, p, reading ?: ReadingFace(), group, updates)
+            }.getOrDefault(false)
+            help = if (sent) "请在桌面确认添加" else "长按桌面空白处，在「小组件 → Litz」里找到这张卡。"
+        }
+        if (p == Part.READER && reading?.kind == READING_FOLLOW) pinScope.launch {
+            val updates = withContext(Dispatchers.IO) { ReadingUpdates.load(context) }
+            if (adding == p.name && p.enabled(context)) request(updates)
+        } else request()
     }
     if (readingId >= 0)
         EditReadingWidget(readingId, { readingId = -1 }) { face ->

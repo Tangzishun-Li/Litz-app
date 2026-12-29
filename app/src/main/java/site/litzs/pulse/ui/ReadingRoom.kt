@@ -35,10 +35,9 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
     val c = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var book by remember { mutableStateOf<Volume?>(null) }
-    LaunchedEffect(c) {
-        val target =
-            if (widgetId > 0) site.litzs.pulse.widget.BookWidgets.target(c, widgetId) else null
-        book = target ?: ReaderStore.current(c)
+    LaunchedEffect(c, widgetId) {
+        book = if (widgetId > 0) site.litzs.pulse.widget.BookWidgets.target(c, widgetId)
+            else ReaderStore.current(c)
         book?.let { BookFiles.thumbnail(c, it) }
         loading = false
     }
@@ -53,8 +52,8 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
             if (loading) CircularProgressIndicator()
             else
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("这本书不在书架上了")
-                    TextButton(onClick = back) { Text("返回书架") }
+                    Text(if (widgetId > 0) "这张阅读卡已失效" else "这本书不在书架上了")
+                    TextButton(onClick = back) { Text(if (widgetId > 0) "返回" else "返回书架") }
                 }
         }
         return
