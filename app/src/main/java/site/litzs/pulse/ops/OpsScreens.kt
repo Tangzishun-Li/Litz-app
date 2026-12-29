@@ -661,10 +661,12 @@ internal fun OpsWorkspaceCardContent(
         }
         if (enabled && latest != null) {
             val (failed, pending, emptyBooks) = opsBackupCounts(latest.backups)
+            val warnings = opsBackupWarnings(latest, healthContext.openEvents)
             Spacer(Modifier.height(5.dp))
+            if (warnings.isNotEmpty()) Small(warnings.joinToString(" · "), Copper, lines = 2)
             Small(
                 (latest.hosts.firstOrNull { it.id == "nas" }?.let { "NAS " + opsCapacityLabel(it) } ?: "NAS 容量 未记录") +
-                    "  ·  备份失败 $failed  ·  待传 $pending" +
+                    "  ·  归档失败 $failed  ·  待传 $pending" +
                     (if (emptyBooks > 0) "  ·  尚无归档 $emptyBooks" else ""),
                 Quiet, lines = 3,
             )

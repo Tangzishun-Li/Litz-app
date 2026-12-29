@@ -134,6 +134,24 @@ class OpsPresentationTest {
         assertEquals(listOf("巡检过期"), opsBackupNotes(row.copy(failed = true), host(row.host), old))
     }
 
+    @Test fun backupSummaryCountsEachAffectedSourceOnceAndKeepsStorageSeparate() {
+        val west = host("west", issues = listOf("backup_late", "backup_failed"))
+        val nas = host("nas", issues = listOf("backup_failed"))
+        val latest = report(hosts = listOf(west, nas, host("tw", reachable = false)))
+        val late = OpsEvent(1L, "west", "backup_late", "open", 100L, 120L)
+        val events = opsActiveEvents(listOf(
+            late, late.copy(seq = 2L, code = "backup_failed"),
+            late.copy(seq = 3L, host = "gz"), late.copy(seq = 4L, host = "nas"),
+            late.copy(seq = 5L, host = "fleet"), late.copy(seq = 6L, host = "ca", group = "app"),
+            late.copy(seq = 7L, host = "tw", code = "offline"),
+            late.copy(seq = 8L, host = "seoul", phase = "recovered"),
+        ))
+        assertEquals(listOf("来源异常 1 台", "存储端需检查"), opsBackupWarnings(latest, emptyList()))
+        assertEquals(listOf("来源异常 2 台", "存储端需检查"), opsBackupWarnings(latest, events))
+        assertEquals(listOf("来源异常 2 台", "存储端需检查"), opsBackupWarnings(report(), events))
+        assertTrue(opsBackupWarnings(report(), emptyList()).isEmpty())
+    }
+
     @Test fun eventsSeparateActiveAndRecoveredAndUseVocabulary() {
         val open = OpsEvent(11L, "seoul", "service", "open", 1_700_000_000L, 1_700_000_050L, service = "api")
         val recovered = OpsEvent(12L, "fleet", "stale", "recovered", 1_699_999_000L, 1_700_000_080L)

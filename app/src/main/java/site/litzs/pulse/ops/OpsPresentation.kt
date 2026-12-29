@@ -233,6 +233,20 @@ internal fun opsBackupUpperLabel(backup: OpsBackup): String {
     return if (backup.versions > 0) "${backup.versions} 个版本" else "未记录"
 }
 
+internal fun opsBackupWarnings(report: OpsReport, openEvents: List<OpsEvent>): List<String> = buildList {
+    // v1 can report the same host issue in the sample and in the open event list.
+    fun backupIssue(code: String) = code == "backup_failed" || code == "backup_late"
+    val hostAlerts = openEvents.filter { it.group == null && it.service == null }
+    val sources = OpsPolicy.HOSTS.count { id ->
+        if (id == "nas") return@count false
+        report.hosts.any { it.id == id && it.issues.any(::backupIssue) } ||
+            hostAlerts.any { it.host == id && backupIssue(it.code) }
+    }
+    if (sources > 0) add("来源异常 $sources 台")
+    val nasIssue = report.hosts.any { it.id == "nas" && it.issues.isNotEmpty() }
+    if (nasIssue || hostAlerts.any { it.host == "nas" }) add("存储端需检查")
+}
+
 internal fun opsBackupNotes(backup: OpsBackup, source: OpsHost?, context: OpsHealthContext): List<String> = buildList {
     // v1 alerts identify a host and group, not an individual job or archive.
     val events = context.openEvents.filter { it.host == backup.host }
