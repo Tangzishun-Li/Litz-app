@@ -85,7 +85,7 @@ internal fun ReaderPreferences(
             scroll.scrollTo(0)
         }
     }
-    LibrarySheet("阅读偏好", close, "仅当前账号 · 保存后生效") {
+    LibrarySheet("阅读偏好", close) {
         ReaderSegments(listOf("正文排版", "图片与列表", "手势与操作"), tab) { tab = it }
         Spacer(Modifier.height(16.dp))
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(bottom = 20.dp),
@@ -186,14 +186,8 @@ internal fun ReaderPreferences(
                 ReaderSegments(listOf("无操作", "切换下一源", "先确认已读再切换"), style.nextSource) {
                     style = style.copy(nextSource = it)
                 }
-                Small(if (actions.session.localOnly)
-                    "星标与已读写入本机 RSS 库（当前账号仅本机，不上传）；离线可操作，联网后也不会远端写入。长按可打开文章操作。"
-                    else "星标与已读写入当前 RSS 阅读账号；离线时先保存在本机待同步，失败可在「待同步」中重试。长按可打开文章操作，取消滑动不会提交。",
-                    lines = 4)
             }
             HorizontalDivider(color = Line)
-            Strong("沿用 Read You · Litz")
-            Small("选择原应用导出的 JSON，可分组导入列表、字体排版和手势。忽略登录、自动标记和原应用专属项目。", lines = 4)
             OutlinedButton({ picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                 Modifier.fillMaxWidth()) { Text("导入 Read You 设置") }
         }

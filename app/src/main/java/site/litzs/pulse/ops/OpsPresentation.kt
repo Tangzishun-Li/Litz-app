@@ -230,17 +230,68 @@ internal fun opsBackupUpperLabel(backup: OpsBackup): String {
     if (backup.pending > 0) return "待传 ${backup.pending}"
     if (backup.empty && backup.mode == "book") return "尚无归档"
     if (backup.empty) return "暂无新增"
-    return "正常"
+    return if (backup.versions > 0) "${backup.versions} 个版本" else "未记录"
 }
 
-internal fun opsBackupTimeline(backup: OpsBackup, zone: ZoneId = ZoneId.systemDefault()): List<Pair<String, String>> =
-    listOf(
-        "采集" to opsTime(backup.collectedAt, zone),
-        "上传" to opsTime(backup.uploadedAt, zone),
-        "存在核对" to opsTime(backup.presentAt, zone),
-        "完整解密" to opsTime(backup.verifiedAt, zone),
-        "实际演练" to opsTime(backup.drillAt, zone),
+internal fun opsBackupWarnings(report: OpsReport, openEvents: List<OpsEvent>): List<String> = buildList {
+    // v1 can report the same host issue in the sample and in the open event list.
+    fun backupIssue(code: String) = code == "backup_failed" || code == "backup_late"
+    val hostAlerts = openEvents.filter { it.group == null && it.service == null }
+    val sources = OpsPolicy.HOSTS.count { id ->
+        if (id == "nas") return@count false
+        report.hosts.any { it.id == id && it.issues.any(::backupIssue) } ||
+            hostAlerts.any { it.host == id && backupIssue(it.code) }
+    }
+    if (sources > 0) add("来源异常 $sources 台")
+    val nasIssue = report.hosts.any { it.id == "nas" && it.issues.isNotEmpty() }
+    if (nasIssue || hostAlerts.any { it.host == "nas" }) add("存储端需检查")
+}
+
+internal fun opsBackupNotes(backup: OpsBackup, source: OpsHost?, context: OpsHealthContext): List<String> = buildList {
+    // v1 alerts identify a host and group, not an individual job or archive.
+    val events = context.openEvents.filter { it.host == backup.host }
+    if (events.any { it.group == backup.group && it.code == "backup_late" }) add("组内逾期")
+    if (!backup.failed && events.any { it.group == backup.group && it.code == "backup_failed" }) add("组内失败")
+    val offline = events.any { it.code == "offline" } ||
+        (source != null && (!source.reachable || "offline" in source.issues))
+    when {
+        offline -> add("来源离线")
+        source == null -> add("来源未记录")
+    }
+    when {
+        context.stale -> add("巡检过期")
+        context.cached -> add("缓存记录")
+        !context.realtime -> add("上次记录")
+        else -> Unit
+    }
+}
+
+internal fun opsBackupTime(
+    value: Long?,
+    checked: Long?,
+    collected: Long? = null,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    if (value == null || value <= 0L || checked == null || checked <= 0L) return "未记录"
+    if (value > checked) return "晚于巡检"
+    val time = opsTime(value, zone)
+    return if (collected != null && value < collected && collected <= checked) "$time · 早于采集" else time
+}
+
+internal fun opsBackupTimeline(
+    backup: OpsBackup,
+    checked: Long?,
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<Pair<String, String>> {
+    fun at(value: Long?) = opsBackupTime(value, checked, backup.collectedAt, zone)
+    return listOf(
+        "采集" to at(backup.collectedAt),
+        "上传" to at(backup.uploadedAt),
+        "存在核对" to at(backup.presentAt),
+        "完整解密" to at(backup.verifiedAt),
+        "实际演练" to at(backup.drillAt),
     )
+}
 
 internal fun opsRetentionLabel(backup: OpsBackup): String {
     val parts = buildList {

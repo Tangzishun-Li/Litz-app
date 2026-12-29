@@ -90,15 +90,66 @@ class OpsPresentationTest {
         assertEquals("失败", opsBackupUpperLabel(broken))
         assertEquals("待传 2", opsBackupUpperLabel(broken.copy(failed = false)))
         assertEquals(Triple(1, 2, 1), opsBackupCounts(listOf(book, broken)))
-        assertTrue(opsBackupTimeline(book).all { it.second == "未记录" })
-        val timeline = opsBackupTimeline(broken, ZoneOffset.UTC).toMap()
+        val checked = 1_700_000_060L
+        assertTrue(opsBackupTimeline(book, checked).all { it.second == "未记录" })
+        val timeline = opsBackupTimeline(broken, checked, ZoneOffset.UTC).toMap()
         assertEquals("11-14 22:13", timeline["采集"])
         assertEquals("11-14 22:14", timeline["上传"])
         assertEquals("未记录", timeline["存在核对"])
         assertEquals("未记录", timeline["完整解密"])
         assertEquals("未记录", timeline["实际演练"])
+        val mixed = broken.copy(
+            collectedAt = checked, uploadedAt = checked + 1L, verifiedAt = checked - 60L,
+            presentAt = checked, drillAt = checked + 60L,
+        )
+        val history = opsBackupTimeline(mixed, checked, ZoneOffset.UTC).toMap()
+        assertEquals("晚于巡检", history["上传"])
+        assertEquals("11-14 22:14", history["存在核对"])
+        assertEquals("11-14 22:13 · 早于采集", history["完整解密"])
+        assertEquals("晚于巡检", history["实际演练"])
+        assertTrue(opsBackupTimeline(mixed, null).all { it.second == "未记录" })
         assertEquals("留存 7 天 · 2 月 · 保留 5 版", opsRetentionLabel(book))
         assertEquals("留存 未记录", opsRetentionLabel(broken))
+    }
+
+    @Test fun backupNotesKeepSourceSampleAndGroupEventsSeparate() {
+        val row = OpsBackup(
+            host = "seoul", group = "conf", mode = "daily",
+            versions = 0, pending = 0, failed = false, empty = false,
+        )
+        val late = OpsEvent(1L, row.host, "backup_late", "open", 100L, 120L, group = row.group)
+        val cached = opsHealthContext(view(events = listOf(late), cached = true))
+        val source = host(row.host, reachable = false)
+        assertEquals("未记录", opsBackupUpperLabel(row))
+        assertEquals("2 个版本", opsBackupUpperLabel(row.copy(versions = 2)))
+        assertEquals(listOf("组内逾期", "来源离线", "缓存记录"), opsBackupNotes(row, source, cached))
+        assertEquals(listOf("来源未记录", "缓存记录"), opsBackupNotes(row.copy(host = "gz"), null, cached))
+        val old = opsHealthContext(view(state = "stale", events = listOf(
+            late, late.copy(seq = 2L, phase = "recovered"),
+            late.copy(seq = 3L, host = "fleet", group = null),
+            late.copy(seq = 4L, group = "library"),
+            late.copy(seq = 5L, code = "backup_failed"),
+        )))
+        assertEquals(listOf("组内失败", "巡检过期"), opsBackupNotes(row, host(row.host), old))
+        assertEquals(listOf("巡检过期"), opsBackupNotes(row.copy(failed = true), host(row.host), old))
+    }
+
+    @Test fun backupSummaryCountsEachAffectedSourceOnceAndKeepsStorageSeparate() {
+        val west = host("west", issues = listOf("backup_late", "backup_failed"))
+        val nas = host("nas", issues = listOf("backup_failed"))
+        val latest = report(hosts = listOf(west, nas, host("tw", reachable = false)))
+        val late = OpsEvent(1L, "west", "backup_late", "open", 100L, 120L)
+        val events = opsActiveEvents(listOf(
+            late, late.copy(seq = 2L, code = "backup_failed"),
+            late.copy(seq = 3L, host = "gz"), late.copy(seq = 4L, host = "nas"),
+            late.copy(seq = 5L, host = "fleet"), late.copy(seq = 6L, host = "ca", group = "app"),
+            late.copy(seq = 7L, host = "tw", code = "offline"),
+            late.copy(seq = 8L, host = "seoul", phase = "recovered"),
+        ))
+        assertEquals(listOf("来源异常 1 台", "存储端需检查"), opsBackupWarnings(latest, emptyList()))
+        assertEquals(listOf("来源异常 2 台", "存储端需检查"), opsBackupWarnings(latest, events))
+        assertEquals(listOf("来源异常 2 台", "存储端需检查"), opsBackupWarnings(report(), events))
+        assertTrue(opsBackupWarnings(report(), emptyList()).isEmpty())
     }
 
     @Test fun eventsSeparateActiveAndRecoveredAndUseVocabulary() {

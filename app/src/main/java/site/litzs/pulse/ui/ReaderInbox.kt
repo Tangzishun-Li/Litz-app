@@ -177,8 +177,24 @@ private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mod
     starredOnly = mode == ViewMode.Stars, limit = 12)
 
 @Composable
+private fun ReaderToolbarButton(
+    mark: Mark, description: String, modifier: Modifier = Modifier,
+    selected: Boolean = false, onClick: () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier,
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = if (selected) Navy else SoftSea,
+            contentColor = if (selected) Foam else Tide,
+        ),
+    ) { Glyph(mark, LocalContentColor.current, 21.dp, description) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun ReaderInbox(
-    session: ReaderSession, accountName: String, back: () -> Unit,
+    session: ReaderSession, accountName: String, back: (() -> Unit)?,
     embedded: Boolean, resume: Boolean, syncFirst: Boolean, consumed: () -> Unit, accounts: () -> Unit,
     initialBrief: BriefDocument? = null, onBriefOpen: () -> Unit = {},
     initialArticle: String? = null, onArticleOpen: () -> Unit = {},
@@ -232,9 +248,9 @@ internal fun ReaderInbox(
         (filter.source != null || filter.mode == ViewMode.Unread)
     val hint = when {
         !allowEnd -> null
-        markAtEnd && nextFeed != null -> "确认已读并前往「" + nextFeed.title + "」"
+        markAtEnd && nextFeed != null -> "确认已读并前往「" + nextFeed.readerTitle + "」"
         markAtEnd -> "确认已读"
-        nextFeed != null -> "切换到「" + nextFeed.title + "」"
+        nextFeed != null -> "切换到「" + nextFeed.readerTitle + "」"
         else -> null
     }
     fun advance() {
@@ -250,7 +266,7 @@ internal fun ReaderInbox(
         3 -> "阅读设置"
         else -> if (brief) "本机简报" else "最新文章"
     }
-    val filterTitle = shelf.directory.feeds.find { it.id == filter.source }?.title
+    val filterTitle = shelf.directory.feeds.find { it.id == filter.source }?.readerTitle
         ?: shelf.directory.categories.find { it.id == filter.folder }?.title
         ?: if (filter.source != null || filter.folder != null) "原订阅" else "所有订阅"
     fun reset() {
@@ -470,32 +486,35 @@ internal fun ReaderInbox(
         }
     }
     Column(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Tool(Mark.BACK, if (embedded) "返回上页" else "返回订阅维护", Navy, Paper, back)
-            Column(Modifier.weight(1f).clickable(onClickLabel = "个人资料") { profile = true }) {
-                Strong(title, 24, Navy)
-                Small(shelf.profile.nickname.ifBlank { accountName } + " · " + if (shelf.directory.fetchedAt == 0L) "尚未同步"
-                    else minuteTime(shelf.directory.fetchedAt), lines = 1)
-            }
-            if (section == 0 && !brief) Tool(Mark.SEARCH, "搜索文章", if (searching) Tide else Navy) {
-                if (searching) filter = filter.copy(query = "")
-                searching = !searching
-            }
-            if (working) Tool(Mark.CLOSE, "取消同步", Copper, SoftOrange) { actions.updating?.cancel() }
-            else if (actions.ready && section <= 1) Tool(Mark.REFRESH, "同步文章", Tide, SoftSea) {
-                if (section == 0) refresh() else actions.fetch(RssQuery(limit = 12), 3)
-            }
-            if (actions.ready && section <= 1) {
-                IconButton({ syncSettings = true }, Modifier.testTag("rss-refresh-alerts")) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Glyph(Mark.CLOCK, Tide, 18.dp, "自动刷新与频道提醒")
-                        Text("提醒", color = Tide, fontSize = 11.sp)
-                    }
+        // Keep the controls together. On narrow screens let the group wrap before clipping the title.
+        FlowRow(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (back != null) Tool(Mark.BACK, if (embedded) "返回上页" else "返回订阅维护", Navy, Paper, back)
+                Box(Modifier.clickable(onClickLabel = "个人资料") { profile = true }
+                    .heightIn(min = 48.dp).padding(end = 6.dp), contentAlignment = Alignment.CenterStart) {
+                    Strong(title, 24, Navy, lines = 2)
                 }
             }
-            if (section == 0) Tool(Mark.MORE, "阅读选项", Navy) { menu = true }
-            else if (section != 1) ReaderAvatar(shelf.profile, accountName, 42.dp) { profile = true }
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (section == 0 && !brief) ReaderToolbarButton(Mark.SEARCH, "搜索文章", selected = searching) {
+                    if (searching) filter = filter.copy(query = "")
+                    searching = !searching
+                }
+                if (working) ReaderToolbarButton(Mark.CLOSE, "取消同步") { actions.updating?.cancel() }
+                else if (actions.ready && section <= 1) ReaderToolbarButton(Mark.REFRESH, "同步文章") {
+                    if (section == 0) refresh() else actions.fetch(RssQuery(limit = 12), 3)
+                }
+                if (actions.ready && section <= 1) {
+                    ReaderToolbarButton(Mark.CLOCK, "自动刷新与频道提醒", Modifier.testTag("rss-refresh-alerts")) {
+                        syncSettings = true
+                    }
+                }
+                if (section == 0) ReaderToolbarButton(Mark.MORE, "阅读选项") { menu = true }
+                else if (section != 1) ReaderAvatar(shelf.profile, accountName, 42.dp) { profile = true }
+            }
         }
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!actions.ready) {
@@ -559,8 +578,6 @@ internal fun ReaderInbox(
                 item(key = "filters") {
                     if (brief) {
                         Section("过去七天", "偏好记录") { history = true }
-                        Small("只从本机文章选取，每个来源最多两篇。不会把文章或偏好上传到 AI 服务。", lines = 3)
-                        Spacer(Modifier.height(10.dp))
                     } else {
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).clip(CircleShape).clickable { sources = true }
@@ -582,7 +599,6 @@ internal fun ReaderInbox(
                             }
                         }
                         if (filter.source == null) ReaderKinds(filter.kind) { filter = filter.copy(kind = it) }
-                        else Small("单源视图包含所有分区", modifier = Modifier.padding(bottom = 8.dp))
                     }
                 }
                 if (!session.writable) item { Notice("当前连接只读，仍可使用本机标记、分区和排版。") }
@@ -599,17 +615,9 @@ internal fun ReaderInbox(
                             else -> "这里还没有文章"
                         }, 20, lines = 2)
                         Spacer(Modifier.height(6.dp))
-                        Small(when {
-                            brief && !shelf.style.recommend -> "可在阅读偏好中重新开启，保留的记录仍按期限失效。"
-                            brief -> "长按一篇文章，选「感兴趣」并写下喜欢的话题。简报会从七天内的其他文章中挑选。"
-                            shelf.rows.isEmpty() && session.localOnly -> "在发现中添加来源或导入 OPML。同步时手机会直接访问所选来源，标记只保存在本机。"
-                            shelf.rows.isEmpty() -> "下载已收录的文章后可以离线阅读。打开正文默认标为已读，可在阅读偏好中关闭；手动修改已读和星标会同步到当前账号。"
-                            else -> "筛选只作用于已下载的文章。可继续加载或切换订阅范围。"
-                        }, lines = 5)
                         if (brief) TextButton({ if (shelf.style.recommend) reset() else settings = true }) {
                             Text(if (shelf.style.recommend) "查看最新文章" else "阅读偏好")
                         } else if (shelf.rows.isEmpty()) {
-                            Spacer(Modifier.height(18.dp))
                             if (session.localOnly && shelf.directory.feeds.isEmpty()) {
                                 Button({ section = 2 }) { Text("添加订阅") }
                                 TextButton({ transfer = true }) { Text("导入 OPML") }

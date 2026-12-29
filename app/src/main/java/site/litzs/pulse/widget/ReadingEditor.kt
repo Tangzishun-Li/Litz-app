@@ -35,11 +35,11 @@ class ReadingPin : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
         if (!BookWidgets.owns(c, id) || !Part.READER.enabled(c)) return
-        val kind = intent.getIntExtra("kind", 0).coerceIn(0, 2)
+        val kind = intent.getIntExtra("kind", 0).takeIf { it in BookWidgets.names.indices } ?: return
         val book = intent.getStringExtra("book").orEmpty().take(32)
         val note = intent.getStringExtra("note").orEmpty().take(64)
         val detail = intent.getBooleanExtra("detail", false)
-        BookWidgets.save(c, id, ReadingFace(kind, book, note, detail))
+        BookWidgets.save(c, id, ReadingFace(kind, book, note, detail), this)
     }
 
     companion object {
@@ -66,6 +66,13 @@ internal fun ReadingPreview(face: ReadingFace) {
     val ctx = LocalContext.current
     val g = rememberHighlight(Part.READER)
     val tick by ReaderStore.rev.collectAsState()
+    val updates = if (face.kind == READING_FOLLOW) {
+        key(tick) {
+            produceState(ReadingUpdates(), ctx) {
+                value = withContext(Dispatchers.IO) { ReadingUpdates.load(ctx) }
+            }.value
+        }
+    } else ReadingUpdates()
     BoxWithConstraints(
         Modifier.fillMaxWidth().aspectRatio(320f / 136)
             .clip(RoundedCornerShape(19.dp))
@@ -73,26 +80,30 @@ internal fun ReadingPreview(face: ReadingFace) {
     ) {
         val w=maxWidth.value
         val h=maxHeight.value
-        val image=remember(g,tick,face,w,h) {
+        val image=remember(g,tick,face,w,h,updates) {
             val data=BookWidgets.current(ctx,face,g)
-            Board.render(ctx,w,h,950000) { reading(ctx,face,data) }
+            Board.render(ctx,w,h,950000) { reading(ctx,face,data,updates) }
         }
-        Image(image.asImageBitmap(),face.label,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+        val description = if (face.kind == READING_FOLLOW) updates.description(face.detail) else face.label
+        Image(image.asImageBitmap(),description,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
     }
 }
 
 @Composable
 internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -> Unit) {
     val c = LocalContext.current
-    val books by produceState(emptyList<Volume>()) { value = ReaderStore.books(c) }
     val original = remember(id) { BookWidgets.face(c, id) }
-    var mode by remember { mutableIntStateOf(original.kind) }
-    var key by remember { mutableStateOf(original.id) }
-    var mark by remember { mutableStateOf(original.annotation) }
-    var detail by remember { mutableStateOf(original.detail) }
+    var mode by remember(id) { mutableIntStateOf(original.kind) }
+    var key by remember(id) { mutableStateOf(original.id) }
+    var mark by remember(id) { mutableStateOf(original.annotation) }
+    var detail by remember(id) { mutableStateOf(original.detail) }
+    var multiple by remember(id) { mutableStateOf(original.kind != READING_FOLLOW || original.detail) }
+    val books by produceState(emptyList<Volume>(), mode in 0..1) {
+        if (mode in 0..1) value = ReaderStore.books(c).filterNot { it.quiet }
+    }
     val chosen = books.find { it.id == key }
-    LaunchedEffect(chosen?.id) {
-        chosen?.let {
+    LaunchedEffect(mode, chosen?.id) {
+        if (mode == 0) chosen?.let {
             BookFiles.thumbnail(c, it)
             ReaderStore.rev.value++
         }
@@ -114,20 +125,23 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
         }
     val face =
         when (mode) {
-            0 -> ReadingFace(0, chosen?.id.orEmpty(), detail = detail)
+            0 -> ReadingFace(0, key, detail = detail)
             1 -> ReadingFace(1, key, mark, detail = detail)
+            READING_FOLLOW -> ReadingFace(READING_FOLLOW, detail = multiple)
             else -> ReadingFace(2, detail = detail)
         }
     val valid = mode != 1 || entries.any { it.first.id == key && it.second.id == mark }
     LibrarySheet(if (id > 0) "编辑阅读卡" else "添加阅读卡", close) {
         ChoiceRow(BookWidgets.names, mode) { mode = it }
-        BookSwitch("增量信息", detail, "空间足够时显示上次阅读、更多摘录行或七日合计") { detail = it }
-        ReadingPreview(face)
-        Spacer(Modifier.height(10.dp))
-        when (mode) {
-            0 -> {
-                Small("点桌面卡直接续读。多张卡可以各自固定不同的书。", lines = 2)
-                LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f)) {
+            item {
+                if (mode == READING_FOLLOW) BookSwitch("多本同屏", multiple) { multiple = it }
+                else BookSwitch(listOf("显示上次阅读时间", "显示更多摘录", "显示七日合计")[mode], detail) { detail = it }
+                ReadingPreview(face)
+                Spacer(Modifier.height(10.dp))
+            }
+            when (mode) {
+                0 -> {
                     item {
                         Row(
                             Modifier.fillMaxWidth()
@@ -136,7 +150,7 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Strong("跟随最近阅读", 16, Tide, Modifier.weight(1f))
-                            if (chosen == null) Glyph(Mark.DONE, Tide)
+                            if (key.isEmpty()) Glyph(Mark.DONE, Tide)
                         }
                         HorizontalDivider(color = Line)
                     }
@@ -162,11 +176,8 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
                         }
                     }
                 }
-            }
-            1 -> {
-                Small("只展示选中的原文。点击卡片可回到对应段落。", lines = 2)
-                if (entries.isEmpty()) Notice("还没有摘录。阅读文字书时长按选字，选择「划线」或「笔记」。")
-                LazyColumn(Modifier.weight(1f)) {
+                1 -> {
+                    if (entries.isEmpty()) item { Notice("还没有摘录") }
                     items(entries, key = { it.first.id + it.second.id }) { (v, n) ->
                         Row(
                             Modifier.fillMaxWidth()
@@ -186,10 +197,7 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
                         HorizontalDivider(color = Line)
                     }
                 }
-            }
-            else -> {
-                Small("按阅读时间画出近七天的柱状图，最右侧是今天。退出阅读时更新，点击打开书房。", lines = 4)
-                Spacer(Modifier.weight(1f))
+                else -> Unit
             }
         }
         Button(

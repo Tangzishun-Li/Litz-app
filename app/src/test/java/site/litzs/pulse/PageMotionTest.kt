@@ -24,6 +24,45 @@ class PageMotionTest {
         }
     }
 
+    @Test fun dockLensLeadsThenSettlesAtTheCentreOnCommitOrCancel() {
+        for (step in listOf(1, 2, 7)) {
+            val reach = dockFrame(step, .25f)
+            assertTrue(reach.lensShift > .1f && reach.stretch > .15f)
+            assertTrue(dockFrame(step, .9f).stretch < 0f)
+            for (i in 0..100) {
+                val f = i / 100f
+                val right = dockFrame(step, f)
+                val left = dockFrame(-step, f)
+                assertEquals(step * f, right.travel, .0001f)
+                assertEquals(-right.travel, left.travel, .0001f)
+                assertEquals(-right.lensShift, left.lensShift, .0001f)
+                assertEquals(right.stretch, left.stretch, .0001f)
+                assertTrue(right.lensShift in -0.25f..0.25f)
+                assertTrue(right.stretch in -0.1f..0.4f)
+            }
+            for (f in listOf(-.1f, 0f, 1f, 1.1f)) {
+                val settled = dockFrame(step, f)
+                assertEquals(0f, settled.lensShift, 0f)
+                assertEquals(0f, settled.stretch, 0f)
+                assertEquals(1f, settled.focus(if (f <= 0f) 0 else step), 0f)
+            }
+        }
+        assertEquals(dockFrame(0, 0f), dockFrame(0, .5f))
+    }
+
+    @Test fun dockTransfersFocusOnlyBetweenTheTwoChosenTabs() {
+        for (step in listOf(-2, 2)) {
+            val frames = (0..100).map { dockFrame(step, it / 100f) }
+            assertTrue(frames.zipWithNext().all { (a, b) -> a.focus(step) <= b.focus(step) })
+            assertEquals(.5f, frames[50].focus(step), .0001f)
+            for (frame in frames) {
+                assertEquals(1f, frame.focus(0) + frame.focus(step), .0001f)
+                assertEquals(0f, frame.focus(step / 2), 0f)
+                assertEquals(0f, frame.focus(-step), 0f)
+            }
+        }
+    }
+
     @Test fun backRevealsTheDestinationAndMovesAwayFromEitherEdge() {
         val rest = returnFrame(0f,1,false)
         assertEquals(0f,rest.x,0f)

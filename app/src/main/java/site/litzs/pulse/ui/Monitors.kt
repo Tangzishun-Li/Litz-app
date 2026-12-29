@@ -336,7 +336,7 @@ internal fun Monitors(
                 )
             }
         if (s.pairing != null && !s.servicesReady) item {
-            Notice("已保留手机绑定。连网后会自动恢复服务配置，也可以在连接设置中重试。")
+            Notice("已保留手机绑定。连网后会自动恢复服务配置，也可以在账号设置中重试。")
         } else if (clock.failure != null) {
             item {
                 Notice(
@@ -800,39 +800,29 @@ internal fun MonitoringOptions() {
             setAlerts(granted)
             if (!granted) Toast.makeText(c, "未取得通知权限，可到系统设置中开启", Toast.LENGTH_LONG).show()
         }
-    PanelBox {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Strong("后台监控")
-                Small("没有桌面卡片也按计划采样，保留 7 天。", lines = 3)
-            }
-            Switch(
-                active,
-                onCheckedChange = {
-                    active = it
-                    prefs.edit().putBoolean("history", it).apply()
-                    if (it && RefreshPlan.DEVICES.minutes(c) == 0) RefreshPlan.DEVICES.set(c, 30)
-                    RefreshPlan.DEVICES.schedule(c, true)
-                },
-            )
+    val revision by RefreshPlan.changed.collectAsState()
+    val manual = remember(revision) { RefreshPlan.DEVICES.clock(c).manual }
+    var planOpen by remember { mutableStateOf(false) }
+    PanelBox(pad = 15) {
+        BookSwitch("后台采样 · 保留 7 天", active, showFullText = true) {
+            active = it
+            prefs.edit().putBoolean("history", it).apply()
+            RefreshPlan.DEVICES.schedule(c, true)
+            if (it && manual) planOpen = true
         }
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Strong("负载和离线提醒")
-                Small("采样时检查，持续异常每小时最多提醒一次。主电脑除外。", lines = 4)
-            }
-            Switch(
-                alerts,
-                onCheckedChange = { on ->
-                    if (on && android.os.Build.VERSION.SDK_INT >= 33)
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    else setAlerts(on)
-                },
-            )
+        if ((active || alerts) && manual)
+            TextButton({ planOpen = true }) { Text("自动采样暂停 · 设置频率") }
+        HorizontalDivider(color = Line)
+        BookSwitch("服务器负载与离线提醒", alerts, showFullText = true) { on ->
+            if (on && android.os.Build.VERSION.SDK_INT >= 33)
+                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else setAlerts(on)
         }
-        if (!active && alerts) Small("关闭后台监控时，只在查看设备或刷新小组件时检查。", Copper, lines = 3)
+        if (alerts && !manual && !active && !RefreshPlan.DEVICES.installed(c))
+            TextButton({ planOpen = true }) { Text("仅查看时检查 · 设置后台刷新") }
+        SystemNotificationRow("load", "设备负载")
     }
+    if (planOpen) site.litzs.pulse.widget.PlanEditor(RefreshPlan.DEVICES) { planOpen = false }
 }
 
 @Composable

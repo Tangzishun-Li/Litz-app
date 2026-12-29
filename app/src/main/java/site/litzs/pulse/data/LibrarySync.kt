@@ -19,7 +19,7 @@ internal data class LibraryReport(val state: LibraryState, val message: String, 
 internal fun libraryError(e: Throwable) = when (e) {
     is LibraryIssue -> e.detail
     is LibraryHttp -> when (e.status) {
-        401,403 -> "服务器没有接受签名，请在连接设置里测试手机绑定"
+        401,403 -> "服务器没有接受签名，请在账号设置里测试手机绑定"
         404 -> "此服务器尚未提供书库，或该版本已被轮换"
         409 -> "云端已更新，请先合并最新版本。本机资料未被覆盖"
         507,413 -> "书库空间不足或文件过大，试试只同步收藏"
@@ -50,7 +50,7 @@ internal class LibrarySync(
     private fun checkReader() {
         net.checkBinding()
         if (!Part.READER.enabled(c) || PhoneIdentity.EDGE != net.server || net.server.isBlank())
-            throw LibraryIssue("请启用阅读并在连接设置里连接服务器")
+            throw LibraryIssue("请启用阅读并在账号设置里连接服务器")
         check(pending.mkdirs() || pending.isDirectory)
     }
     private fun checkMusic() {

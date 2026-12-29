@@ -77,7 +77,7 @@ internal fun BookProgressDesk(v:Volume,onPulled:((ReadingLocation)->Unit)?=null,
     }
     fun checkServer()=perform {
         preview=null
-        if(!SettingsRepository(c).current().servicesReady)throw LibraryIssue("请先在连接设置中绑定手机和服务器")
+        if(!SettingsRepository(c).current().servicesReady)throw LibraryIssue("请先在账号设置中绑定手机和服务器")
         data=sync.poll()
     }
     LaunchedEffect(v.id) {checkServer()}

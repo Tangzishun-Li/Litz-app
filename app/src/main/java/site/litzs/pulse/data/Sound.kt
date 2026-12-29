@@ -23,6 +23,8 @@ internal data class Track(
     val qualityNote: String = "",
     // Only an automatic queue choice may carry an alternative. Never persisted or handed off.
     @Transient val matched: MatchedSong? = null,
+    val lyricsState: String = "",
+    val coverState: String = "",
 ) {
     // Keep the 5.1 and 5.2 JVM constructor used when seeding upgrade fixtures.
     constructor(key:String, name:String, artist:String, album:String, source:String, duration:Int,
@@ -58,6 +60,18 @@ internal data class Track(
                 "unavailable" -> "来源暂不可用"
                 else -> "下载失败"
             }
+
+    // A completed audio write alone says nothing about either companion.
+    val companionIssue: String
+        get() {
+            if (state != "done") return ""
+            fun issue(status: String, item: String) = when (status) {
+                "missing" -> "缺" + item
+                "failed" -> item + "保存失败"
+                else -> null
+            }
+            return listOfNotNull(issue(lyricsState, "歌词"), issue(coverState, "封面")).joinToString(" · ")
+        }
 
     val qualitySummary: String
         get() {
@@ -102,6 +116,11 @@ internal data class Track(
                 "spotify" to "Spotify",
             )
 
+        private fun companionState(value: Any?) = when (value) {
+            "saved", "exists", "missing", "failed" -> value.toString()
+            else -> ""
+        }
+
         fun parse(j: JSONObject): List<Track> {
             val arr = j.optJSONArray("items") ?: return emptyList()
             return List(arr.length()) { i ->
@@ -124,6 +143,8 @@ internal data class Track(
                         it in MUSIC_QUALITY_VALUES && it != MUSIC_QUALITY_AUTO
                     }.orEmpty(),
                     qualityNote = t.optString("qualityNote").take(160),
+                    lyricsState = companionState(t.opt("lyricsState")),
+                    coverState = companionState(t.opt("coverState")),
                 )
             }
         }

@@ -64,7 +64,7 @@ class FeatureJourneyTest {
     }
     @Test fun settingsAndDiagnosticsAreReachable(){
         ui.onNodeWithTag("dock-SETTINGS").performClick()
-        waitText("连接设置")
+        waitText("账号设置")
         ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText("当前版本  " + BuildConfig.VERSION_NAME))
         ui.onNodeWithText("当前版本  " + BuildConfig.VERSION_NAME).assertIsDisplayed()
         var origin = ""
@@ -85,7 +85,7 @@ class FeatureJourneyTest {
             ui.onNodeWithTag("litz-settings-list").assertIsDisplayed()
             ui.onNode(hasText(origin) and hasAnyAncestor(hasTestTag("litz-settings-list"))).assertIsDisplayed()
         }
-        enter("连接设置","已绑定这台手机")
+        enter("账号设置","已绑定这台手机")
         tap("测试连接")
         waitText("用量与内容  ",true)
         waitText("设备监控  ",true)
@@ -112,7 +112,7 @@ class FeatureJourneyTest {
         up()
         enter("模块与底部导航","底部导航")
         up()
-        enter("刷新与提醒","手机上的自动更新与监控通知")
+        enter("刷新与提醒","全局计划")
         up()
         enter("云端书库","与已绑定的服务器同步")
         ui.onNodeWithContentDescription("检查书库状态").assertIsDisplayed()

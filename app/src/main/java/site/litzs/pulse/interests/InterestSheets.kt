@@ -28,6 +28,7 @@ import site.litzs.pulse.ui.*
 internal fun InterestSheet(model: InterestDeskState, gallery: Gallery, overlay: Overlay) {
     val title = when (overlay) {
         Overlay.ADD -> "添加收藏"
+        Overlay.SEARCH -> if (model.row == null) "搜索 GitHub 仓库" else "收藏详情"
         Overlay.PREVIEW -> "导入预览"
         Overlay.FILTER -> "筛选与排序"
         Overlay.DETAILS -> "收藏详情"
@@ -36,7 +37,11 @@ internal fun InterestSheet(model: InterestDeskState, gallery: Gallery, overlay: 
         Overlay.REPORT -> "来源与空间"
     }
     LibrarySheet(title, close = {
-        if (overlay == Overlay.PREVIEW) {
+        if (overlay == Overlay.SEARCH) {
+            model.cancel()
+            model.hint("")
+            if (model.row != null) model.row = null else model.overlay = Overlay.ADD
+        } else if (overlay == Overlay.PREVIEW) {
             model.cancel()
             model.review = null
             model.hint("")
@@ -47,6 +52,7 @@ internal fun InterestSheet(model: InterestDeskState, gallery: Gallery, overlay: 
         key(overlay) {
             when (overlay) {
                 Overlay.ADD -> AddSources(model)
+                Overlay.SEARCH -> model.row?.let { ItemDetails(model, it) } ?: FindRepository(model, gallery.index)
                 Overlay.PREVIEW -> model.review?.let { Preview(model, it) }
                 Overlay.FILTER -> FilterList(model, gallery)
                 Overlay.DETAILS -> model.row?.let { ItemDetails(model, it) }
@@ -90,6 +96,11 @@ private fun AddSources(model: InterestDeskState) {
                     Small("缺日期的收藏只参与查找，不用今天的日期补填。", Tide, lines = 3)
                 }
                 1 -> {
+                    OutlinedButton(onClick = {
+                        model.hint("")
+                        model.row = null
+                        model.overlay = Overlay.SEARCH
+                    }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("搜索 GitHub 仓库") }
                     OutlinedTextField(model.user, { model.user = it.take(50) }, Modifier.fillMaxWidth()
                         .testTag("star-username"), enabled = ready, singleLine = true, label = { Text("GitHub 公开用户名") })
                     Small("按每页 100 条读取公开 Stars，单次最多 50 页。只发用户名，不需要令牌。", lines = 4)
@@ -108,6 +119,38 @@ private fun AddSources(model: InterestDeskState) {
                     OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = ready,
                         modifier = Modifier.fillMaxWidth()) { Text("导入自己的导出文件") }
                     Small("私密收藏无需改成公开。可选择 JSON 列表，或包含 bvid、title、fav_time、folder 的表格。同一视频在多个文件夹只计算一次。", lines = 6)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FindRepository(model: InterestDeskState, index: EntryIndex) {
+    val ready = model.busy.isEmpty()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = space) {
+        item {
+            OutlinedTextField(model.search, { model.search = it.take(100) },
+                Modifier.fillMaxWidth(), enabled = ready, singleLine = true, label = { Text("项目关键词") })
+        }
+        item {
+            Options(listOf("星标最多", "最近推送"), if (model.latest) 1 else 0) {
+                if (ready) model.latest = it == 1
+            }
+        }
+        item {
+            Button(model::discover, Modifier.fillMaxWidth(), enabled = ready && model.search.isNotBlank()) {
+                Text("搜索 GitHub")
+            }
+        }
+        model.found?.let { results ->
+            item { Section(model.foundLabel) }
+            if (results.isEmpty()) item { Small("没有匹配的项目") }
+            items(results.distinctBy { it.key }, key = { it.key }) { item ->
+                val previous = index.find(item)
+                KeepsakeTile(item, listOfNotNull(item.language.takeIf(String::isNotEmpty), "${item.stars} Stars",
+                    if (previous != null) "已收藏" else "查看详情").joinToString("  ·  ")) {
+                    if (ready) model.row = previous ?: item
                 }
             }
         }

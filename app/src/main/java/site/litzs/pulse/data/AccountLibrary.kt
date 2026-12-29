@@ -36,6 +36,8 @@ internal data class AccountCard(
     val scope: String? = null, val heartKey: String? = null,
 )
 
+internal class NeteaseLoginRequired : Exception()
+
 internal class AccountLibrary(
     private val request: suspend (JSONObject) -> JSONObject,
     private val control: suspend (String, List<String>) -> Int,
@@ -99,6 +101,15 @@ internal class AccountLibrary(
             input.put("proof", proof)
         }
         return followCall(card, input)
+    }
+
+    /** A new consent is required even for an existing incremental subscription. */
+    suspend fun mirror(card: AccountCard, state: FollowState): FollowState {
+        require(state.mirrorSupported && state.mirrorBound && !state.mirroring && !state.queuePaused)
+        val input = selectionInput(card, state, "mirror")
+        return followCall(card, input).also {
+            if (it.issue.isEmpty() && it.revision != null) require(it.state == "active" && it.mirroring)
+        }
     }
 
     /** Deliberately separate from whole-playlist repair, which can also enable future sync. */
@@ -213,18 +224,35 @@ internal class AccountLibrary(
         }
     }
 
+    /** An explicit tap opens a fixed HTTPS song page. No write to the local or server library. */
+    suspend fun songPage(songKey: String): String {
+        require(key.matches(songKey))
+        val ticket = cache.ticket()
+        val index = cache.restore() ?: directory()
+        val scope = index.scope
+        if (scope.isEmpty()) throw NeteaseLoginRequired()
+        require(CLOUD_SCOPE.matches(scope))
+        val body = request(args("song").put("key", songKey).put("scope", scope))
+        currentCoroutineContext().ensureActive()
+        cache.verify(ticket)
+        require(body.opt("scope") == scope && body.opt("key") == songKey && body.opt("songId") is String)
+        val id = body.getString("songId")
+        require(id.matches(Regex("[1-9][0-9]{0,18}")))
+        return "https://music.163.com/song?id=" + id
+    }
+
     /** No periodic job. Used only by a visible player or another playlist. */
-    suspend fun syncHearts() {
+    suspend fun syncHearts(force: Boolean = false) {
         val previous = cache.restore()
-        if (previous != null && previous.heart == null && cache.fresh(previous.at)) return
+        if (!force && previous != null && previous.heart == null && cache.fresh(previous.at)) return
         val page = previous?.let { index ->
             index.cards.firstOrNull { it.key == index.heart }?.let { cache.page(cache.ticket(), index.card(it)) }
         }
-        if (page != null && cache.fresh(page.at, 300_000L)) return
-        if (!cache.shouldSync()) return
-        val index = directory()
+        if (!force && page != null && cache.fresh(page.at, 300_000L)) return
+        if (!force && !cache.shouldSync()) return
+        val index = directory(force)
         val heart = index.cards.firstOrNull { it.key == index.heart } ?: return
-        songs(index.card(heart)) {}
+        songs(index.card(heart), force = force) {}
     }
 
     suspend fun tracks(card: AccountCard, page: (List<Track>, Int) -> Unit) {

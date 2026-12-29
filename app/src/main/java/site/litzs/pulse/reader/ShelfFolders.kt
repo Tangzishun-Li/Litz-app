@@ -83,8 +83,10 @@ internal object ShelfFolders {
         return runCatching { FolderStyle.read(JSONObject(raw)) }.getOrDefault(FolderStyle())
     }
     fun customize(c:Context,name:String,style:FolderStyle) {
+        val visibilityChanged = this.style(c, name).visible != style.visible
         prefs(c).edit().putString(key(name),style.json().toString()).apply()
         ReaderStore.rev.value++
+        if (visibilityChanged) site.litzs.pulse.widget.ShelfCards.redrawReadingUpdates(c)
     }
     fun reorder(c:Context,names:List<String>) {
         prefs(c).edit().putString(ORDER,JSONArray(names.distinct()).toString()).apply()

@@ -91,7 +91,7 @@ fun DesktopTools(settings: SettingsState, ui: PulseUi, onPair: () -> Unit) {
     Heading("电脑工具", if(settings.rustEnabled) "主电脑  ·  RustDesk" else "主电脑")
     ComputerActionsEntry(settings.rustEnabled)
     val monitor = settings.pairing!=null && (ServiceProfile.migrated || settings.fleet?.desktop!=null)
-    if(!settings.rustEnabled) Shortcut(Mark.PC, "远程桌面已关闭", "在连接设置中启用 RustDesk",click=onPair)
+    if(!settings.rustEnabled) Shortcut(Mark.PC, "远程桌面已关闭", "在账号设置中启用 RustDesk",click=onPair)
     else PanelBox(color = Navy) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

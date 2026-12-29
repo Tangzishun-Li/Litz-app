@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import site.litzs.pulse.data.*
+import site.litzs.pulse.widget.RefreshPlan
 import site.litzs.pulse.widget.SourceSchedule
 
 internal data class ReaderPlan(
@@ -73,6 +74,9 @@ internal object ReaderSchedule {
     private const val MANUAL_REVISION = "manualRevision"
     private const val MANUAL_OWNER = "manualOwner"
     private const val MANUAL_ACTIVE = "manualActive"
+    private const val FOLLOWED_MINUTES = "followedMinutes."
+    private val planOptions = listOf("period.", "open.", "resume.", "intervals.", "notify.", "wifi.",
+        "charging.", "pages.", "days.")
     internal const val WIDGET_REFRESH_TIMEOUT_MS = 420_000L
     /** Test seam: receives the exact WorkRequest delivered to WorkManager and its input Data. */
     @Volatile internal var widgetRefreshObserver: ((WorkRequest, Data) -> Unit)? = null
@@ -115,12 +119,72 @@ internal object ReaderSchedule {
 
     fun report(c: Context, who: String) = prefs(c).getString("report." + who, "").orEmpty()
 
-    fun save(c: Context, who: String, value: ReaderPlan) = synchronized(RssRequests) {
+    // Never infer permission to contact feeds from the selected account hash alone.
+    // Both login and gateway checks are local and use the same lock as account changes.
+    private fun verifiedRemote(c: Context, who: String): Boolean {
+        if (who.isBlank() || !Part.READ_YOU.enabled(c) || owner(c) != who) return false
+        val accounts = runCatching { ReaderAccounts.load(c) }.getOrNull() ?: return false
+        if (accounts.selected != prefs(c).getString("selected", null)) return false
+        accounts.login?.let { return it.id == who && it.service != ReaderService.Local }
+        val index = PulseService.readerIndex(c) ?: return false
+        return readerScope("gateway", index.route ?: return false, index.account ?: return false) == who
+    }
+
+    private fun inheritsDefault(c: Context, who: String): Boolean {
+        val store = prefs(c)
+        if (!store.contains("minutes." + who)) return false
+        if (store.contains(FOLLOWED_MINUTES + who)) {
+            // A downgrade may have changed the effective default without updating this marker.
+            return store.getInt(FOLLOWED_MINUTES + who, -1) == plan(c, who).minutes
+        }
+        // Older initializePlan wrote ONLY minutes=30 for remote accounts. Even a
+        // manually saved 30-minute plan has the extra keys and stays independent.
+        return store.getInt("minutes." + who, 0) == ReaderPlan.REMOTE_DEFAULT &&
+            planOptions.none { store.contains(it + who) }
+    }
+
+    /** Null hides the control for local accounts and unavailable or unverified sessions. */
+    fun globalMode(c: Context, who: String): Boolean? = synchronized(RssRequests) {
+        if (verifiedRemote(c, who)) inheritsDefault(c, who) else null
+    }
+
+    fun followsGlobal(c: Context, who: String): Boolean = globalMode(c, who) == true
+
+    /** Invoked only when saving the phone plan, never on account selection or startup. */
+    fun followGlobal(c: Context, minutes: Int, expectedOwner: String?): Boolean = synchronized(RssRequests) {
+        val who = expectedOwner ?: return@synchronized false
+        if (!ReaderPlan.valid(minutes) || RefreshPlan.globalMinutes(c) != minutes || !followsGlobal(c, who))
+            return@synchronized false
+        val current = plan(c, who)
+        if (current.minutes != minutes) persist(c, who, current.copy(minutes = minutes), follows = true)
+        true
+    }
+
+    /** A null choice leaves the default alone on source-only and reminder edits. */
+    fun save(
+        c: Context, who: String, value: ReaderPlan,
+        follow: Boolean? = null, expectedAccountRevision: Long? = null,
+    ) = synchronized(RssRequests) {
         check(Part.READ_YOU.enabled(c) && owner(c) == who)
+        check(expectedAccountRevision == null || expectedAccountRevision == accounts.value)
+        val follows = when (follow) {
+            true -> {
+                check(RefreshPlan.globalMinutes(c) == value.minutes && verifiedRemote(c, who))
+                true
+            }
+            false -> false
+            null -> value.minutes == plan(c, who).minutes && inheritsDefault(c, who)
+        }
+        persist(c, who, value, follows)
+    }
+
+    private fun storePlan(c: Context, who: String, value: ReaderPlan, follows: Boolean) {
         // A rollback must not crash the older strict preset parser or activate manual-only
         // sources. A plan old clients cannot represent appears manual on those clients.
         val custom = value.intervals.isNotEmpty() || value.minutes != 0 && value.minutes !in ReaderPlan.presets
         val edit = prefs(c).edit()
+        if (follows) edit.putInt(FOLLOWED_MINUTES + who, value.minutes)
+        else edit.remove(FOLLOWED_MINUTES + who)
         if (custom) edit.putInt("period." + who, value.minutes).putBoolean("resume." + who, value.onStart)
             .putStringSet("intervals." + who, value.encoded())
         else edit.remove("period." + who).remove("resume." + who).remove("intervals." + who)
@@ -129,6 +193,10 @@ internal object ReaderSchedule {
             .putBoolean("wifi." + who, value.wifi).putBoolean("charging." + who, value.charging)
             .putBoolean("notify." + who, value.notify).putString("revision", UUID.randomUUID().toString())
             .remove("report." + who).apply()
+    }
+
+    private fun persist(c: Context, who: String, value: ReaderPlan, follows: Boolean) {
+        storePlan(c, who, value, follows)
         interrupt()
         reconcile(c, true)
         // Refresh only the card header's cadence/manual label without rebuilding its collection.
@@ -164,8 +232,18 @@ internal object ReaderSchedule {
     // a device-only reader would otherwise start contacting arbitrary sites in the background.
     private fun initializePlan(c: Context, who: String): Boolean {
         val store = prefs(c)
-        if (listOf("minutes.", "period.", "open.", "resume.", "intervals.", "notify.", "wifi.",
-                "charging.", "pages.", "days.").any { store.contains(it + who) }) return false
+        val global = RefreshPlan.globalMinutes(c)
+        if (store.contains("minutes." + who) || store.contains(FOLLOWED_MINUTES + who) ||
+            planOptions.any { store.contains(it + who) }) {
+            // Returning to a previously inactive account must honour the current
+            // phone plan without turning a saved manual choice into a new job.
+            if (global == null || !inheritsDefault(c, who)) return false
+            val previous = plan(c, who)
+            if (previous.minutes == global || !verifiedRemote(c, who)) return false
+            storePlan(c, who, previous.copy(minutes = global), follows = true)
+            interrupt()
+            return true
+        }
         val minutes = if (store.getString("selected", null) != null) {
             val login = runCatching { ReaderAccounts.load(c).login }.getOrNull() ?: return false
             if (login.id != who) return false
@@ -174,6 +252,12 @@ internal object ReaderSchedule {
             // Verifies the route, account, module and inbox capability together.
             PulseService.readerIndex(c) ?: return false
             ReaderPlan.REMOTE_DEFAULT
+        }
+        if (minutes > 0 && global != null) {
+            // Never silently fall back to automatic reads on an unverified identity.
+            if (!verifiedRemote(c, who)) return false
+            storePlan(c, who, ReaderPlan(minutes = global), follows = true)
+            return true
         }
         store.edit { putInt("minutes." + who, minutes) }
         return minutes > 0

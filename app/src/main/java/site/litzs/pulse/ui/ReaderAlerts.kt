@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import site.litzs.pulse.data.AlertKind
 import site.litzs.pulse.data.AlertRecordStore
 import site.litzs.pulse.data.Part
+import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.rss.ReaderDelivery
 import site.litzs.pulse.rss.ReaderReminders
 import site.litzs.pulse.rss.ReaderSchedule
@@ -68,9 +69,7 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
             }
         }
         if (times.size < 6) TextButton({ edit = -1 }) { Text("添加提醒时刻") }
-        Small("仅汇总已同步、仍未读的新文章。")
         if (!precise && Build.VERSION.SDK_INT >= 31) {
-            Small("系统可能推迟息屏通知。允许「闹钟和提醒」后可更准时，联网同步仍受省电设置影响。", lines = 4)
             TextButton({
                 context.openAlertSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                     Uri.parse("package:" + context.packageName)))
@@ -90,10 +89,11 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
         records = remember(owner, partRevision) {
             owner?.let {
                 AlertRecordStore.read(context, AlertKind.RSS, it, Part.READ_YOU.enabled(context))
-            }.orEmpty()
+            }.orEmpty().map { it.copy(source = BriefSource.displayTitle(it.source)) }
         },
         title = "RSS 提醒记录",
         testTag = "reader-source-alert-records",
+        showExplanations = false,
     )
     edit?.let { minute ->
         DisposableEffect(minute) {

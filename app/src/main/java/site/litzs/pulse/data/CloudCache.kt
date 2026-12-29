@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal const val NETEASE_FAVORITES = "网易云收藏"
+
 internal class CloudAccountChanged : IOException("网易云授权或歌单已变更，请重新打开歌单")
 internal class CloudDirectoryEmpty : IOException("暂未读到网易云歌单，仍显示上次内容")
 internal val CLOUD_SCOPE = Regex("[0-9a-f]{32}")
@@ -14,7 +16,7 @@ internal val CLOUD_SCOPE = Regex("[0-9a-f]{32}")
 internal data class CloudIndex(
     val cards: List<Track>, val scope: String, val heart: String?, val at: Long,
 ) {
-    fun card(row: Track) = AccountCard(if (row.key == heart) "我喜欢的音乐" else row.name,
+    fun card(row: Track) = AccountCard(if (row.key == heart) NETEASE_FAVORITES else row.name,
         key = row.key, count = row.duration, scope = scope, heartKey = heart)
 
     fun includes(card: AccountCard) =
@@ -44,6 +46,24 @@ internal class CloudCache(
     @Volatile private var changing = false
     @Volatile private var epoch = 0L
     private var checkedHearts = 0L
+    private val session = java.util.UUID.randomUUID().toString()
+
+    fun returnMarker(ticket: Long): String {
+        verify(ticket)
+        return session + "/" + ticket
+    }
+
+    // A rotation can restore a personal card only from the same in-memory
+    // account generation. Never put playlist IDs, titles or shared URLs in a Bundle.
+    fun cardMarker(card: AccountCard?): String? {
+        if (card?.key == null || !active() || changing || catalog.value?.includes(card) != true) return null
+        return site.litzs.pulse.reader.digest(session + "/" + epoch + "/" + card.key)
+    }
+
+    fun restoreCard(marker: String): AccountCard? {
+        val index = catalog.value ?: return null
+        return index.cards.asSequence().map(index::card).firstOrNull { cardMarker(it) == marker }
+    }
 
     fun time() = now()
     fun fresh(stamp: Long, window: Long = 60_000L) = stamp > 0 && time() - stamp in 0L until window

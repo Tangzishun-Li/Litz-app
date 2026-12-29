@@ -10,26 +10,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import site.litzs.pulse.R
 import site.litzs.pulse.data.*
-import site.litzs.pulse.reader.ShelfFolders
 
 private val dateFormat = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
 private val weekdayFormat = DateTimeFormatter.ofPattern("EEEE", Locale.SIMPLIFIED_CHINESE)
@@ -37,7 +31,7 @@ private val weekdayFormat = DateTimeFormatter.ofPattern("EEEE", Locale.SIMPLIFIE
 @Composable
 internal fun HomeDate(library: Boolean, open: (Destination) -> Unit) {
     val day = rememberCurrentDay()
-    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BoxWithConstraints(Modifier.testTag("home-date").weight(1f)) {
             val date = day.format(dateFormat)
@@ -49,7 +43,7 @@ internal fun HomeDate(library: Boolean, open: (Destination) -> Unit) {
                 }
             } else Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Strong(date, 24)
+                Strong(date, 22)
                 Strong(weekday, 15, Quiet)
             }
         }
@@ -112,23 +106,6 @@ private fun Deck.homeTrack(): HomeTrack? {
         error.isBlank() && failure == PlaybackIssue.NONE && (playing || loading), songs.size > 1)
 }
 
-@Composable
-private fun Sleeve(track: Track?) {
-    val version by PhoneAudio.cacheVersion.collectAsStateWithLifecycle()
-    val cover = remember(track, version) { track?.let { PhoneAudio.cached(it) } }
-    Box(Modifier.size(126.dp, 86.dp), contentAlignment = Alignment.Center) {
-        Vinyl(Modifier.offset(x = 20.dp).size(79.dp))
-        Box(Modifier.offset(x = (-19).dp).size(79.dp).shadow(3.dp, RoundedCornerShape(6.dp))
-            .clip(RoundedCornerShape(6.dp))) {
-            Image(painterResource(R.drawable.art_coast), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-            if (cover != null) AsyncImage(model = cover, contentDescription = null,
-                modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-            Box(Modifier.fillMaxHeight().width(6.dp).background(Brush.horizontalGradient(
-                listOf(Navy.copy(.32f), Panel.copy(.15f), Color.Transparent))))
-        }
-    }
-}
-
 private val albumInk = Color(0xff743e32)
 private val shelfInk = Color(0xff12564d)
 
@@ -139,22 +116,22 @@ private fun MediaTile(
 ) {
     val fill = if (music) listOf(SoftOrange, Color(0xffffdac5)) else listOf(SoftSea, Color(0xffbbe6db))
     Column(modifier.testTag(if (music) "home-music" else "home-book")
-        .clip(Corners).background(Brush.linearGradient(fill))
+        .heightIn(min = 148.dp).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(fill))
         .clickable(role = Role.Button, onClickLabel = label, onClick = open)
-        .padding(vertical = 6.dp), verticalArrangement = Arrangement.Center,
+        .padding(top = 6.dp, bottom = 2.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally, content = content)
 }
 
 @Composable
 private fun TileHeader(title: String, ink: Color, shelf: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 10.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Strong(title, 20, ink, Modifier.weight(1f), lines = 2)
+        Strong(title, 17, ink, Modifier.weight(1f), lines = 2)
         if (shelf == null) Glyph(Mark.NEXT, ink, 16.dp, modifier = Modifier.padding(end = 8.dp))
         else Box(Modifier.size(48.dp).testTag("home-book-action")
             .clip(CircleShape).clickable(role = Role.Button, onClick = shelf),
             contentAlignment = Alignment.Center) {
-            Box(Modifier.size(34.dp).background(Panel.copy(.82f), CircleShape),
+            Box(Modifier.size(31.dp).background(Panel.copy(.82f), CircleShape),
                 contentAlignment = Alignment.Center) {
                 Glyph(Mark.LIBRARY, ink, 18.dp, "打开书架")
             }
@@ -175,21 +152,21 @@ private fun TileProgress(ink: Color, fraction: () -> Float) {
 }
 
 @Composable
-private fun MiniPlayer(track: HomeTrack) {
+private fun MiniPlayer(track: HomeTrack, visible: Boolean) {
     val c = LocalContext.current
     val playback = LitzPlayer.state.collectAsStateWithLifecycle()
-    Sleeve(track.song)
-    Strong(track.song.name, 15, Print, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+    HomeSleeve(track.song, visible && track.active)
+    Strong(track.song.name, 15, Print, Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
     TileProgress(albumInk) {
         val deck = playback.value
         if (deck.currentId == track.id && deck.duration > 0) deck.position.toFloat() / deck.duration
         else -1f
     }
-    Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         if (track.canSkip) SkipButton(-1, albumInk, 48.dp, "首页上一首") { track.transport(c, -1) }
         Box(Modifier.size(48.dp).testTag("home-music-action").clip(CircleShape)
             .clickable(role = Role.Button) { track.transport(c) }, contentAlignment = Alignment.Center) {
-            Box(Modifier.size(38.dp).background(albumInk, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(34.dp).background(albumInk, CircleShape), contentAlignment = Alignment.Center) {
                 Glyph(if (track.active) Mark.PAUSE else Mark.PLAY, Color.White, 21.dp, track.control)
             }
         }
@@ -198,50 +175,56 @@ private fun MiniPlayer(track: HomeTrack) {
 }
 
 @Composable
-internal fun ListenAndRead(parts: Set<Part>, book: Glimpse, open: (Destination) -> Unit) {
+internal fun ListenAndRead(parts: Set<Part>, book: Glimpse, open: (Destination) -> Unit) =
+    ListenAndRead(parts, book, true, open)
+
+@Composable
+internal fun ListenAndRead(
+    parts: Set<Part>, book: Glimpse, visible: Boolean, open: (Destination) -> Unit,
+) {
     val c = LocalContext.current
     val music = Part.MUSIC in parts
     val reader = Part.READER in parts
     val deck = if (music) currentMusic() else null
-    val id = if (reader) ReaderStore.last(c) else ""
-    val publicBook = book.takeIf { id.isNotBlank() && it.title.isNotBlank() && !ShelfFolders.hidden(c, id) }
+    val publicBook = if (reader) rememberHomeBook(book) else null
     @Composable fun Album(modifier: Modifier) {
         MediaTile(modifier, true, "打开音乐库", { open(Destination.MUSIC) }) {
             if (deck == null) {
                 TileHeader("音乐", albumInk)
-                Box(Modifier.height(92.dp), contentAlignment = Alignment.Center) { Sleeve(null) }
-                Spacer(Modifier.height(6.dp))
-            } else MiniPlayer(deck)
+                Vinyl(Modifier.size(68.dp))
+                Spacer(Modifier.height(14.dp))
+            } else MiniPlayer(deck, visible)
         }
     }
     @Composable fun Shelf(modifier: Modifier) {
-        val progress = publicBook?.a?.coerceIn(0, 100)
+        val progress = publicBook?.progress
         val target = if (progress == null) modifier else modifier.semantics { stateDescription = "已读 $progress%" }
         MediaTile(target, false, if (publicBook == null) "打开书架" else "继续阅读", {
             if (Part.READER.enabled(c)) {
-                val safe = publicBook != null && id == ReaderStore.last(c) && !ShelfFolders.hidden(c, id)
+                val safe = publicBook?.current(c) == true
                 open(if (safe) Destination.READING else Destination.BOOKS)
             }
         }) {
-            if (publicBook == null) TileHeader("阅读", shelfInk)
-            else TileHeader("继续看", shelfInk) { open(Destination.BOOKS) }
-            Box(Modifier.height(92.dp), contentAlignment = Alignment.Center) {
-                key(id, publicBook?.at) { BookArt(publicBook ?: Glimpse(), defaultTitle = "") }
+            if (publicBook == null) {
+                TileHeader("阅读", shelfInk)
+                Glyph(Mark.READ, shelfInk, 68.dp)
+                Spacer(Modifier.height(14.dp))
+            } else {
+                TileHeader("继续看", shelfInk) { if (Part.READER.enabled(c)) open(Destination.BOOKS) }
+                HomeJacket(publicBook)
+                Strong(publicBook.title, 15, Print, Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
+                TileProgress(shelfInk) { publicBook.progress / 100f }
+                Spacer(Modifier.height(6.dp))
             }
-            if (publicBook != null) {
-                Strong(publicBook.title, 15, Print, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                TileProgress(shelfInk) { publicBook.a.coerceIn(0, 100) / 100f }
-            }
-            Spacer(Modifier.height(6.dp))
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (music && reader && (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.42f)) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (music && reader && (maxWidth < 296.dp || LocalDensity.current.fontScale > 1.42f)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Album(Modifier.fillMaxWidth())
                 Shelf(Modifier.fillMaxWidth())
             }
-        } else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        } else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (music) Album(Modifier.weight(1f).fillMaxHeight())
             if (reader) Shelf(Modifier.weight(1f).fillMaxHeight())
         }

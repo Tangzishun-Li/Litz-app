@@ -60,8 +60,11 @@ internal fun SubscriptionDesk(
     val failures = settings.quotaFailures
 
     val connected = remember(task.revision) { model.connected() }
+    fun canRead(row: Subscription) = if (row.source == QUOTA_DOCUMENT_SOURCE) settings.linkedQuotaRow(row)
+        else connected.any { it.id == row.id } ||
+            (row.id == AiProvider.CODEX.id && Seoul.supports(settings.pairing))
 
-    var deleting by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleting by remember(settings.quotaDocumentEpoch) { mutableStateOf<Subscription?>(null) }
     var status by rememberSaveable { mutableStateOf("") }
 
     val now = quotaDisplayTime(list, countdown = true)
@@ -74,10 +77,7 @@ internal fun SubscriptionDesk(
             settings.loaded &&
             clock.periodSeconds > 0 && clock.canPoll(context) &&
                 list.any { row ->
-                    val online =
-                        connected.any { it.id == row.id } ||
-                            (row.id == AiProvider.CODEX.id && Seoul.supports(settings.pairing))
-                    online && openedAt - (row.measuredAt ?: 0L) >= minutes * 60
+                    canRead(row) && openedAt - (row.measuredAt ?: 0L) >= minutes * 60
                 }
         )
             model.updateVisible()
@@ -116,22 +116,24 @@ internal fun SubscriptionDesk(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text("把常用的 AI 放在一起", fontWeight = FontWeight.Bold, fontSize = 21.sp)
-                        Text("添加 Codex、OpenCode Go 等订阅，查看剩余额度和重置时间。用量统一由服务器 查询。", color = Quiet)
-                        if (Seoul.supports(settings.pairing))
+                        Text("添加直连订阅或关联多账号快照", color = Quiet)
+                        if (Seoul.supports(settings.pairing) && settings.subscriptions.none {
+                            it.id == AiProvider.CODEX.id && it.source == QUOTA_DOCUMENT_SOURCE
+                        })
                             Button(onClick = model::queryCodex, enabled = !busy) {
                                 Text(if (busy) "正在读取…" else "添加 Codex")
                             }
-                        else Button(onClick = { manage(null) }) { Text("连接服务器并添加订阅") }
+                        else Button(onClick = { manage(null) }) { Text("选择订阅来源") }
                     }
                 }
             }
         else
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("服务器  ·  ${list.size} 项", Modifier.weight(1f), color = Quiet)
+                    Text("已显示 ${list.size} 项", Modifier.weight(1f), color = Quiet)
                     TextButton(
                         onClick = model::updateVisible,
-                        enabled = !busy && list.any { it.id != "qwen" },
+                        enabled = !busy && list.any(::canRead),
                     ) {
                         Text(if (busy) "正在查询…" else "刷新用量")
                     }
@@ -139,23 +141,31 @@ internal fun SubscriptionDesk(
             }
         val notice = status.ifBlank { task.messageFor(settings) }
         if (notice.isNotBlank()) item { Text(notice, color = Quiet) }
-        if (settings.quotaDocumentFailed && list.none { it.source == QUOTA_DOCUMENT_SOURCE })
+        if (settings.quotaDocumentFailed && list.none { settings.linkedQuotaRow(it) })
             item { Text("关联快照文件同步失败", color = MaterialTheme.colorScheme.error) }
         items(list, key = { it.id }) { s ->
             val reading = s.quotaReading(now, failed = s.id in failures)
             val windows = reading.windows
             val failed = reading.failed
-            val failureReason = settings.quotaProviderFailureReasons[s.id].orEmpty()
+            val fromFile = s.source == QUOTA_DOCUMENT_SOURCE
+            val fileLinked = settings.linkedQuotaRow(s)
+            val failureReason = when {
+                fileLinked && !settings.quotaDocumentFailed && quotaDigest(s.id) in settings.quotaDocumentMissing ->
+                    "本次快照缺少该账号"
+                fromFile -> ""
+                else -> settings.quotaProviderFailureReasons[s.id].orEmpty()
+            }
             val fresh = reading.freshness == Freshness.Valid
             Surface(
                 onClick = {
-                    when (s.id) {
-                        AiProvider.CODEX.id -> if (!busy) model.queryCodex()
-                        AiProvider.QWEN.id -> openQwen(context)
-                        else ->
-                            if (AiProvider.entries.any { it.id == s.id }) {
-                                manage(s.id)
-                            } else deleting = s.id
+                    when {
+                        busy -> Unit
+                        fileLinked -> model.refresh(settings.quotaDocumentEpoch)
+                        fromFile -> deleting = s
+                        s.id == AiProvider.CODEX.id -> model.refreshCodex()
+                        s.id == AiProvider.QWEN.id -> openQwen(context)
+                        AiProvider.entries.any { it.id == s.id } -> manage(s.id)
+                        else -> deleting = s
                     }
                 },
                 color = Panel,
@@ -168,13 +178,15 @@ internal fun SubscriptionDesk(
                 ) {
                     Row {
                         Text(
-                            s.name,
+                            settings.quotaAccountName(s),
                             Modifier.weight(1f),
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
                             when {
+                                fileLinked -> "读取快照  ↻"
+                                fromFile -> "移除快照"
                                 s.id == "qwen" -> "官方控制台  ↗"
                                 s.id == AiProvider.CODEX.id -> "服务器刷新  ↻"
                                 connected.any { it.id == s.id } -> "管理密钥  ›"
@@ -195,7 +207,7 @@ internal fun SubscriptionDesk(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    if (s.id == "qwen") Text("个人套餐用量在百炼查看", color = Quiet)
+                    if (!fromFile && s.id == "qwen") Text("个人套餐用量在百炼查看", color = Quiet)
                     else if (!failed && !fresh) {
                         val expired = if (reading.freshness == Freshness.Stale) {
                             "额度采样已过期"
@@ -305,14 +317,14 @@ internal fun SubscriptionDesk(
                 TextButton(onClick = { manage(null) }) { Text("管理订阅和显示方式") }
             }
     }
-    val removal = list.firstOrNull { it.id == deleting }
+    val removal = list.firstOrNull { it == deleting }
     if (removal != null)
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("移除" + removal.name + "？") },
+            title = { Text("移除" + settings.quotaAccountName(removal) + "？") },
             text = { Text("这会移除手机和桌面仪表上的这条记录。") },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = { model.remove(removal.id) }) { Text("移除") }
+                TextButton(enabled = !busy, onClick = { model.remove(removal, settings.quotaDocumentEpoch) }) { Text("移除") }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
         )

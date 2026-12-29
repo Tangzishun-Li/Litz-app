@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.readerTitle
 
 @Composable
 internal fun ConfirmFetch(
@@ -66,7 +67,7 @@ internal fun RetrySources(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Strong(feed.title, lines = 2)
+                        Strong(feed.readerTitle, lines = 2)
                         Small("抓取失败 " + feed.errors + " 次  ·  " + minuteTime(checkedAt(feed.checked)), Copper)
                         if (feed.failureCode.isNotEmpty()) Small(sourceProblem(feed.failureCode), lines = 2)
                     }

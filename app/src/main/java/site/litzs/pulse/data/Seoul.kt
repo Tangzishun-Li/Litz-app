@@ -72,7 +72,15 @@ internal object Seoul {
             }
         }
 
-    fun read(p: Pairing?, path: String, body: String? = null): String {
+    fun read(p: Pairing?, path: String, body: String? = null): String =
+        read(p, path, body, baseline = false)
+
+    fun readQuotaBaseline(p: Pairing?, path: String, body: String?): String {
+        require(path == "/codex" || path.startsWith("/quota/"))
+        return read(p, path, body, baseline = true)
+    }
+
+    private fun read(p: Pairing?, path: String, body: String?, baseline: Boolean): String {
         require(p != null && supports(p)) { "请先验证手机" }
         val request = PhoneIdentity.request(PhoneIdentity.EDGE, path, body?.toByteArray())
         val client =
@@ -89,7 +97,9 @@ internal object Seoul {
                     "/codex" -> codex
                     else -> http
                 }
-        return answer(path, client.newCall(request).execute())
+        val call = client.newCall(request)
+        if (baseline) call.timeout().timeout(8L, TimeUnit.SECONDS)
+        return answer(path, call.execute(), baseline = baseline)
     }
 
     /**
@@ -112,6 +122,7 @@ internal object Seoul {
         path: String,
         response: okhttp3.Response,
         detailed: Boolean = false,
+        baseline: Boolean = false,
         onResponse: ((okhttp3.Response) -> Unit)? = null,
     ): String {
         return response.use {
@@ -159,7 +170,7 @@ internal object Seoul {
                             409 -> "服务器正在抓取，请稍后再试"
                             401 ->
                                 if (path.startsWith("/quota/")) "密钥验证失败，请核对 API Key 和服务器配对"
-                                else "请检查系统时间或在连接设置中重新绑定"
+                                else "请检查系统时间或在账号设置中重新绑定"
                             403 ->
                                 if (path == "/quota/opencode-go") "此密钥未获 Go 授权，请核对工作区和订阅账号"
                                 else "请核对套餐权限"
@@ -167,6 +178,7 @@ internal object Seoul {
                             503 -> if (path == "/codex") "请检查服务器的 Codex 登录和网络" else "服务器正在启动"
                             else -> "服务器查询失败（HTTP ${it.code}）"
                         },
+                    transient = baseline && (it.code == 408 || it.code in 500..599),
                     fleetDenied = path == "/node" && (it.code == 401 || it.code == 403),
                 )
             }

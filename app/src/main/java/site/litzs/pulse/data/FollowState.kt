@@ -17,6 +17,12 @@ internal data class FollowState(
     val catalog: BackupCatalog? = null,
     val audit: BackupAudit? = null,
     val selective: Boolean = false,
+    val mirrorSupported: Boolean = false,
+    val mirroring: Boolean = false,
+    val preparing: Boolean = false,
+    val review: Int = 0,
+    val mirrorBound: Boolean = false,
+    val mirrorAudio: Boolean? = null,
 ) {
     val mayRepairSelection get() = selective && state in setOf("off", "active") &&
         !queuePaused && issue.isEmpty() && catalog?.usable == true && catalog.capable &&
@@ -37,12 +43,22 @@ internal data class FollowState(
             val audit = data.optJSONObject("audit")?.let { BackupAudit.parse(it) }
             val selective = data.opt("selective") == true
             fun count(field: String) = data.getInt(field).also { require(it in 0..3000) }
+            val mirrorSupported = data.opt("mirrorSupported") == true
+            val mirrorBound = data.opt("mirrorBound") == true
+            val mirrorAudio = data.opt("mirrorAudio") as? Boolean
+            val mirroring = data.opt("mirroring") == true
+            val preparing = data.opt("preparing") == true
+            require(!mirroring || (mirrorSupported && state != "off"))
+            require(!preparing || mirroring)
             if (state == "off") return FollowState(state, revision, paused, issue,
                 added = if (selective && data.has("added")) count("added") else 0,
-                catalog = catalog, audit = audit, selective = selective)
+                catalog = catalog, audit = audit, selective = selective, mirrorSupported = mirrorSupported,
+                mirrorBound = mirrorBound, mirrorAudio = mirrorAudio)
             fun stamp(field: String) = data.getLong(field).also { require(it in 1..253402300799L) }
             return FollowState(state, revision, paused, issue, count("baseline"), stamp("checked"),
-                stamp("success"), count("added"), count("skipped"), count("pending"), catalog, audit, selective)
+                stamp("success"), count("added"), count("skipped"), count("pending"), catalog, audit, selective,
+                mirrorSupported, mirroring, preparing, if (data.has("review")) count("review") else 0,
+                mirrorBound, mirrorAudio)
         }
     }
 }

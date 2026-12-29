@@ -443,6 +443,7 @@ class RssWorkflowTest {
     @Test fun readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit() {
         val source = fixture()
         val standalone = mutableStateOf(false)
+        val dock = mutableStateOf(ModuleLayout.standard)
         val album = readerContent("""<p>从薄雾到晴空，四个清晨的光与影。</p>
             <img src="/lake.jpg" alt="日出前的湖面">""", "https://images.invalid/")
         val calls = CopyOnWriteArrayList<okhttp3.Request>()
@@ -479,7 +480,8 @@ class RssWorkflowTest {
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(0, 0)) }
         ui.setContent {
             ChajianTheme {
-                CompositionLocalProvider(LocalRssReader provides factory, LocalReaderResources provides resources) {
+                CompositionLocalProvider(LocalRssReader provides factory, LocalReaderResources provides resources,
+                    LocalDock provides dock.value) {
                     Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
                         if (standalone.value) RssReaderHost(phone, null, embedded = true) { standalone.value = false }
                         else FeedsScreen(phone, PulseUi(index = index.value), tab.intValue, { tab.intValue = it },
@@ -490,6 +492,7 @@ class RssWorkflowTest {
         }
         ui.onNodeWithText("阅读").assertIsDisplayed().performClick()
         waitFor("同步最近文章")
+        ui.onNodeWithContentDescription("返回订阅维护").assertIsDisplayed()
         assertNotNull(RssIntegration.installed(c))
         tap("同步最近文章")
         waitFor(source.story.title)
@@ -627,10 +630,20 @@ class RssWorkflowTest {
         ui.runOnIdle { standalone.value = true }
         waitFor(source.story.title)
         ui.onNodeWithTag("rss-tab-0").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
+        ui.onNodeWithText("网关 · ", substring = true).assertDoesNotExist()
+        val heading = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText("最新文章", useUnmergedTree = true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(heading) }
+        assertFalse("RSS 标题应完整显示", heading.single().hasVisualOverflow)
+        listOf("搜索文章", "同步文章", "自动刷新与频道提醒", "阅读选项").forEach {
+            ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
+        }
         waitForDescription("文章配图")
         gallery("rss-independent")
         assertEquals(1, calls.count { it.url.encodedPath == "/reeds.png" })
         assertTrue(calls.all { it.url.host in setOf("images.invalid", "news.invalid") && it.headers.size == 0 })
+        ui.runOnIdle { dock.value = dock.value - Destination.READ_YOU }
         ui.onNodeWithContentDescription("返回上页").performClick()
         ui.waitForIdle()
         assertNull(RssIntegration.installed(c))
@@ -685,7 +698,7 @@ class RssWorkflowTest {
             awaitText(source.story.title)
             ui.onNodeWithTag("rss-tab-1").performClick()
             awaitText("我的订阅")
-            ui.onNodeWithContentDescription("返回上页").performClick()
+            ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
             ui.runOnIdle { go(Destination.LIBRARY) }
             ui.onNodeWithTag("library-resume-READ_YOU").assertIsDisplayed().performClick()
             awaitText("沿河走一公里")
@@ -876,11 +889,12 @@ class RssWorkflowTest {
 
     @Test fun pairedPhoneWithoutCachedCapabilitiesStartsAtTheInbox() {
         val active = mutableStateOf(true)
+        val dock = mutableStateOf(ModuleLayout.standard)
         val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
         val noIndex: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> null }
         ui.setContent {
             ChajianTheme {
-                CompositionLocalProvider(LocalRssReader provides noIndex) {
+                CompositionLocalProvider(LocalRssReader provides noIndex, LocalDock provides dock.value) {
                     if (active.value) RssReaderHost(phone, null, embedded = true) { active.value = false }
                 }
             }
@@ -893,6 +907,8 @@ class RssWorkflowTest {
         ui.onNodeWithText("读取网关订阅").assertIsEnabled()
         ui.onNodeWithContentDescription("返回订阅").performClick()
         ui.onNodeWithText("最新文章").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
+        ui.runOnIdle { dock.value = dock.value - Destination.READ_YOU }
         ui.onNodeWithContentDescription("返回上页").performClick()
         ui.onNodeWithText("最新文章").assertDoesNotExist()
     }
@@ -1576,6 +1592,8 @@ class RssWorkflowTest {
         val accounts = ReaderAccounts.load(c)
         val remote = ReaderLogin(freshEndpoint("https://reader.invalid/rss"), java.util.UUID.randomUUID().toString(), "fixture")
         val local = ReaderLogin("device", java.util.UUID.randomUUID().toString(), "local", ReaderService.Local)
+        val phone = c.getSharedPreferences("refresh", 0)
+        val previousGlobal = phone.getInt("global-minutes", -1)
         val wm = WorkManager.getInstance(c)
         fun jobs() = wm.getWorkInfosForUniqueWork("rss-reader-periodic").get(10, TimeUnit.SECONDS)
             .filterNot { it.state.isFinished }.map { it.id }
@@ -1583,6 +1601,7 @@ class RssWorkflowTest {
             ReaderAccounts().withLogin(login).save(c, RssRequests.reading.generation.value)
         }
         try {
+            phone.edit().remove("global-minutes").apply()
             select(remote)
             assertEquals(ReaderPlan(minutes = 30), ReaderSchedule.plan(c, remote.id))
             ui.waitUntil(10_000) { jobs().size == 1 }
@@ -1607,7 +1626,24 @@ class RssWorkflowTest {
             select(local)
             select(remote)
             assertEquals(custom, ReaderSchedule.plan(c, remote.id))
+
+            // First use and returning accounts inherit only if no custom plan was saved.
+            val fresh = ReaderLogin(freshEndpoint("https://reader.invalid/new"), java.util.UUID.randomUUID().toString(), "fixture")
+            phone.edit().putInt("global-minutes", 0).apply()
+            select(fresh)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, fresh.id))
+            ui.waitUntil(10_000) { jobs().isEmpty() }
+            phone.edit().putInt("global-minutes", 43).apply()
+            select(local)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, local.id))
+            select(fresh)
+            assertEquals(ReaderPlan(minutes = 43), ReaderSchedule.plan(c, fresh.id))
+            select(remote)
+            assertEquals(custom, ReaderSchedule.plan(c, remote.id))
         } finally {
+            val restore = phone.edit()
+            if (previousGlobal < 0) restore.remove("global-minutes") else restore.putInt("global-minutes", previousGlobal)
+            restore.apply()
             accounts.save(c, RssRequests.reading.generation.value)
         }
     }
@@ -1686,11 +1722,15 @@ class RssWorkflowTest {
                 }
             }
             choose("rss-refresh-alerts")
+            ui.onNodeWithTag("rss-alert-records").assertExists()
+            ui.onNodeWithText("只记录实际处理结果", substring = true).assertDoesNotExist()
             choose("rss-source-alerts")
             ui.onNodeWithTag("rss-period-search").performTextReplacement("自然")
             ui.onNodeWithTag("rss-alert-82").assertDoesNotExist()
             choose("rss-alert-81")
             press("接收提醒")
+            ui.onNodeWithTag("reader-source-alert-records").assertExists()
+            ui.onNodeWithText("只记录实际处理结果", substring = true).assertDoesNotExist()
             ui.onNode(hasText("同步后立即") and isSelectable()).assertIsSelected()
             ui.onNode(hasText("每天定时") and isSelectable()).assertExists()
             press("仅此频道每 30 分钟刷新")
@@ -1789,13 +1829,46 @@ class RssWorkflowTest {
                 .apply(compactCtx, android.widget.FrameLayout(compactCtx)) as android.view.ViewGroup
             val compactTitle = compactRoot.findViewById<android.widget.TextView>(
                 site.litzs.pulse.R.id.inbox_title)
-            assertEquals(ReaderCards.content(c, 150).first, compactTitle.text.toString())
+            assertEquals(source.story.title, compactTitle.text.toString())
             assertEquals(1, compactTitle.maxLines)
             assertEquals(android.view.View.VISIBLE, compactTitle.visibility)
+            assertTrue(compactRoot.hasOnClickListeners())
             val compactLines = compactRoot.findViewById<android.widget.TextView>(
                 site.litzs.pulse.R.id.inbox_lines)
-            assertEquals(android.view.View.VISIBLE, compactLines.visibility)
-            assertTrue(compactLines.text.contains(source.story.title))
+            assertEquals(android.view.View.GONE, compactLines.visibility)
+            assertTrue(compactLines.text.isEmpty())
+            assertTrue(compactRoot.contentDescription?.contains(source.story.title) == true)
+
+            // The shelf has a flattened heading but no inline HTML. Only a user-selected
+            // excerpt card may look up the matching cached article or saved full text.
+            val cached = source.story.copy(
+                link = "https://example.invalid/river",
+                summary = "Community Unconfirmed",
+                content = "<h2>Community</h2><h2>Unconfirmed</h2><p>缓存里的潮汐记录。</p>",
+            )
+            session.relayTransaction(true) { replaceBody(cached) }
+            assertNull(session.shelf.value.rows.first { it.entry.id == cached.id }.entry.content)
+            assertTrue(ReaderCards.currentLines(c).single().excerpt.isEmpty())
+            val showBody = ReaderFace(enabled = true, titles = true, source = 81, excerpts = true)
+            ReaderCards.save(c, session, showBody)
+            ui.waitUntil(5_000) { ReaderCards.currentLines(c).single().excerpt == "缓存里的潮汐记录。" }
+            val cachedToken = ReaderCards.currentLines(c).single().token
+            assertEquals(cached.id, ReaderCards.claimTarget(c, cachedToken))
+            assertTrue(session.article(cached.id).entry.unread)
+            session.relayTransaction(true) {
+                replaceBody(cached.copy(content = "<h2>Community</h2><h2>Unconfirmed</h2>"))
+                cacheText(cached.id, cached.link, ReaderContent("<p>离线全文里的潮汐记录。</p>", "", emptyList(), false))
+            }
+            ui.waitUntil(5_000) { ReaderCards.currentLines(c).single().excerpt == "离线全文里的潮汐记录。" }
+            assertEquals(cachedToken, ReaderCards.currentLines(c).single().token)
+            session.clearText(cached.id)
+            ui.waitUntil(5_000) { ReaderCards.currentLines(c).single().excerpt.isEmpty() }
+            ReaderIntents.lock(source.account).withLock {
+                ReaderCards.save(c, session, showBody)
+                ReaderCards.save(c, session, showBody.copy(excerpts = false))
+            }
+            assertTrue(ReaderCards.currentLines(c).single().excerpt.isEmpty())
+            assertTrue(source.writes.isEmpty())
             val prefs = c.getSharedPreferences("rss-reader-clock", 0)
             ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30))
             assertEquals(30, prefs.getInt("minutes." + source.account, -1))
@@ -2814,7 +2887,7 @@ class RssWorkflowTest {
             ui.setContent { ChajianTheme { SourcePlanList() } }
             tap("单源刷新与提醒")
             tap("甲的周报")
-            val remove = pendingClick(ui.onNodeWithText("移除单源计划，跟随全局").performScrollTo())
+            val remove = pendingClick(ui.onNodeWithText("移除单源计划，跟随订阅维护").performScrollTo())
             val save = pendingClick(ui.onNodeWithText("保存 · ", substring = true))
             ui.runOnIdle {
                 showAccount(second, "乙的周报")
@@ -2915,6 +2988,11 @@ class RssWorkflowTest {
             val one = index.value.copy(feeds=listOf(a, b.copy(disabled=true)))
             assertEquals(listOf("81"), SourceSchedule.targets(one, false, due))
             assertEquals(listOf("all"), SourceSchedule.targets(one, true, due))
+            val both = one.copy(feeds = listOf(a, b))
+            assertEquals(listOf("81"), SourceSchedule.targets(both, true, due, setOf(82L)))
+            assertTrue(SourceSchedule.targets(one, true, due, setOf(81L)).isEmpty())
+            assertTrue(SourceSchedule.targets(both.copy(capabilities = setOf("refresh")),
+                true, due, setOf(82L)).isEmpty())
             for (blocked in listOf(one.copy(busy=true), one.copy(feedUnavailable=true),
                 one.copy(capabilities=setOf("refresh")), one.copy(feeds=emptyList())))
                 assertTrue(SourceSchedule.targets(blocked, false, due).isEmpty())
@@ -2969,7 +3047,7 @@ class RssWorkflowTest {
             listItem("城市来信")
             tap("城市来信")
             ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
-            ui.onNodeWithText("移除单源计划，跟随全局").performScrollTo().performClick()
+            ui.onNodeWithText("移除单源计划，跟随订阅维护").performScrollTo().performClick()
             ui.waitUntil(5_000) { SourceSchedule.find(c,81) == null }
             assertTrue(actions.isEmpty())
         } finally { SourceSchedule.save(c, feed, null, false, false) }
@@ -3608,7 +3686,7 @@ class RssWorkflowTest {
             awaitText("合成 GitHub 日报")
             ui.onNodeWithText("合成 GitHub 日报").performClick()
             awaitTag("brief-page")
-            awaitText("本期图文推荐")
+            awaitTag("brief-all-head")
             ui.waitUntil(8_000) {
                 val db = android.database.sqlite.SQLiteDatabase.openDatabase(
                     readerDatabase(c, source.account).path, null,
@@ -3620,7 +3698,7 @@ class RssWorkflowTest {
                     db.close()
                 }
             }
-            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            ui.onNodeWithTag("brief-name").assertTextEquals("GitHub 仓库发现").assertIsDisplayed()
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithText("🔥 最近在升温").fetchSemanticsNodes().isNotEmpty() &&
@@ -3716,16 +3794,16 @@ class RssWorkflowTest {
             ui.onNodeWithTag("interests-desk").assertIsDisplayed()
             awaitText("发现")
             ui.onNodeWithText("发现").performClick()
-            awaitText("GitHub 项目雷达")
+            awaitText("GitHub 仓库发现")
             ui.waitUntil(5_000) { ui.onAllNodesWithText("整理本机收藏").fetchSemanticsNodes().isEmpty() }
-            ui.onNodeWithText("GitHub 项目雷达").performClick()
+            ui.onNodeWithText("GitHub 仓库发现").performClick()
             awaitTag("brief-page")
-            awaitText("本期图文推荐")
-            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            awaitTag("brief-all-head")
+            ui.onNodeWithTag("brief-name").assertTextEquals("GitHub 仓库发现").assertIsDisplayed()
             ui.onNodeWithContentDescription("返回").performClick()
             awaitTag("brief-page", false)
             ReaderSchedule.changed(c, "d".repeat(64))
-            ui.onNodeWithText("GitHub 项目雷达").performClick()
+            ui.onNodeWithText("GitHub 仓库发现").performClick()
             ui.waitUntil(10_000) { fallback.get() == 1 }
             assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
         } finally {
@@ -3894,7 +3972,7 @@ class RssWorkflowTest {
         assertTrue(runCatching { local.rate(repo, 0) }.isFailure)
     }
 
-    @Test fun briefDeskUsesPicksOrderRefillUndoOriginalAndCachedMediaOnNarrowLargeText() {
+    @Test fun briefDeskKeepsEveryOriginalRowAcrossIgnoreUndoAndCachedMediaOnNarrowLargeText() {
         val account = "e".repeat(64)
         libraries.add(account)
         val vault = VaultSnapshot(c)
@@ -3926,18 +4004,7 @@ class RssWorkflowTest {
         val digest = BriefParser.parse(html, day, "narrow-brief")
         assertEquals(13, digest.items.size)
         val document = BriefDocument(account, 91L, "GitHub 项目雷达", "narrow-brief", "合成窄屏日报", day, digest)
-        val initial = planBrief(digest.items)
-        assertEquals(10, initial.picks.size)
-        assertEquals("example/hot-1", initial.picks[0].item.repo)
-        assertEquals("example/hot-2", initial.picks[1].item.repo)
-        val ignored = initial.picks[0]
-        val afterIgnore = planBrief(
-            digest.items,
-            state = BriefState().ignore(ignored.item, ignored.bucket, 1L),
-        )
-        assertEquals(10, afterIgnore.picks.size)
-        assertTrue(afterIgnore.picks.none { it.item.key == ignored.item.key })
-        assertTrue(afterIgnore.picks.any { it.item.repo == "example/china-3" })
+        val ignored = digest.items.first()
         cacheBriefImage(account, "https://images.invalid/q.png?w=640")
         cacheBriefImage(account, secondUrl)
         fun display(item: BriefItem) = if (item.kind == BriefItemKind.REPOSITORY) item.repo else item.title
@@ -3960,26 +4027,28 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(
                 ui.onAllNodesWithText("配额", substring = true).fetchSemanticsNodes().isEmpty() &&
                     ui.onAllNodesWithText("冷启动", substring = true).fetchSemanticsNodes().isEmpty() &&
                     ui.onAllNodesWithText("补齐", substring = true).fetchSemanticsNodes().isEmpty(),
             )
-            assertTrue("first screen keeps explanatory copy behind on-demand help",
-                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithText("本机精选", substring = true).assertDoesNotExist()
+            ui.onNodeWithTag("brief-all-back").assertDoesNotExist()
+            ui.onNodeWithTag("brief-quota").assertDoesNotExist()
             ui.onNodeWithTag("brief-all-head").assertExists()
-            ui.onNodeWithText("全部原刊 12 项", substring = true).assertExists()
-            ui.onNodeWithTag("brief-list").performScrollToIndex(12)
-            awaitTitle(11, "example/china-4")
-            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
-            ui.onNodeWithTag("brief-all-back").performScrollTo().performClick()
-            ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-quota").fetchSemanticsNodes().isNotEmpty() }
-            initial.picks.forEachIndexed { index, pick ->
+            ui.onNodeWithText("全部原刊 13 项", substring = true).assertExists()
+            digest.items.forEachIndexed { index, item ->
                 ui.onNodeWithTag("brief-list").performScrollToIndex(1 + index)
-                awaitTitle(index, display(pick.item))
+                awaitTitle(index, display(item))
             }
+            ui.onNodeWithTag("brief-directory").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-index").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("brief-index").performScrollToIndex(2)
+            ui.onNodeWithTag("brief-index-2").performScrollTo().performClick()
+            awaitTitle(2, "example/hot-1")
+            ui.onNodeWithTag("brief-summary-2").assertTextEquals("重复说明。")
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
             ui.waitUntil(8_000) {
@@ -3994,19 +4063,21 @@ class RssWorkflowTest {
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
-            ui.onNodeWithTag("brief-reason-0").assertExists()
+            ui.onNodeWithTag("brief-reason-0").assertDoesNotExist()
             ui.onNodeWithTag("brief-ignore-0").performScrollTo().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             assertEquals(
-                setOf(ignored.item.key),
+                setOf(ignored.key),
                 runBlocking { InterestVault(c).load().active.brief.ignored },
             )
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
-            awaitTitle(0, display(afterIgnore.picks[0].item))
+            awaitTitle(0, "example/hot-1")
             ui.onNodeWithTag("brief-title-0", useUnmergedTree = true).assertIsDisplayed()
-            ui.onNodeWithTag("brief-list").performScrollToIndex(10)
-            awaitTitle(9, display(afterIgnore.picks[9].item))
-            assertEquals("example/china-3", display(afterIgnore.picks[9].item))
+            ui.onNodeWithTag("brief-list").performScrollToIndex(3)
+            awaitTitle(2, "example/hot-1")
+            ui.onNodeWithTag("brief-summary-2").assertTextEquals("重复说明。")
+            ui.onNodeWithTag("brief-list").performScrollToIndex(13)
+            awaitTitle(12, "example/china-4")
             ui.onNodeWithTag("brief-undo").assertIsDisplayed().assertIsEnabled().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("已撤销刚才的收藏或忽略").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
@@ -4014,20 +4085,12 @@ class RssWorkflowTest {
             assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.isEmpty())
 
             ui.onNodeWithTag("brief-list").performScrollToIndex(0)
-            ui.onNodeWithTag("brief-all-open").performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
-            }
-            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
-            awaitTitle(0, "example/hot-1")
+            ui.onNodeWithText("全部原刊 13 项", substring = true).assertIsDisplayed()
+            ui.onNodeWithTag("brief-all-open").assertDoesNotExist()
             ui.onNodeWithTag("brief-list").performScrollToIndex(2)
             awaitTitle(1, "example/hot-2")
-            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
-            ui.onNodeWithTag("brief-all-back").performScrollTo().performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
-            }
-            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            ui.onNodeWithTag("brief-list").performScrollToIndex(13)
+            awaitTitle(12, "example/china-4")
         } finally {
             vault.restore()
             runBlocking { runCatching { InterestVault(c).load() } }
@@ -4059,18 +4122,10 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
-            ui.onNodeWithTag("brief-help").performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("插图沿用 RSS 阅读的图片开关", substring = true)
-                        .fetchSemanticsNodes().isNotEmpty()
-            }
-            ui.onNodeWithText("知道了").performClick()
-            ui.waitUntil(8_000) {
-                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isEmpty()
-            }
+            ui.onNodeWithTag("brief-help").assertDoesNotExist()
+            ui.onNodeWithText("只在设备上计算", substring = true).assertDoesNotExist()
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
@@ -4141,7 +4196,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4207,7 +4262,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4279,7 +4334,7 @@ class RssWorkflowTest {
             ui.onNodeWithText("合成 GitHub 日报").performClick()
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitUntil(8_000) { lastOpened() == "brief-daily" }
             ui.onNodeWithContentDescription("返回").performClick()
@@ -4287,7 +4342,7 @@ class RssWorkflowTest {
             ui.runOnIdle { start.value = ReaderStart.Resume }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             assertEquals("brief-daily", lastOpened())
         } finally {
@@ -4365,7 +4420,7 @@ class RssWorkflowTest {
                 }
                 ui.waitUntil(8_000) {
                     ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                        ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                        ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
                 }
                 ui.onNodeWithTag("brief-list").performScrollToIndex(1)
                 ui.waitUntil(8_000) {
@@ -4436,7 +4491,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4490,7 +4545,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
@@ -4545,7 +4600,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitUntil(12_000) {
                 runCatching { storedArticle(source.account, "brief-daily") }.getOrNull()
@@ -4598,7 +4653,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitForIdle()
             SystemClock.sleep(300)
@@ -4881,7 +4936,7 @@ class RssWorkflowTest {
             }
             ui.waitUntil(12_000) {
                 ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty() &&
                     opened.get() == 1
             }
             ui.waitUntil(8_000) {
@@ -4992,7 +5047,35 @@ class RssWorkflowTest {
             val fiveTokens = five.map { it.token }
             publish(rows)
             assertEquals(fiveTokens, ReaderCards.currentLines(c).map { it.token })
+            assertTrue("old title-only grants cannot reveal the body", five.all { it.excerpt.isEmpty() })
+            assertFalse(glance.getString("display_v2", "")!!.contains("合成摘要"))
 
+            glance.edit().putBoolean("excerpts.$who", true).apply()
+            publish(rows)
+            val withBody = ReaderCards.currentLines(c)
+            assertTrue(withBody.all { it.excerpt == "合成摘要" })
+            val first = withBody.first()
+            val preview = ReaderCards.preview(c, 320, 140).apply(c, android.widget.FrameLayout(c))
+            val body = preview.findViewById<TextView>(R.id.inbox_row_excerpt)
+            assertEquals(View.VISIBLE, body.visibility)
+            assertEquals("合成摘要", body.text.toString())
+            assertTrue(preview.findViewById<View>(R.id.inbox_row).hasOnClickListeners())
+            assertTrue(preview.findViewById<View>(R.id.inbox_refresh).hasOnClickListeners())
+            publish(rows, directory.fetchedAt + 60)
+            assertEquals(first.token, ReaderCards.currentLines(c).first().token)
+
+            val changed = rows[0].copy(entry = rows[0].entry.copy(
+                summary = rows[0].entry.title + " Community Unconfirmed 新的合成节选",
+            ))
+            publish(listOf(changed) + rows.drop(1))
+            assertEquals("新的合成节选", ReaderCards.currentLines(c).first().excerpt)
+            assertNull(ReaderCards.claimTarget(c, first.token))
+            glance.edit().putBoolean("excerpts.$who", false).apply()
+            publish(rows)
+            assertTrue(ReaderCards.currentLines(c).all { it.excerpt.isEmpty() })
+            assertFalse(glance.getString("display_v2", "")!!.contains("合成摘要"))
+            assertFalse(glance.getString("display_v2", "")!!.contains("新的合成节选"))
+            glance.edit().putBoolean("excerpts.$who", true).apply()
             glance.edit().putInt("limit.$who", 15).apply()
             publish(rows)
             val fifteen = ReaderCards.currentLines(c)
@@ -5018,6 +5101,7 @@ class RssWorkflowTest {
             val rendered = intent.toUri(Intent.URI_INTENT_SCHEME)
             assertFalse(rendered.contains("new-" + rows[0].entry.id))
             assertFalse(rendered.contains(rows[0].entry.title))
+            assertFalse(rendered.contains(rows[0].entry.summary))
             assertFalse(rendered.contains(who))
             assertEquals(after[0].token, ReaderCards.consumeArticle(intent))
             assertNull(ReaderCards.consumeArticle(intent))
@@ -5027,8 +5111,10 @@ class RssWorkflowTest {
             assertTrue(ReaderCards.currentLines(c).isEmpty())
             assertEquals("打开最新文章", ReaderCards.sample(c).message)
             assertNull(ReaderCards.claimTarget(c, after[0].token))
+            assertFalse(glance.getString("display_v2", "")!!.contains("合成摘要"))
             val privacyView = ReaderCards.preview(c, 320, 140)
                 .apply(c, android.widget.FrameLayout(c)) as android.view.ViewGroup
+            assertNull(privacyView.findViewById<View>(R.id.inbox_row_excerpt))
             assertEquals("打开最新文章",
                 privacyView.findViewById<android.widget.TextView>(R.id.inbox_message).text.toString())
 

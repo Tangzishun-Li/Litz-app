@@ -45,7 +45,7 @@ internal object ProcessCosts {
     }
     suspend fun read(pair: Pairing?, id: String, active: () -> Boolean): HostCosts =
         withContext(Dispatchers.IO) {
-            if (!Seoul.supports(pair)) throw PulseServiceError("请在连接设置中测试绑定状态")
+            if (!Seoul.supports(pair)) throw PulseServiceError("请在账号设置中测试绑定状态")
             val base=route(id)
             val path="/processes/"+id
             val start=android.os.SystemClock.elapsedRealtime()

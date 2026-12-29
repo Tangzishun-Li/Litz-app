@@ -267,7 +267,7 @@ private fun SearchContent(
                             if (many && !show) TextButton({ expand() }) { Text(edition.items.size.toString() + " 个版本") }
                             else {
                                 if (!track.phoneAudio && !track.onNas && doors.online) IconButton({ onlineActions(track) }) {
-                                    Glyph(Mark.SEND, Tide, 18.dp, "服务器收藏与入库")
+                                    Glyph(Mark.SEND, Tide, 18.dp, "歌单与飞牛入库")
                                 }
                                 IconButton({ expanded = track }) { Glyph(Mark.MORE, Tide, 18.dp, "歌曲详情 " + track.name) }
                             }

@@ -25,7 +25,7 @@ internal object InterestSessions {
 internal enum class Shelf(val label: String) {
     SAVED("收藏"), EXPLORE("发现"), NEWS("动态"), TIME("时光")
 }
-internal enum class Overlay { ADD, PREVIEW, FILTER, DETAILS, REPORT, SUBJECT, PROFILE }
+internal enum class Overlay { ADD, SEARCH, PREVIEW, FILTER, DETAILS, REPORT, SUBJECT, PROFILE }
 
 internal data class Gallery(
     val atlas: Atlas,
@@ -78,6 +78,8 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     var found by mutableStateOf<List<Keepsake>?>(null)
     var foundLabel by mutableStateOf("")
     var briefDocument by mutableStateOf<BriefDocument?>(null)
+    var briefPosition by mutableStateOf<Int?>(null)
+        private set
 
     init {
         scope.launch {
@@ -162,16 +164,28 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
         gallery = withContext(Dispatchers.IO) { Gallery.of(vault.load()) }
     }
 
-    fun openBrief(fallback: () -> Unit) {
+    fun openBrief(fallback: () -> Unit, preview: BriefDocument? = null, position: Int? = null) {
         if (!Part.INTERESTS.enabled(app)) return
-        start("读取本机日报缓存") {
+        start("读取原刊") {
             val document = try {
-                withContext(Dispatchers.IO) { BriefSource.latestForCurrent(app) }
+                withContext(Dispatchers.IO) {
+                    if (preview == null) BriefSource.latestForCurrent(app)
+                    else if (Part.READ_YOU.enabled(app) && BriefSource.isCurrentAccount(app, preview.account))
+                        BriefSource.loadCached(app, preview.account, preview.entryId, preview.feedId)
+                    else null
+                }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
-            if (document != null) briefDocument = document
-            else {
-                briefDocument = null
+            if (!Part.INTERESTS.enabled(app)) return@start
+            if (document != null && Part.READ_YOU.enabled(app) && BriefSource.isCurrentAccount(app, document.account)) {
+                // An edited issue must never open a different repository at the old position.
+                briefPosition = position?.takeIf { index ->
+                    val selected = preview?.digest?.items?.getOrNull(index)
+                    selected != null && selected == document.digest.items.getOrNull(index)
+                }
+                briefDocument = document
+            } else {
+                closeBrief()
                 hint("")
                 fallback()
             }
@@ -180,6 +194,7 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
 
     fun closeBrief() {
         briefDocument = null
+        briefPosition = null
     }
 
     fun adoptBrief(atlas: Atlas) {

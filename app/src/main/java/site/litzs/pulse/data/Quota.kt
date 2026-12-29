@@ -39,10 +39,45 @@ internal fun Pairing?.quotaAccount(): Pair<String, String>? =
 
 internal const val QUOTA_DOCUMENT_SOURCE = "文件导入"
 
+/** Older linked files have no membership list until the first successful refresh. */
+internal fun SettingsState.linkedQuotaRow(row: Subscription): Boolean =
+    row.source == QUOTA_DOCUMENT_SOURCE && quotaDocument.isNotBlank() &&
+        quotaDocumentRows?.contains(quotaDigest(row.id)) != false
+
+/** Null is a provider, empty is an unlinked snapshot. Neither can inherit a linked file's watches. */
+internal fun SettingsState.quotaWatchSource(row: Subscription): String? = when {
+    row.source != QUOTA_DOCUMENT_SOURCE -> null
+    linkedQuotaRow(row) -> quotaDocument
+    else -> ""
+}
+
 internal val SettingsState.quotaFailures: Set<String>
-    get() = if (quotaDocumentFailed) {
-        quotaProviderFailures + subscriptions.filter { it.source == QUOTA_DOCUMENT_SOURCE }.map { it.id }
+    get() = if (quotaDocumentFailed || quotaDocumentMissing.isNotEmpty()) {
+        quotaProviderFailures + subscriptions.filter {
+            linkedQuotaRow(it) && (quotaDocumentFailed || quotaDigest(it.id) in quotaDocumentMissing)
+        }.map { it.id }
     } else quotaProviderFailures
+
+private fun String.quotaLabel(): String = buildString {
+    for (ch in this@quotaLabel) {
+        if (ch.isISOControl() || ch in '\u2028'..'\u202e' || ch in '\u2066'..'\u2069' ||
+            ch in '\u200e'..'\u200f' || ch == '\u061c' || (isEmpty() && ch.isWhitespace())) continue
+        append(ch)
+        if (length == 48) break
+    }
+}.dropLastWhile { it.isWhitespace() || it.isHighSurrogate() }.ifBlank { "AI 账号" }
+
+/** Match the rendered label, including truncation, and keep the ordinal independent of visibility. */
+internal fun SettingsState.quotaAccountName(row: Subscription): String {
+    val label = row.name.quotaLabel()
+    val index = subscriptions.indexOfFirst { it.id == row.id }
+    if (index < 0 || subscriptions.none { it.id != row.id && it.name.quotaLabel() == label }) return label
+    val suffix = " · ${index + 1}"
+    var name = label + suffix
+    // A user-supplied name may already contain that suffix.
+    while (subscriptions.any { it.name.quotaLabel() == name }) name += suffix
+    return name
+}
 
 val quotaDateFormat: DateTimeFormatter =
     DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)

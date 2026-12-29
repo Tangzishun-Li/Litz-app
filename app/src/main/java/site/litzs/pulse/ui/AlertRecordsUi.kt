@@ -32,6 +32,7 @@ internal fun AlertRecordsPanel(
     title: String = "提醒记录",
     testTag: String = "alert-records",
     initiallyOpen: Boolean = false,
+    showExplanations: Boolean = true,
 ) {
     var open by rememberSaveable { mutableStateOf(initiallyOpen) }
     BackHandler(enabled = open) { open = false }
@@ -39,7 +40,7 @@ internal fun AlertRecordsPanel(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Strong(title, 16, Tide)
-                Small("只记录实际处理结果；未显示的不猜测", lines = 2)
+                if (showExplanations) Small("只记录实际处理结果；未显示的不猜测", lines = 2)
             }
             TextButton(
                 { open = !open },
@@ -49,14 +50,17 @@ internal fun AlertRecordsPanel(
             }
         }
         if (open) {
-            Spacer(Modifier.height(6.dp))
-            Small(
-                "记录来自实际同步/抓取数据与系统通知调用结果。已提交系统通知只说明系统接受了调用，不代表用户已经看到；是否显示、折叠或出声由系统与用户决定。",
-                lines = 6,
-            )
+            if (showExplanations) {
+                Spacer(Modifier.height(6.dp))
+                Small(
+                    "记录来自实际同步/抓取数据与系统通知调用结果。已提交系统通知只说明系统接受了调用，不代表用户已经看到；是否显示、折叠或出声由系统与用户决定。",
+                    lines = 6,
+                )
+            }
             if (records.isEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                Small("暂无提醒记录。升级前的提醒不补记，无法确认的内容不会猜测。", lines = 4)
+                Small(if (showExplanations) "暂无提醒记录。升级前的提醒不补记，无法确认的内容不会猜测。"
+                    else "暂无提醒记录", lines = 4)
             } else {
                 records.forEachIndexed { index, record ->
                     Column(
@@ -74,8 +78,9 @@ internal fun AlertRecordsPanel(
                             }
                         }
                         Small(timing, lines = 3)
-                        Small("原因：" + record.reasonText(), lines = 6)
-                        Small(alertVisibilityText(), lines = 2)
+                        val reason = if (showExplanations) record.reasonText() else record.detail.trim()
+                        if (reason.isNotEmpty()) Small("原因：" + reason, lines = 6)
+                        if (showExplanations) Small(alertVisibilityText(), lines = 2)
                     }
                 }
                 TextButton({ open = false }, Modifier.testTag(testTag + "-close")) {

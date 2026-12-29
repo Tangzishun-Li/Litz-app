@@ -39,10 +39,10 @@ internal data class QuotaAlertScan(
     val measured: Set<String>,
 )
 
-private fun quotaDigest(raw: String): String =
+internal fun quotaDigest(raw: String): String =
     MessageDigest.getInstance("SHA-256")
         .digest(raw.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+        .toHexString()
 
 internal fun quotaAlertAccountKey(
     pairingUrl: String?,
@@ -57,6 +57,14 @@ internal fun quotaAlertAccountKey(
 
 internal fun quotaAlertSubscriptionHash(id: String, generation: Long = 0L): String =
     quotaDigest("sub\n$id\n$generation")
+
+/** A transient read has no persistent URI. Each explicit import still has a distinct lifetime. */
+internal fun quotaWatchKey(
+    account: String, id: String, generation: Long, document: String?, documentEpoch: Long,
+): String {
+    val origin = if (document != null) "file\n$documentEpoch\n$document" else "app"
+    return quotaDigest("$account\n${quotaAlertSubscriptionHash(id, generation)}\n$origin")
+}
 
 internal fun quotaAlertWindowKey(
     subscriptionId: String,

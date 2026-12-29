@@ -246,12 +246,12 @@ class PlayerJourneyTest {
         ui.runOnIdle { LitzPlayer.adopt(c, d) }
         ui.onNodeWithTag("open-player").performClick()
         waitTag("player-cover")
-        fun select(label: String) {
+        fun select(choice: SemanticsMatcher) {
             ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
-            ui.waitUntil(10_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithText(label).performClick()
+            ui.waitUntil(10_000) { ui.onAllNodes(choice).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(choice).performClick()
         }
-        select("资料匹配")
+        select(hasContentDescription("比较版本"))
         ui.onNodeWithText("保留位置").assertIsDisplayed()
         ui.runOnIdle { LitzPlayer.seek(c, 119_500L) }
         ui.onNodeWithText("保留位置").assertIsNotEnabled()
@@ -271,7 +271,7 @@ class PlayerJourneyTest {
         assertEquals(live.currentId, restored.currentId)
         assertEquals(live.position, restored.position)
         assertEquals(live.shuffled, restored.shuffled)
-        select("核对版本")
+        select(hasText("核对版本"))
         ui.onNodeWithText("保留位置").assertDoesNotExist()
         ui.onNodeWithText("从头替换").performClick()
         assertEquals(0L, LitzPlayer.state.value.position)
@@ -300,11 +300,10 @@ class PlayerJourneyTest {
             waitTag("player-cover")
             fun switchTo(target: Track, playing: Boolean) {
                 ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
-                ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
+                ui.waitUntil(10_000) { ui.onAllNodesWithText("续播").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText("可选版本  1").assertIsDisplayed()
-                ui.onNodeWithText("资料匹配").performClick()
                 val before = LitzPlayer.state.value
-                ui.onNodeWithText("保留位置").assertIsEnabled().performClick()
+                ui.onNodeWithText("续播").assertIsEnabled().performClick()
                 until("replacement reaches the decoder with the original play intent") {
                     val live = LitzPlayer.state.value
                     live.track?.key == target.key && live.playing == playing &&
@@ -365,6 +364,9 @@ class PlayerJourneyTest {
         assertEquals(d.currentId, LitzPlayer.state.value.currentId)
         ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
         ui.onNodeWithContentDescription("播放选项").performClick()
+        waitTag("player-actions")
+        ui.onNodeWithTag("player-favorite-note").assertDoesNotExist()
+        ui.onNodeWithText("写入位置", substring = true).assertDoesNotExist()
         ui.onNodeWithText("定时停止").performClick()
         ui.onNodeWithText("播完这首暂停").performClick()
         until("sleep at the end of the item") { LitzPlayer.state.value.stopAfter }
@@ -665,20 +667,38 @@ class PlayerJourneyTest {
         until("the slider commits on release") { LitzPlayer.state.value.position in 45_000L..85_000L }
         assertFalse(LitzPlayer.state.value.playing)
         assertNull(LitzPlayer.service)
-        ui.onNodeWithContentDescription("喜欢").performClick()
-        ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
-        ui.onNodeWithTag("player-cover").assertIsDisplayed().performTouchInput { swipeLeft() }
-        until("left plays the next track") {
-            LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
+        fun localSong(track: Track, liked: Boolean) {
+            ui.waitUntil(8_000) {
+                ui.onAllNodes(hasTestTag("player-song-details") and hasText(track.name)).fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithTag("player-song-details").assertIsDisplayed().assertTextContains(track.name)
+            listOf("喜欢", "取消喜欢", "去网易云收藏", "已在网易云收藏").forEach {
+                ui.onNodeWithContentDescription(it).assertDoesNotExist()
+            }
+            assertEquals(liked, runBlocking { ListeningLibrary.lookup(c, track.key)?.liked })
         }
-        val service = requireNotNull(LitzPlayer.service)
-        ui.onNodeWithContentDescription("喜欢").assertExists()
-        ui.onNodeWithTag("player-cover").performTouchInput { swipeRight() }
-        until("right returns to previous track") {
-            LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[1] }
+        val oldLikes = runBlocking { songs.map { requireNotNull(ListeningLibrary.lookup(c, it.key)).liked } }
+        val service = try {
+            runBlocking {
+                ListeningLibrary.like(c, songs[1], true)
+                ListeningLibrary.like(c, songs[2], false)
+            }
+            localSong(songs[1], true)
+            ui.onNodeWithTag("player-cover").assertIsDisplayed().performTouchInput { swipeLeft() }
+            until("left plays the next track") {
+                LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
+            }
+            val playing = requireNotNull(LitzPlayer.service)
+            localSong(songs[2], false)
+            ui.onNodeWithTag("player-cover").performTouchInput { swipeRight() }
+            until("right returns to previous track") {
+                LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[1] }
+            }
+            localSong(songs[1], true)
+            playing
+        } finally {
+            runBlocking { for (i in 1..2) ListeningLibrary.like(c, songs[i], oldLikes[i]) }
         }
-        ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("收起播放器").performClick()
         waitTag("player-stage", false)
         ui.onNodeWithTag("dock-LIBRARY").assertTextContains("工具组").performClick()

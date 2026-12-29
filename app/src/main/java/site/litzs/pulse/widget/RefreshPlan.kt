@@ -3,20 +3,14 @@ package site.litzs.pulse.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
-import androidx.compose.foundation.*
+import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clip
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import site.litzs.pulse.ui.*
-import kotlin.math.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -29,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.ReaderSchedule
 
 internal enum class RefreshPlan(val title: String, val work: String, val part: Part) {
     DEVICES("设备监控", "devices_widget_refresh", Part.DEVICES),
@@ -50,15 +45,53 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
     fun detached(ctx: Context) = if (this == RSS) rssOption(ctx, "background")
         else ctx.getSharedPreferences("refresh", 0).getBoolean("background-" + name, false)
 
-    fun save(ctx: Context, rule: Schedule, background: Boolean, grab: Boolean = false) {
+    // Old releases only wrote a clock on an explicit save. A saved manual choice
+    // and a saved value equal to today's default are both deliberate exceptions.
+    fun independent(ctx: Context): Boolean {
+        val prefs = ctx.getSharedPreferences("refresh", 0)
+        if (this == RSS && rssOption(ctx, "grab")) return true
+        if (!prefs.contains("own-$name"))
+            return prefs.contains(name) || prefs.contains("clock-$name") || detached(ctx)
+        if (prefs.getBoolean("own-$name", true)) return true
+        // A downgrade can change the effective values without touching our marker.
+        return prefs.getString("inherited-clock-$name", null) != clock(ctx).encode() ||
+            prefs.getBoolean("inherited-background-$name", false) != detached(ctx)
+    }
+
+    private fun write(
+        edit: SharedPreferences.Editor, rule: Schedule, background: Boolean, grab: Boolean, own: Boolean,
+    ) {
         require(!rule.live || this == DEVICES || this == RSS)
         val fetch = this == RSS && !rule.manual && grab
-        val e = ctx.getSharedPreferences("refresh", 0).edit().putInt(name, rule.minutes)
-            .putString("clock-" + name, rule.encode())
-        if (this == RSS) e.putBoolean("rss_background", !rule.manual && (background || fetch))
+        edit.putInt(name, rule.minutes).putString("clock-$name", rule.encode()).putBoolean("own-$name", own)
+        if (own) edit.remove("inherited-clock-$name").remove("inherited-background-$name")
+        else edit.putString("inherited-clock-$name", rule.encode())
+            .putBoolean("inherited-background-$name", !rule.manual && background)
+        if (this == RSS) edit.putBoolean("rss_background", !rule.manual && (background || fetch))
             .putBoolean("rss_grab", fetch)
-        else e.putBoolean("background-" + name, !rule.manual && background)
-        e.apply()
+        else edit.putBoolean("background-$name", !rule.manual && background)
+    }
+
+    fun save(ctx: Context, rule: Schedule, background: Boolean, grab: Boolean = false, own: Boolean = true) {
+        val edit = ctx.getSharedPreferences("refresh", 0).edit()
+        write(edit, rule, background, grab, own)
+        edit.apply()
+        schedule(ctx, true)
+        changed.update { it + 1 }
+    }
+
+    fun followGlobal(ctx: Context) {
+        val minutes = globalMinutes(ctx)
+        if (minutes != null) {
+            save(ctx, Schedule(minutes), globalBackground(ctx), own = false)
+            return
+        }
+        // Before the first global edit restore the original per-module defaults.
+        val edit = ctx.getSharedPreferences("refresh", 0).edit()
+            .remove(name).remove("clock-$name").remove("own-$name").remove("background-$name")
+            .remove("inherited-clock-$name").remove("inherited-background-$name")
+        if (this == RSS) edit.remove("rss_background").remove("rss_grab")
+        edit.apply()
         schedule(ctx, true)
         changed.update { it + 1 }
     }
@@ -152,8 +185,33 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
     }
 
     companion object {
-        val changed=MutableStateFlow(0L)
+        val changed = MutableStateFlow(0L)
         val choices = listOf(0, 15, 30, 60, 120, 360, 720, 1440)
+
+        fun globalMinutes(c: Context) = c.getSharedPreferences("refresh", 0)
+            .getInt("global-minutes", -1).takeIf { it == 0 || it in 15..10080 }
+
+        fun globalBackground(c: Context) = c.getSharedPreferences("refresh", 0)
+            .getBoolean("global-background", false)
+
+        // Keep the old effective values in the same transaction so an older app
+        // can still understand every affected clock. This grants no RSS writes.
+        fun saveGlobal(
+            c: Context, minutes: Int, background: Boolean, readerOwner: String?, readerRevision: Long,
+        ) {
+            val rule = Schedule(minutes)
+            val targets = entries.filterNot { it.independent(c) }
+            val edit = c.getSharedPreferences("refresh", 0).edit()
+                .putInt("global-minutes", minutes).putBoolean("global-background", background && !rule.manual)
+            targets.forEach { it.write(edit, rule, background, grab = false, own = false) }
+            edit.apply()
+            targets.forEach { it.schedule(c, replace = true) }
+            if (readerOwner != null) synchronized(RssRequests) {
+                if (readerRevision == ReaderSchedule.accountsChanged.value && Part.READ_YOU.enabled(c))
+                    ReaderSchedule.followGlobal(c, minutes, readerOwner)
+            }
+            changed.update { it + 1 }
+        }
     }
 }
 
@@ -283,37 +341,34 @@ internal fun interval(n: Int) =
 
 @Composable
 internal fun RefreshSettings() {
-    val ctx = LocalContext.current
-    var choosing by remember { mutableStateOf<RefreshPlan?>(null) }
+    val c = LocalContext.current
+    var choosing by rememberSaveable { mutableStateOf<RefreshPlan?>(null) }
+    var showGlobal by rememberSaveable { mutableStateOf(false) }
     val revision by RefreshPlan.changed.collectAsState()
-    Surface(color = site.litzs.pulse.ui.Panel, shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Text("自动刷新", style = MaterialTheme.typography.titleMedium)
-            RefreshPlan.entries
-                .filter { it.part in LocalParts.current }
-                .forEach { plan ->
-                    val current = remember(plan, revision) { plan.clock(ctx) }
-                    TextButton(
-                        onClick = { choosing = plan },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(0.dp),
-                    ) {
-                        Text(plan.title, maxLines = 1)
-                        Spacer(Modifier.width(12.dp))
-                        Text(current.caption(), Modifier.weight(1f),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                        Spacer(Modifier.width(6.dp))
-                        Glyph(Mark.NEXT, Quiet, 15.dp)
-                    }
+    val active = LocalParts.current
+    val plans = RefreshPlan.entries.filter { it.part in active }
+    val minutes = remember(revision) { RefreshPlan.globalMinutes(c) }
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Section("自动刷新")
+        PanelBox(pad = 4) {
+            SettingRow(Mark.CLOCK, "全局计划", minutes?.let(::interval) ?: "按模块默认") { showGlobal = true }
+            for (plan in plans) {
+                val current = remember(plan, revision) { plan.clock(c) }
+                val own = remember(plan, revision) { plan.independent(c) }
+                HorizontalDivider(Modifier.padding(start = 58.dp, end = 12.dp), color = Line)
+                val value = when {
+                    !own && minutes != null -> "跟随全局"
+                    current.live -> "查看时每 ${current.seconds} 秒"
+                    else -> current.caption()
                 }
-            Text(
-                "支持自定间隔、每周定时和仅手动。RSS 可为单个订阅设置优先级，节点到期提醒可另选时刻。",
-                style = MaterialTheme.typography.bodySmall,
-            )
+                SettingRow(plan.part.mark, plan.title, value) { choosing = plan }
+            }
         }
     }
-    choosing?.let { plan -> PlanEditor(plan) { choosing = null } }
+    if (showGlobal) GlobalPlanEditor { showGlobal = false }
+    choosing?.takeIf { it in plans }?.let { plan -> PlanEditor(plan) { choosing = null } }
 }
+
 // Separate reading the service status from asking the server to fetch the feeds.
 @Composable
 internal fun RssPlanRow(){
@@ -322,9 +377,9 @@ internal fun RssPlanRow(){
     val p=RefreshPlan.RSS
     val rule=remember(revision){p.clock(c)}
     var open by remember {mutableStateOf(false)}
-    val explain=if(rule.manual)"仅手动 · 单源计划单独生效" else if(p.rssOption(c,"grab"))"含抓取全部订阅" else "读取状态与未读统计"
-    if (rule.fixed || rule.caption().length > 9)
-        Shortcut(Mark.CLOCK,"刷新计划",rule.caption() + "  ·  " + explain,Tide,SoftSea){open=true}
-    else Shortcut(Mark.CLOCK,"刷新计划",explain,Tide,SoftSea,rule.caption()){open=true}
-    if(open)PlanEditor(p){open=false}
+    val value = if (rule.live) "查看时每 ${rule.seconds} 秒" else rule.caption()
+    PanelBox(pad = 4) {
+        SettingRow(Mark.CLOCK, "刷新计划", value) { open = true }
+    }
+    if (open) PlanEditor(p) { open = false }
 }

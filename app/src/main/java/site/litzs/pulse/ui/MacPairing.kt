@@ -43,7 +43,7 @@ internal fun MacPairingEntry(settings: SettingsState) {
     var open by remember(link) { mutableStateOf(false) }
     Shortcut(
         Mark.PC, "连接 Mac 或 Windows",
-        if (link == null) "先在连接设置中配对" else "选择电脑能读取的内容，或仅申请书籍",
+        if (link == null) "先在账号设置中配对" else "选择电脑能读取的内容，或仅申请书籍",
         Tide, SoftSea,
     ) { open = true }
     if (open) MacPairingDialog(link, { open = false })
@@ -354,7 +354,7 @@ internal fun MacPairingDialog(
                     TextButton(onClick = close) { Text("完成") }
                 }
                 if (link == null) {
-                    Text("先在连接设置中配对这部手机，再为电脑生成一次性配对码。", color = Print)
+                    Text("先在账号设置中配对这部手机，再为电脑生成一次性配对码。", color = Print)
                 } else {
                     Text("每台电脑的权限单独保存，撤销只影响指定设备。核对下方选项后，点生成配对码才会签发。",
                         color = Quiet)

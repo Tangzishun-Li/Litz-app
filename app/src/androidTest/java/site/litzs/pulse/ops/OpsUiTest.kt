@@ -179,10 +179,10 @@ class OpsUiTest {
         reveal(hasText("巡检与备份"))
         ui.onNodeWithText("巡检与备份").assertIsDisplayed()
         ready(hasTestTag("ops-summary-card"))
-        assertTrue(
-            "cached summary marker missing",
-            ui.onAllNodesWithText("当前显示本机缓存摘要", substring = true).fetchSemanticsNodes().isNotEmpty(),
-        )
+        ui.onNode(
+            hasText("本机缓存 · 采样 " + opsTime(report.checked)) and hasAnyAncestor(hasTestTag("ops-summary-card")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
         galleryShot("ops-overview.png")
         reveal(hasText("主机健康"))
         ui.onNodeWithText("主机健康").assertIsDisplayed()
@@ -240,6 +240,11 @@ class OpsUiTest {
             "empty book archive state missing",
             ui.onAllNodesWithText("尚无归档").fetchSemanticsNodes().isNotEmpty(),
         )
+        val book = hasAnyAncestor(hasTestTag("ops-backup-seoul-library-book"))
+        assertEquals(
+            "empty book must not inherit any backup or drill timestamps",
+            5, ui.onAllNodes(hasText("未记录") and book, useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
         reveal(hasTestTag("ops-backup-seoul-conf-daily"))
         ui.onNodeWithTag("ops-backup-seoul-conf-daily").assertIsDisplayed()
         listOf("采集", "上传", "存在核对", "完整解密", "实际演练").forEach { label ->
@@ -248,9 +253,10 @@ class OpsUiTest {
                 ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty(),
             )
         }
-        assertTrue(
-            "backup missing-value text absent",
-            ui.onAllNodesWithText("未记录").fetchSemanticsNodes().isNotEmpty(),
+        val config = hasAnyAncestor(hasTestTag("ops-backup-seoul-conf-daily"))
+        assertEquals(
+            "only collection predates this sample",
+            4, ui.onAllNodes(hasText("晚于巡检") and config, useUnmergedTree = true).fetchSemanticsNodes().size,
         )
         galleryShot("ops-backup.png")
         reveal(hasText("最近恢复演练"))

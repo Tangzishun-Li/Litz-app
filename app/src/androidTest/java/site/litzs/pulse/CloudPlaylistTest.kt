@@ -1,8 +1,16 @@
 package site.litzs.pulse
 
+import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Bitmap
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -338,9 +346,12 @@ class CloudPlaylistTest {
     }
 
     @Test fun exactProviderIdentityAndVerifiedNasCopiesOnlyUseOneRedHeart() {
-        val first = item(944, "归途")
-        val id = first.getString("key")
-        val track = Track.parse(single(944, "归途")).single()
+        fun songKey(n: Int) = site.litzs.pulse.reader.digest("song|netease|" + n).take(24)
+        fun songPage(n: Int) = single(n, "归途").also {
+            it.getJSONArray("items").getJSONObject(0).put("key", songKey(n))
+        }
+        val id = songKey(944)
+        val track = Track.parse(songPage(944)).single()
         val copy = track.copy(source = "飞牛", key = "nas-copy", document = "litz-nas:room:01")
         assertEquals(id, track.cloudSongKey(emptyMap()))
         assertNull(track.copy(source = "qq").cloudSongKey(emptyMap()))
@@ -349,51 +360,95 @@ class CloudPlaylistTest {
         assertNull(copy.cloudSongKey(mapOf(id to copy.key, "f".repeat(24) to copy.key)))
         val generation = "b".repeat(32)
         val card = item(801, "", "playlist").getString("key")
+        val other = songKey(945)
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val opened = CopyOnWriteArrayList<String>()
+        val remote = AtomicReference(944)
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this)
+        }
+        ui.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        // Intercept the actual intent locally. No browser or provider app is launched.
+        val context = object : ContextWrapper(c) {
+            override fun startActivity(intent: Intent) {
+                assertEquals(Intent.ACTION_VIEW, intent.action)
+                opened.add(requireNotNull(intent.dataString))
+            }
+        }
         val api = AccountLibrary({ request ->
             when (request.getString("op")) {
                 "lists" -> catalog(generation).put("heartKey", card)
                 "open" -> {
                     check(request.getString("key") == card)
-                    single(944, "归途").put("scope", generation)
+                    songPage(remote.get()).put("scope", generation)
+                }
+                "song" -> {
+                    assertEquals(generation, request.getString("scope"))
+                    val key = request.getString("key")
+                    val number = when (key) {
+                        id -> "944"
+                        other -> "945"
+                        else -> error("wrong song")
+                    }
+                    JSONObject().put("scope", generation).put("key", key).put("songId", number)
                 }
                 else -> error("unexpected request")
             }
         }, { _, _ -> error("read only") })
         val selected = androidx.compose.runtime.mutableStateOf(track)
         var panelClosed = false
-        ui.setContent { ChajianTheme {
-            val favorite = rememberCloudFavorite(null, selected.value, api)
-            androidx.compose.foundation.layout.Column {
-                androidx.compose.material3.Button(favorite::toggle, enabled = favorite.enabled) {
-                    androidx.compose.material3.Text(favorite.action)
+        ui.setContent {
+            CompositionLocalProvider(LocalContext provides context, LocalLifecycleOwner provides owner) {
+                ChajianTheme {
+                    val favorite = rememberCloudFavorite(null, selected.value, api)
+                    androidx.compose.foundation.layout.Column {
+                        PlayerFavoriteButton(favorite)
+                        PlayerFavoriteButton(favorite) { panelClosed = true }
+                    }
                 }
-                PlayerFavoriteButton(favorite)
-                PlayerFavoriteButton(favorite) { panelClosed = true }
             }
-        } }
-        ui.waitUntil(8000) { ui.onAllNodesWithText("已在网易云红心").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("已在网易云红心").performClick()
-        val hearts = ui.onAllNodesWithContentDescription("已在网易云红心")
+        }
+        val hearts = ui.onAllNodesWithContentDescription("已在网易云收藏")
+        ui.waitUntil(8000) { hearts.fetchSemanticsNodes().size == 2 }
         hearts.assertCountEquals(2)
+        assertTrue(opened.isEmpty())
         hearts[0].assertIsEnabled().performClick()
+        ui.waitUntil(8000) { opened.size == 1 }
         ui.runOnIdle { assertFalse(panelClosed) }
         hearts[1].assertIsEnabled().performClick()
+        ui.waitUntil(8000) { opened.size == 2 }
         ui.runOnIdle { assertTrue(panelClosed) }
-        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals(List(2) { "https://music.163.com/song?id=944" }, opened.toList())
         assertFalse(runBlocking { ListeningLibrary.lookup(c, id)?.liked == true })
-        ui.runOnIdle { selected.value = track.copy(key = item(945, "").getString("key")) }
-        ui.waitUntil(8000) { ui.onAllNodesWithText("加入本机收藏").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("已在网易云红心").assertDoesNotExist()
-        ui.onNodeWithContentDescription("已在网易云红心").assertDoesNotExist()
-        ui.waitUntil(8000) {
-            ui.onAllNodes(hasContentDescription("喜欢") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        ui.runOnIdle { selected.value = track.copy(key = other) }
+        val unliked = ui.onAllNodesWithContentDescription("去网易云收藏")
+        ui.waitUntil(8000) { unliked.fetchSemanticsNodes().size == 2 }
+        hearts.assertCountEquals(0)
+        unliked[0].assertIsEnabled().performClick()
+        ui.waitUntil(8000) { opened.size == 3 }
+        assertEquals("https://music.163.com/song?id=945", opened.last())
+        unliked[1].assertIsEnabled()
+        assertFalse(runBlocking { ListeningLibrary.lookup(c, other)?.liked == true })
+        assertEquals(setOf(id), api.cache.hearts.value)
+        ui.runOnIdle {
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            remote.set(945)
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
         }
-        ui.onNodeWithContentDescription("喜欢").assertIsEnabled()
-        ui.onNodeWithContentDescription("加入本机收藏").assertIsEnabled()
+        ui.waitUntil(8000) { api.cache.hearts.value == setOf(other) && hearts.fetchSemanticsNodes().size == 2 }
+        unliked.assertCountEquals(0)
+        assertFalse(runBlocking { ListeningLibrary.lookup(c, other)?.liked == true })
+        ui.runOnIdle { selected.value = track.copy(source = "qq") }
+        unliked.assertCountEquals(0)
+        hearts.assertCountEquals(0)
+        ui.onNodeWithContentDescription("喜欢").assertDoesNotExist()
+        ui.onNodeWithContentDescription("加入本机收藏").assertDoesNotExist()
+        assertEquals(3, opened.size)
     }
 
     @Test fun cloudHeartsShowInOtherListsAndRefreshDoesNotRedirectAMultiSelection() {
-        val cards = catalog()
+        val generation = "b".repeat(32)
+        val cards = catalog(generation)
         val heart = cards.getJSONArray("items").getJSONObject(0).getString("key")
         val selected = CopyOnWriteArrayList<String>()
         val refreshed = CompletableDeferred<Unit>()
@@ -401,23 +456,33 @@ class CloudPlaylistTest {
         val api = AccountLibrary({ request ->
             when (request.getString("op")) {
                 "lists" -> cards
-                "open" -> if (request.getString("key") == heart) single(177, "河岸")
-                    else if (count.incrementAndGet() == 1) single(177, "河岸")
+                "open" -> {
+                    val row = if (request.getString("key") == heart || count.incrementAndGet() == 1)
+                        single(177, "河岸")
                     else single(178, "长桥").also { refreshed.complete(Unit) }
+                    row.put("scope", generation)
+                }
                 else -> error("unexpected request")
             }
-        }, { action, keys -> check(action == "save"); selected.addAll(keys); keys.size })
+        }, { action, keys -> assertEquals("queue", action); selected.addAll(keys); keys.size })
         ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
         ui.waitUntil(8000) { ui.onAllNodesWithText("窗外").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("窗外").performClick()
-        ui.waitUntil(8000) { ui.onAllNodesWithContentDescription("已在网易云红心 河岸").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(8000) { ui.onAllNodesWithContentDescription("已在网易云收藏 河岸").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("已在网易云收藏 河岸").assertIsDisplayed().assertIsEnabled()
         ui.onNodeWithContentDescription("加入本机收藏 河岸").assertDoesNotExist()
+        ui.onNodeWithText("写入位置", substring = true).assertDoesNotExist()
         ui.onNodeWithContentDescription("多选歌曲").performClick()
         ui.onNodeWithText("河岸").performClick()
         ui.onNodeWithContentDescription("刷新歌单曲目").performClick()
         ui.waitUntil(8000) { refreshed.isCompleted && api.cache.hearts.value.isNotEmpty() }
         ui.onNodeWithText("河岸").assertIsDisplayed()
-        ui.onNodeWithContentDescription("服务器收藏所选").assertIsEnabled().performClick()
+        ui.onNodeWithContentDescription("服务器收藏所选").assertDoesNotExist()
+        ui.onNodeWithText("交给飞牛").assertIsEnabled().performClick()
+        ui.waitUntil(8000) { ui.onAllNodes(hasText("加入队列") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("河岸 · 海岸乐队").assertExists()
+        assertTrue(selected.isEmpty())
+        ui.onNodeWithText("加入队列").performClick()
         ui.waitUntil(8000) { selected.isNotEmpty() }
         assertEquals(listOf(item(177, "").getString("key")), selected.toList())
         ui.onNodeWithContentDescription("完成多选").performClick()
@@ -440,7 +505,8 @@ class CloudPlaylistTest {
         ui.onNodeWithText("树梢的风").assertIsDisplayed()
         ui.onNodeWithContentDescription("搜索公开歌单").assertHasClickAction()
         ui.runOnIdle { settings.value = SettingsState() }
-        ui.waitUntil(12_000) { ui.onAllNodesWithText("查看本机收藏").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(12_000) { ui.onAllNodesWithText("请先连接音乐服务并授权网易云").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("查看本机收藏").assertDoesNotExist()
         ui.onNodeWithText("树梢的风").assertDoesNotExist()
         assertEquals(1, reads.get())
     }
@@ -467,16 +533,22 @@ class CloudPlaylistTest {
             ui.waitUntil(12_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(title).assertIsDisplayed()
         }
-        shown("我喜欢的音乐")
-        assertTrue(ui.onNodeWithText("我喜欢的音乐").fetchSemanticsNode().boundsInRoot.top <
+        shown("网易云收藏")
+        assertTrue(ui.onNodeWithText("网易云收藏").fetchSemanticsNode().boundsInRoot.top <
             ui.onNodeWithText("公路傍晚").fetchSemanticsNode().boundsInRoot.top)
         frame("collections")
-        ui.onNodeWithContentDescription("收藏歌单 我喜欢的音乐").performClick()
-        shown("已加入服务器收藏")
+        ui.onNodeWithContentDescription("收藏歌单", substring = true).assertDoesNotExist()
         ui.onNodeWithText("账号授权").assertIsEnabled()
-        assertEquals(listOf("save" to listOf(liked.getString("key"))),writes.toList())
-        ui.onNodeWithText("我喜欢的音乐").performClick()
+        assertTrue(writes.isEmpty())
+        ui.onNodeWithText("网易云收藏").performClick()
         shown("橘子汽水")
+        ui.onNodeWithText("网易云收藏").assertIsDisplayed()
+        ui.onNodeWithText("写入位置", substring = true).assertDoesNotExist()
+        ui.onNodeWithContentDescription("操作 橘子汽水").performClick()
+        ui.onNodeWithText("添加到 Litz 歌单").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("加入服务器收藏").assertDoesNotExist()
+        ui.onNodeWithText("移出本机收藏").assertDoesNotExist()
+        ui.onNodeWithContentDescription("关闭面板").performClick()
         frame("songs")
         ui.onNodeWithTag("cloud-play").performClick()
         assertEquals(listOf("雨后","橘子汽水","天台"),played.get().map { it.name })
@@ -485,15 +557,19 @@ class CloudPlaylistTest {
         ui.onNodeWithText("交给飞牛").assertIsEnabled().performClick()
         shown("取消")
         ui.onNodeWithText("取消").performClick()
-        assertEquals(1,writes.size)
+        assertTrue(writes.isEmpty())
         ui.onNodeWithText("交给飞牛").performClick()
         shown("加入队列")
         ui.waitUntil(5000) {
             ui.onAllNodes(hasText("加入队列") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithText("加入队列").performClick()
-        ui.waitUntil(5000) { writes.size == 2 }
-        assertEquals("queue" to listOf(tracks.getJSONObject(1).getString("key")), writes.last())
+        ui.waitUntil(5000) { writes.size == 1 }
+        assertEquals("queue" to listOf(tracks.getJSONObject(1).getString("key")), writes.single())
+        ui.onNodeWithContentDescription("完成多选").performClick()
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        shown("公路傍晚")
+        ui.onNode(hasText("网易云收藏") and hasAnyAncestor(hasTestTag("cloud-cards"))).assertIsDisplayed()
     }
 
     @Test fun manualQueueQualityOptionsSubmitChosenTierAndShowUnavailableReasons() {
@@ -525,8 +601,8 @@ class CloudPlaylistTest {
                 keys.size
             })
         ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("我喜欢的音乐").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("我喜欢的音乐").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("网易云收藏").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("网易云收藏").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("橘子汽水").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("多选歌曲").performClick()
         ui.onNodeWithText("橘子汽水").performClick()
@@ -1017,7 +1093,7 @@ class CloudPlaylistTest {
         ui.waitUntil(12_000) { ui.onAllNodesWithText("春日喜欢的音乐").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("未能唯一识别红心歌单，请按原名选择").assertExists()
         ui.onNodeWithText("夏日喜欢的音乐").assertIsDisplayed()
-        ui.onNode(hasText("我喜欢的音乐") and hasAnyAncestor(hasTestTag("cloud-cards"))).assertDoesNotExist()
+        ui.onNode(hasText("网易云收藏") and hasAnyAncestor(hasTestTag("cloud-cards"))).assertDoesNotExist()
         assertEquals(listOf("lists"), calls.toList())
         ui.onNodeWithText("春日喜欢的音乐").performClick()
         ui.waitUntil(12_000) { ui.onAllNodesWithText("曲目 1").fetchSemanticsNodes().isNotEmpty() }
@@ -1041,8 +1117,10 @@ class CloudPlaylistTest {
         }, { op, keys -> check(op == "queue"); writes.add(keys); keys.size })
         val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
         ui.setContent { ChajianTheme { MusicDesk(paired, false, account = client) } }
-        ui.onNodeWithText("我喜欢的音乐").performClick()
+        ui.onNodeWithTag("cloud-heart").assertTextContains("网易云收藏").performClick()
         ui.waitUntil(8000) { ui.onAllNodesWithText("银色电台").fetchSemanticsNodes().size == 2 }
+        ui.onNode(hasText("网易云收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        ui.onNodeWithTag("cloud-cards").assertDoesNotExist()
         ui.onNodeWithContentDescription("多选歌曲").performClick()
         ui.onNodeWithText("全选结果").performClick()
         ui.onNodeWithText("交给飞牛").performClick()
@@ -1056,6 +1134,12 @@ class CloudPlaylistTest {
         ui.onNodeWithText("加入队列").assertDoesNotExist()
         ui.onNodeWithText("取消").performClick()
         assertEquals(1, writes.size)
+        ui.onNodeWithContentDescription("完成多选").performClick()
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        ui.waitUntil(8000) { ui.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("cloud-cards").assertDoesNotExist()
+        ui.onNodeWithTag("music-tab-0").assertIsSelected()
+        ui.onNodeWithTag("cloud-heart").assertIsDisplayed().assertTextContains("网易云收藏")
     }
 
     @Test fun automaticFollowRequiresConsentAndManualHistoryStillNeedsASelection() {
@@ -1105,7 +1189,7 @@ class CloudPlaylistTest {
             if (scroll) node.performScrollTo()
             node.performClick()
         }
-        tap("我喜欢的音乐")
+        tap("网易云收藏")
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("playlist-follow").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("playlist-follow").performClick()
         tap("收起")
@@ -1219,48 +1303,23 @@ class CloudPlaylistTest {
         assertTrue(requests.isNotEmpty() && requests.all { it == "state" })
     }
 
-    @Test fun b2FavoriteNotesExplainWriteTargetOfflineRetryAndSourceIsolation() {
-        var local = 0
-        var explained = 0
-        var retried = 0
-        val cloudOffline = CloudFavorite(
-            true, false, true, { local++ }, { explained++ },
-            offline = true, retry = { retried++ },
-        )
-        assertTrue(cloudOffline.statusNote.contains("离线"))
-        assertTrue(cloudOffline.statusNote.contains("本机收藏"))
-        assertTrue(cloudOffline.statusNote.contains("开启收藏同步后"))
-        assertTrue(cloudOffline.statusNote.contains("匹配项可跨设备"))
-        cloudOffline.toggle()
-        assertEquals(1, retried)
-        assertEquals(0, explained)
-        assertEquals(0, local)
-
-        val cloudOnline = CloudFavorite(true, false, true, { local++ }, { explained++ })
-        assertTrue(cloudOnline.statusNote.contains("网易云"))
-        assertTrue(cloudOnline.statusNote.contains("只读"))
-        assertTrue(cloudOnline.statusNote.contains("本机写入"))
-        assertTrue(cloudOnline.statusNote.contains("开启收藏同步后"))
-        assertTrue(cloudOnline.statusNote.contains("匹配项可跨设备"))
-        cloudOnline.toggle()
-        assertEquals(1, explained)
-        assertEquals(0, local)
-
-        val localFailed = CloudFavorite(
-            false, true, true, { local++ }, { explained++ },
-            failed = true, retry = { retried++ },
-        )
-        assertTrue(localFailed.statusNote.contains("本机收藏"))
-        assertTrue(localFailed.statusNote.contains("重试"))
-        assertTrue(localFailed.statusNote.contains("网易云红心不变"))
-        val localNote = CloudFavorite(false, false, true, { local++ }, { explained++ })
-        assertTrue(localNote.statusNote.contains("本机写入"))
-        assertTrue(localNote.statusNote.contains("开启收藏同步后"))
-        assertTrue(localNote.statusNote.contains("匹配"))
-        assertTrue(localNote.statusNote.contains("跨设备"))
-        assertTrue(localNote.statusNote.contains("网易云红心"))
-        localFailed.toggle()
-        assertEquals(1, local)
-        assertEquals(1, retried)
+    @Test fun favoritesOnlyOpenAvailableNeteaseSongsAndNeverToggleAnUnconfirmedState() {
+        val launches = mutableListOf<Boolean>()
+        for (liked in listOf(false, true)) {
+            val unavailable = CloudFavorite(liked, available = false, enabled = true) { fail("no linked song") }
+            val busy = CloudFavorite(liked, available = true, enabled = false) { fail("already opening") }
+            val active = CloudFavorite(liked, available = true, enabled = true) { launches.add(liked) }
+            unavailable.toggle()
+            busy.toggle()
+            assertEquals(if (liked) "已在网易云收藏" else "去网易云收藏", active.action)
+            assertEquals(if (liked) "已收藏" else "未收藏", active.description)
+            val before = launches.size
+            active.toggle()
+            assertEquals(before + 1, launches.size)
+            assertEquals(liked, active.liked)
+            assertEquals(liked, busy.liked)
+            assertEquals(liked, unavailable.liked)
+        }
+        assertEquals(listOf(false, true), launches)
     }
 }

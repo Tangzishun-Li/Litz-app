@@ -34,13 +34,13 @@ class ReadingCard : ShelfProvider(Part.READER)
 
 abstract class ShelfProvider(private val part: Part) : AppWidgetProvider() {
     override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) {
-        ShelfCards.redraw(c, part)
+        ShelfCards.redraw(c, part, this)
         RefreshPlan.entries.find { it.part == part }?.schedule(c)
         WidgetListChanges.invalidate()
     }
 
     override fun onAppWidgetOptionsChanged(c: Context, m: AppWidgetManager, id: Int, b: Bundle) {
-        ShelfCards.redraw(c, part)
+        ShelfCards.redraw(c, part, this)
     }
 
     override fun onDisabled(c: Context) {
@@ -216,7 +216,10 @@ internal object ShelfCards {
         )
     }
 
-    fun pin(c: Context, p: Part, choice: ReadingFace = ReadingFace(), group:Boolean=false): Boolean {
+    fun pin(
+        c: Context, p: Part, choice: ReadingFace = ReadingFace(), group: Boolean = false,
+        updates: ReadingUpdates = ReadingUpdates(),
+    ): Boolean {
         val m = AppWidgetManager.getInstance(c)
         if (!m.isRequestPinAppWidgetSupported || !p.enabled(c)) return false
         val views =
@@ -225,7 +228,8 @@ internal object ShelfCards {
                     R.id.pin_art,
                     Board.render(c, 308f, 140f, 300000) {
                         if (p == Part.READER)
-                            reading(c, choice, BookWidgets.current(c, choice, Highlights.get(c, p)))
+                            reading(c, choice, BookWidgets.current(c, choice, Highlights.get(c, p)),
+                                if (choice.kind == READING_FOLLOW && updates.visible(c)) updates else ReadingUpdates())
                         else shelf(
                             p,
                             cardGlimpse(c, p, Highlights.get(c, p))
@@ -249,9 +253,11 @@ internal object ShelfCards {
         budget: Int,
         widget: Int,
         notice: RefreshNotice? = null,
+        card: ReadingSnapshot? = null,
     ): RemoteViews {
-        val on = p.enabled(c)
-        val face = if (p == Part.READER) BookWidgets.face(c, widget) else ReadingFace()
+        val on = card?.enabled ?: p.enabled(c)
+        val face = card?.face ?: ReadingFace()
+        val updates = card?.updates ?: ReadingUpdates()
         val refresh = on && p != Part.READER
         val edit = on && p == Part.TRAFFIC && size.width >= 166
         val dest =
@@ -261,7 +267,7 @@ internal object ShelfCards {
                     Part.TRAFFIC -> Destination.TRAFFIC
                     Part.MUSIC -> Destination.MUSIC
                     Part.READER ->
-                        if (g.at > 0 && face.kind != 2) Destination.READING else Destination.BOOKS
+                        if (g.at > 0 && face.kind in 0..1) Destination.READING else Destination.BOOKS
                     else -> Destination.RSS
                 }
         val bitmap =
@@ -269,7 +275,9 @@ internal object ShelfCards {
                 c, size.width, size.height, budget,
                 notice = notice, editVisible = edit, refreshEnabled = refresh,
             ) {
-                if (!on) dormant(p) else if (p == Part.READER) reading(c, face, g) else shelf(p, g)
+                if (!on) dormant(p)
+                else if (card != null) reading(c, face, g, updates, card.book)
+                else shelf(p, g)
             }
         val baseDescription =
             if (!on) p.title + "已关闭"
@@ -288,6 +296,7 @@ internal object ShelfCards {
                     Part.MUSIC -> "音乐库，" + g.c + " 首已入库，" + g.a + " 首排队"
                     else ->
                         when (face.kind) {
+                            READING_FOLLOW -> updates.description(face.detail)
                             2 -> "最近七天阅读 " + g.title
                             1 -> "摘录 " + g.title + " " + g.note
                             else -> "继续阅读 " + g.title + "，已读 " + g.a + "%"
@@ -306,8 +315,10 @@ internal object ShelfCards {
                     200 + p.ordinal,
                     Intent(c, MainActivity::class.java).setAction(dest.action).apply {
                         if (p == Part.READER) {
-                            data = android.net.Uri.parse("pulse-widget://reading/" + widget)
-                            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widget)
+                            val route = if (face.kind == READING_FOLLOW) "follow" else "reading"
+                            data = android.net.Uri.parse("pulse-widget://$route/$widget")
+                            if (on && (dest == Destination.READING || face.kind == READING_FOLLOW))
+                                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widget)
                         }
                     },
                     flags,
@@ -343,20 +354,72 @@ internal object ShelfCards {
         }
     }
 
+    private data class ReadingSnapshot(
+        val revision: Long,
+        val face: ReadingFace,
+        val enabled: Boolean,
+        val book: String = "",
+        val updates: ReadingUpdates? = null,
+    )
+
+    // A chapter-only redraw must not invalidate a pending privacy mask on a different face.
+    private val readingGate = Any()
+    private var readingRevision = 0L
+    @Volatile private var followRevision = 0L
+
+    private fun publishReading(
+        c: Context, manager: AppWidgetManager, id: Int, card: ReadingSnapshot, result: RemoteViews,
+    ) {
+        // Serialize the final check and the host write with every new reading redraw, including
+        // disabled and empty faces. Catalogue reads and bitmap work stay outside this gate.
+        synchronized(readingGate) {
+            val latest = if (card.updates != null) followRevision else readingRevision
+            if (card.revision != latest || card.enabled != Part.READER.enabled(c)) return
+            if (!BookWidgets.owns(c, id) || BookWidgets.face(c, id) != card.face) return
+            if (card.updates != null) {
+                if (!card.updates.visible(c)) return
+            } else if (card.enabled && card.book != BookWidgets.visibleBook(c, card.face)) return
+            try {
+                manager.updateAppWidget(id, result)
+            } catch (_: IllegalArgumentException) {
+                // The host may remove an instance independently of our publication gate.
+            }
+        }
+    }
+
+    fun redrawReadingUpdates(c: Context) = redraw(c, Part.READER, onlyUpdates = true)
+
     @Suppress("DEPRECATION")
-    fun redraw(c: Context, p: Part) {
+    fun redraw(c: Context, p: Part, receiver: BroadcastReceiver? = null, onlyUpdates: Boolean = false) {
         if (p !in parts) return
+        val revision = if (p == Part.READER) synchronized(readingGate) {
+            followRevision++
+            if (!onlyUpdates) readingRevision = followRevision
+            followRevision
+        } else 0L
         val manager = AppWidgetManager.getInstance(c)
         val ids = ids(c,p)
         if (ids.isEmpty()) return
-        val g = Highlights.get(c, p)
+        val readingEnabled = p == Part.READER && p.enabled(c)
+        val last = if (readingEnabled && !onlyUpdates) ReaderStore.last(c) else ""
+        val g = if (onlyUpdates || (p == Part.READER && !readingEnabled)) Glimpse() else Highlights.get(c, p)
         val hiddenMusic = p == Part.MUSIC && MusicRoutes.prefs(c).getBoolean("hide-song", false)
         val now = System.currentTimeMillis() / 1000
+        val follow = mutableMapOf<Int, ReadingFace>()
         ids.forEach { id ->
+            val face = if (p == Part.READER) BookWidgets.face(c, id) else ReadingFace()
+            if (face.kind == READING_FOLLOW && readingEnabled) {
+                follow[id] = face
+                return@forEach
+            }
+            if (onlyUpdates) return@forEach
+            val book = if (readingEnabled) BookWidgets.visibleBook(c, face, last) else ""
+            val card = if (p == Part.READER) ReadingSnapshot(revision, face, readingEnabled, book) else null
             val rawContent =
                 when (p) {
                     Part.TRAFFIC -> current(c, id, g)
-                    Part.READER -> BookWidgets.current(c, BookWidgets.face(c, id), g)
+                    Part.READER -> if (!readingEnabled || (face.kind in 0..1 && book.isEmpty())) Glimpse()
+                        else BookWidgets.current(c, face, g)
                     else -> g
                 }
             val content = if (p == Part.MUSIC) redactMusicGlimpse(rawContent, hiddenMusic) else rawContent
@@ -372,11 +435,37 @@ internal object ShelfCards {
                 )
             val result =
                 sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, budget ->
-                    layout(c, p, content, size, budget, id, notice)
+                    layout(c, p, content, size, budget, id, notice, card)
                 }
+            if (card != null) {
+                publishReading(c, manager, id, card, result)
+                return@forEach
+            }
             try {
                 manager.updateAppWidget(id, result)
             } catch (_: IllegalArgumentException) {}
+        }
+        if (follow.isEmpty()) return
+        // All sizes and instances share one local lookup. A later redraw supersedes this snapshot.
+        val app = c.applicationContext
+        fun drawUpdates() {
+            if (followRevision != revision || !Part.READER.enabled(app)) return
+            val updates = ReadingUpdates.load(app)
+            for ((id, face) in follow) {
+                if (followRevision != revision) return
+                val card = ReadingSnapshot(revision, face, enabled = true, updates = updates)
+                val result = sizedLayouts(app, manager.getAppWidgetOptions(id)) { size, budget ->
+                    layout(app, Part.READER, Glimpse(), size, budget, id, card = card)
+                }
+                publishReading(app, manager, id, card, result)
+            }
+        }
+        if (Looper.myLooper() != Looper.getMainLooper()) drawUpdates()
+        else {
+            val pending = receiver?.goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try { drawUpdates() } finally { pending?.finish() }
+            }
         }
     }
 }
