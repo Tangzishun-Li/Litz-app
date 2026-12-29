@@ -75,10 +75,9 @@ class Projection(unittest.TestCase):
     def test_backup_proof_is_not_an_upload_or_restore(self):
         item = ledger()
         cfg = policy_rows(policy())
-        records = [item, dict(item, stamp=text(T-100, STAMP), status="pending"),
-                   dict(item, status="expired")]
+        records = [item, dict(item, status="expired", stamp=text(T-800, STAMP))]
         a, b = snapshot(sample(), cfg, records)["backups"]
-        self.assertEqual((a["versions"], a["pending"], a["collectedAt"], a["verifiedAt"]), (1, 1, T-100, T-120))
+        self.assertEqual((a["versions"], a["pending"], a["collectedAt"], a["verifiedAt"]), (1, 0, T-600, T-120))
         self.assertTrue(b["empty"])
         for key in ("presentAt", "uploadedAt", "drillAt"):
             self.assertNotIn(key, a)
@@ -99,8 +98,106 @@ class Projection(unittest.TestCase):
         # The ledger's own decrypt-check timestamp is independent evidence and
         # remains visible even when the optional sidecar stamp no longer matches.
         self.assertEqual(T-120, stale["verifiedAt"])
+        extra["groups"][0]["stamp"] = item["stamp"]
         extra["checked"] = text(T-1)
-        self.assertFalse(snapshot(sample(), cfg, records, extra=extra)["backups"][0]["failed"])
+        stale = snapshot(sample(), cfg, records, extra=extra)["backups"][0]
+        self.assertFalse(stale["failed"])
+        self.assertNotIn("uploadedAt", stale)
+        self.assertNotIn("presentAt", stale)
+
+    def test_current_pending_or_missing_cannot_borrow_an_older_success(self):
+        old = ledger()
+        facts = dict(host="ca", group="app", stamp=old["stamp"], failed=True,
+                     uploadedAt=T-80, presentAt=T-50, verifiedAt=T-40, drillAt=T-20)
+        for state in ("pending", "missing"):
+            head = dict(old, stamp=text(T-100, STAMP), status=state, checked=text(T-10, STAMP))
+            records = [old, head, dict(head), dict(old, status="expired")]
+            for stamp in (old["stamp"], head["stamp"]):
+                with self.subTest(state=state, stamp=stamp):
+                    extra = dict(checked=text(T), groups=[dict(facts, stamp=stamp)])
+                    a = snapshot(sample(), policy_rows(policy()), records, extra=extra)["backups"][0]
+                    self.assertEqual((1, int(state == "pending"), T-100),
+                                     (a["versions"], a["pending"], a["collectedAt"]))
+                    self.assertFalse(a["empty"])
+                    self.assertEqual(a["failed"], state == "missing" or stamp == head["stamp"])
+                    for key in ("verifiedAt", "presentAt", "uploadedAt", "drillAt"):
+                        self.assertNotIn(key, a)
+
+    def test_stage_times_require_one_matching_version_and_never_regress_verification(self):
+        item = ledger()
+        facts = dict(host="ca", group="app", stamp=item["stamp"], uploadedAt=T-590, verifiedAt=T-90,
+                     presentAt=T-50, drillAt=T-10, private=CANARY)
+
+        def row(groups, rec=item):
+            result = snapshot(sample(), policy_rows(policy()), [rec], extra=dict(checked=text(T), groups=groups))
+            self.assertNotIn(CANARY, json.dumps(result))
+            return result["backups"][0]
+
+        unrelated = [dict(facts, host="gz", failed=True), dict(facts, group="library", failed=True),
+                     dict(facts, stamp=text(T-700, STAMP), failed=True), dict(facts, host=[CANARY]), None]
+        self.assertNotIn("uploadedAt", row(unrelated))
+        matched = row([facts] + unrelated)
+        self.assertEqual((T-590, T-90, T-50, T-10),
+                         tuple(matched[k] for k in ("uploadedAt", "verifiedAt", "presentAt", "drillAt")))
+        self.assertFalse(matched["failed"])
+        for invalid in (T-121, T+1, True, str(T), 1.5, None):
+            self.assertEqual(T-120, row([dict(facts, verifiedAt=invalid)])["verifiedAt"])
+        self.assertEqual(T-90, row([facts], dict(item, checked=CANARY))["verifiedAt"])
+        self.assertNotIn("verifiedAt", row([], dict(item, checked=text(T+1, STAMP))))
+        self.assertNotIn("verifiedAt", row([], dict(item, checked=text(T-601, STAMP))))
+        bad = row([dict(facts, uploadedAt=T-601, presentAt=False, drillAt=T+1)])
+        duplicate = row([dict(facts, failed=True), facts])
+        self.assertTrue(duplicate["failed"])
+        self.assertEqual(duplicate, row([facts, dict(facts, failed=True)]))
+        for result in (bad, duplicate, row([dict(facts, failed="false")])):
+            for key in ("uploadedAt", "presentAt", "drillAt"):
+                self.assertNotIn(key, result)
+        self.assertEqual(T-120, duplicate["verifiedAt"])
+        expired = row([facts], dict(item, status="expired"))
+        self.assertTrue(expired["empty"])
+        self.assertNotIn("collectedAt", expired)
+        self.assertNotIn("verifiedAt", expired)
+        self.assertNotIn("uploadedAt", expired)
+
+    def test_source_faults_preserve_offline_hosts_and_independent_nas_errors(self):
+        data = sample()
+        del data["hosts"]["gz"]
+        data["hosts"]["ca"] = {}
+        issues = ["采集有异常 " + CANARY + " 密文", "最新备份超过时限 " + CANARY, "密文缺失 " + CANARY]
+        data["hosts"]["nas"].update(issues=issues, sourceIssues=[
+            dict(index=0, kind="backup_failed", hosts=["gz", "ca"], private=CANARY),
+            dict(index=1, kind="backup_late", hosts=["gz"])])
+        data["issues"] = [CANARY + "\u3000" + raw for raw in issues]
+        before = copy.deepcopy(data)
+        result = snapshot(data, extra=dict(checked=data["checked"], hosts={"ca": {"retained": 2}}))
+        self.assertEqual(data, before)
+        self.assertNotIn(CANARY, json.dumps(result))
+        self.assertNotIn("sourceIssues", json.dumps(result))
+        self.assertEqual([], result["issues"])
+        a, g = result["hosts"][:2]
+        self.assertFalse(g["reachable"])
+        self.assertFalse(a["reachable"])
+        self.assertEqual(["backup_failed", "backup_late"], g["issues"])
+        self.assertEqual(["backup_failed"], a["issues"])
+        self.assertEqual(["backup_failed"], result["hosts"][-1]["issues"])
+        issues.pop()
+        data["issues"].pop()
+        self.assertEqual([], snapshot(data)["hosts"][-1]["issues"])
+
+    def test_invalid_or_absent_source_references_leave_legacy_faults_in_place(self):
+        data = sample()
+        nas = data["hosts"]["nas"]
+        nas["issues"] = ["采集有异常 " + CANARY, "nas", "密文缺失"]
+        valid = dict(index=0, kind="backup_failed", hosts=["gz"])
+        for refs in (None, [], [valid, valid], [dict(valid, index=True)], [dict(valid, index=1)],
+                     [dict(valid, index=2)],
+                     [dict(valid, hosts=["gz", CANARY])], [dict(valid, hosts=["nas"])],
+                     [dict(valid, hosts=[])], [dict(valid, kind="backup_late")]):
+            nas["sourceIssues"] = refs
+            result = snapshot(data)
+            self.assertEqual(["backup_failed", "nas"], result["hosts"][-1]["issues"])
+            self.assertEqual([], result["hosts"][1]["issues"])
+            self.assertNotIn(CANARY, json.dumps(result))
 
     def test_missing_service_and_fleet_unavailable(self):
         entry = sample()
@@ -152,14 +249,14 @@ class Queue(unittest.TestCase):
         with self.path.open("a", encoding="utf8") as fp:
             fp.write(json.dumps(sample(t)) + "\n")
 
-    def attempt(self, when, code=204, who="mock"):
+    def attempt(self, when, code=204, who="mock", extension=None):
         def send(body):
             self.assertNotIn(CANARY.encode(), body)
             self.post.append(body)
             if isinstance(code, Exception):
                 raise code
             return code
-        return ship.run(self.root, self.policy, None, self.directory, when, send, who)
+        return ship.run(self.root, self.policy, extension, self.directory, when, send, who)
 
     def test_retry_exact_payload_after_restart_and_no_input_writes(self):
         before = {p:p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
@@ -219,6 +316,59 @@ class Queue(unittest.TestCase):
         document(self.root / "state/last-drill.json", [CANARY])
         self.assertEqual(self.attempt(T)["partial"], 1)
         self.assertEqual(json.loads(self.post[0])["issues"], ["other"])
+
+    def test_optional_file_corruption_keeps_valid_ledger_proof(self):
+        sidecar = self.root / "evidence.json"
+        sidecar.write_text('{"checked":"x","checked":"y"}', encoding="utf8")
+        self.assertEqual(1, self.attempt(T, extension=sidecar)["partial"])
+        body = json.loads(self.post[0])
+        self.assertEqual(["other"], body["issues"])
+        self.assertEqual(T-120, body["backups"][0]["verifiedAt"])
+        self.assertNotIn("uploadedAt", body["backups"][0])
+
+    def test_latest_valid_batch_only_and_retry_keeps_original_evidence(self):
+        sidecar = self.root / "evidence.json"
+
+        def evidence(when):
+            document(sidecar, dict(checked=text(when), groups=[
+                dict(host="ca", group="app", stamp=ledger()["stamp"], verifiedAt=when-5,
+                     uploadedAt=T-400, presentAt=when, message=CANARY)]))
+
+        evidence(T)
+        self.record(T-1)
+        with self.path.open("a", encoding="utf8") as file:
+            file.write(json.dumps(dict(sample(T+1), scheduled=None)) + "\n")
+        self.assertEqual(2, self.attempt(T+1, TimeoutError(), extension=sidecar)["pending"])
+        current = json.loads(self.post[0])
+        self.assertEqual(T, current["checked"])
+        self.assertEqual(T-5, current["backups"][0]["verifiedAt"])
+        self.assertEqual(T, current["backups"][0]["presentAt"])
+        self.record(T+100)
+        evidence(T+100)
+        self.assertEqual(0, self.attempt(T+100, extension=sidecar)["pending"])
+        newest, history, retry = self.post[1:]
+        self.assertEqual(T+100, json.loads(newest)["backups"][0]["presentAt"])
+        self.assertEqual([], json.loads(history)["backups"])
+        self.assertEqual(self.post[0], retry)
+        self.record(T-2)
+        evidence(T-2)
+        self.assertEqual(0, self.attempt(T+110, extension=sidecar)["pending"])
+        self.assertEqual([], json.loads(self.post[-1])["backups"])
+
+    def test_conflicting_samples_cannot_claim_a_shared_supplement(self):
+        other = sample()
+        del other["hosts"]["gz"]
+        other["hosts"]["nas"]["issues"] = ["密文缺失 " + CANARY]
+        with self.path.open("a", encoding="utf8") as file:
+            file.write(json.dumps(other) + "\n")
+        self.assertEqual(1, self.attempt(T)["partial"])
+        self.assertEqual(1, len(self.post))
+        report = json.loads(self.post[0])
+        self.assertEqual([], report["backups"])
+        self.assertEqual(["other"], report["issues"])
+        self.assertEqual(["backup_failed"], report["hosts"][-1]["issues"])
+        self.assertFalse(report["hosts"][1]["reachable"])
+        self.assertNotIn("free", report["hosts"][1])
 
     def test_large_backfill_does_not_starve_current_health(self):
         self.attempt(T)
