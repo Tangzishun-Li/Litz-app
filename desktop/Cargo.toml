@@ -1,6 +1,6 @@
 [package]
 name = "litz-desktop"
-version = "5.4.1-preview.1"
+version = "5.4.2-preview.1"
 edition = "2021"
 publish = false
 description = "Litz native desktop preview"
