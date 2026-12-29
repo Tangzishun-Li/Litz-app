@@ -16,7 +16,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,12 +49,8 @@ internal fun QuotaAlertEntry(onPlan: () -> Unit) {
         else -> "已开启"
     }
     var open by rememberSaveable { mutableStateOf(false) }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val narrow = maxWidth < 310.dp || LocalDensity.current.fontScale > 1.25f
-        Shortcut(
-            Mark.QUOTA, "AI 额度提醒", if (narrow) status else "", Tide, SoftSea,
-            trailing = if (narrow) "" else status,
-        ) { open = true }
+    PanelBox(pad = 4) {
+        SettingRow(Mark.QUOTA, "AI 额度提醒", status) { open = true }
     }
     if (!open) return
     val binding by ServiceProfile.bindingRevision.collectAsStateWithLifecycle()
@@ -87,13 +82,15 @@ private data class QuotaEdit(
 // Finish scheduling an explicit save even if the activity rotates during the write.
 private suspend fun QuotaEdit.applyAndSchedule(app: Context) = withContext(NonCancellable + Dispatchers.IO) {
     val binding = ServiceProfile.bindingRevision.value
-    QuotaAlerts.saveAccount(app, account, restartTask)
+    val version = QuotaAlerts.saveAccount(app, account, restartTask)
     if (ServiceProfile.bindingRevision.value != binding || !Part.AI.enabled(app)) return@withContext false
     try {
         RefreshPlan.QUOTA.schedule(app, true)
-        // Starting a meter requests one baseline, without changing a manual plan.
-        if (QuotaAlerts.enabled(app) && (captureBaseline || !RefreshPlan.QUOTA.clock(app).manual))
-            QuotaRefreshWorker.enqueue(app)
+        if (QuotaAlerts.enabled(app)) {
+            // A pre-existing refresh may have sampled before the user started this meter.
+            if (captureBaseline) QuotaRefreshWorker.enqueueBaseline(app, account.key, version)
+            else if (!RefreshPlan.QUOTA.clock(app).manual) QuotaRefreshWorker.enqueue(app)
+        }
         true
     } catch (_: Exception) {
         false
@@ -172,7 +169,7 @@ private fun QuotaAlertSheet(
                             val scheduled = edit.applyAndSchedule(app)
                             selected = null
                             retry++
-                            if (!scheduled) error = "已保存，自动检查未能启动"
+                            if (!scheduled) error = "已保存，未能安排额度检查"
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: IllegalStateException) {
@@ -297,7 +294,7 @@ private fun QuotaProgress(goal: Int, used: Double?, done: Boolean, daily: Boolea
         Spacer(Modifier.height(5.dp))
         LinearProgressIndicator(
             progress = { (actual / goal).coerceIn(0.0, 1.0).toFloat() },
-            modifier = Modifier.fillMaxWidth(), color = Tide, trackColor = Panel,
+            modifier = Modifier.fillMaxWidth(), color = Tide, trackColor = Line,
         )
     }
 }
@@ -313,7 +310,9 @@ private fun ColumnScope.QuotaAccountEditor(
     save: (QuotaEdit) -> Unit,
 ) {
     val originalVersion = rememberSaveable { account.editVersion }
-    var window by rememberSaveable { mutableStateOf(account.window) }
+    val windows = remember(account.windows) { account.windows.associateBy(::quotaDigest) }
+    var windowKey by rememberSaveable { mutableStateOf(quotaDigest(account.window)) }
+    val window = windows[windowKey].orEmpty()
     var task by rememberSaveable { mutableStateOf(account.task?.toString()) }
     var daily by rememberSaveable { mutableStateOf(account.daily?.toString()) }
     var low by rememberSaveable { mutableStateOf(account.low?.toString()) }
@@ -356,7 +355,7 @@ private fun ColumnScope.QuotaAccountEditor(
             } else {
                 Strong("用量周期")
                 ChoiceRow(account.windows.map(::quotaPeriod), account.windows.indexOf(window)) {
-                    window = account.windows[it]
+                    windowKey = quotaDigest(account.windows[it])
                 }
             }
         }
