@@ -460,6 +460,52 @@ fn three_sources_keep_stream_only_songs_out_of_the_local_tab() {
 }
 
 #[test]
+fn playlist_search_survives_navigation_but_clears_with_the_view() {
+    let mut app = Music::default();
+    app.go(Tab::Lists);
+    app.search = "合成歌单".into();
+    app.go(Tab::Local);
+    assert!(app.search.is_empty());
+    app.search = "本机录音".into();
+    assert!(app.back());
+    assert_eq!(app.tab, Tab::Lists);
+    assert_eq!(app.search, "合成歌单");
+    app.clear_local_page_state();
+    assert!(app.search.is_empty());
+    assert!(app.page_queries.is_empty());
+    assert!(app.player.is_none());
+}
+
+#[test]
+fn find_shortcut_focuses_only_an_enabled_music_search_without_submitting() {
+    for enabled in [true, false] {
+        let ctx = egui::Context::default();
+        let mut raw = input(620.);
+        raw.focused = true;
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        let mut query = "合成录音".to_owned();
+        let mut focused = false;
+        let _ = ctx.run(raw, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let action = views::search_box(ui, "fixture", &mut query, "搜索", 350., 80);
+                    focused = action.field.has_focus();
+                    assert!(!action.submitted && !action.cleared);
+                });
+            });
+        });
+        assert_eq!(focused, enabled);
+        assert_eq!(query, "合成录音");
+    }
+}
+
+#[test]
 fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();

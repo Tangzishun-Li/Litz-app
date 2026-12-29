@@ -37,6 +37,7 @@ pub struct Shell {
     history: Vec<(Page, String)>,
     query: String,
     search: Option<Search>,
+    library_filter: String,
     prefs: Prefs,
     settings: Settings,
     #[cfg(windows)]
@@ -75,6 +76,7 @@ impl Shell {
             history: vec![],
             query: String::new(),
             search: None,
+            library_filter: String::new(),
             prefs,
             settings: Settings::default(),
             #[cfg(windows)]
@@ -149,6 +151,9 @@ impl Shell {
             if let Some(tools) = self.sessions.tools.as_mut() {
                 tools.leave();
             }
+        }
+        if self.current != page {
+            self.library_filter.clear();
         }
         self.current = page;
         self.query = query;
@@ -384,18 +389,31 @@ impl Shell {
         }
         let (route, notice) = (cx.navigate, cx.notice);
         self.process(route, notice);
-        let gap = if ctx.screen_rect().width() < 820. {
-            14
+        let ledger = self.current == Page::Ledger;
+        let tight = ctx.screen_rect().width() < 820.;
+        let (gap, y) = if ledger {
+            (if tight { 14 } else { 24 }, 14)
+        } else if tight {
+            (12, 12)
         } else {
-            24
+            (20, 16)
+        };
+        let surface = if ledger {
+            ctx.style().visuals.panel_fill
+        } else {
+            crate::desktop_ui::canvas(ctx.style().visuals.dark_mode)
         };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
-                    .inner_margin(egui::Margin::symmetric(gap, 14)),
+                    .fill(surface)
+                    .inner_margin(egui::Margin::symmetric(gap, y)),
             )
             .show(ctx, |ui| {
+                // Keep the ledger's input geometry, typography and theme local to the ledger.
+                if !ledger {
+                    crate::desktop_ui::theme(ui);
+                }
                 ui.push_id(self.current.id(), |ui| match self.current {
                     Page::Home | Page::Library => self.desk(ui),
                     Page::Settings => self.settings_ui(ui),
@@ -485,6 +503,15 @@ impl Shell {
     }
 
     pub fn smoke_step(&mut self, id: &str) -> bool {
+        if id == "search" {
+            if !self.store.is_preview() {
+                return false;
+            }
+            if self.search.is_none() {
+                self.start_search();
+            }
+            return true;
+        }
         let playlist = matches!(id, "music-wall" | "music-playlist");
         let Some(page) = Page::parse(if playlist { "music" } else { id }) else {
             return false;

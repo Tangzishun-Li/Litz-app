@@ -49,6 +49,20 @@ impl SyncPage {
         store: &Store,
         navigate: &mut Option<String>,
     ) {
+        if self.session.is_none() && ui.available_width() >= 790. {
+            ui.horizontal_top(|ui| {
+                let width = (ui.available_width() * 0.31).min(352.);
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, width / 2.25), egui::Sense::hover());
+                crate::desktop_ui::art(ui, rect, crate::desktop_ui::Scene::Rail, 10);
+                ui.vertical(|ui| self.connection_info(ui, store, navigate));
+            });
+        } else {
+            self.connection_info(ui, store, navigate);
+        }
+    }
+
+    fn connection_info(&mut self, ui: &mut Ui, store: &Store, navigate: &mut Option<String>) {
         let origin = crate::pages::devices::read_origin(store);
         let sync_root = self.session.as_ref().map(|s| s.root.as_str());
         let same_origin = origin
@@ -74,6 +88,33 @@ impl SyncPage {
                         self.active.len(),
                         schema::KINDS.len()
                     ));
+                });
+                // One tick per granted and active content type. The domains
+                // keep their order when an account or module becomes unavailable.
+                ui.horizontal_wrapped(|ui| {
+                    for (kind, _, label) in schema::KINDS {
+                        let active = self.active.contains_key(kind);
+                        let color = if active {
+                            ui.visuals().hyperlink_color
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let (bar, response) =
+                            ui.allocate_exact_size(egui::vec2(20., 7.), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            bar,
+                            3,
+                            if active {
+                                color
+                            } else {
+                                color.gamma_multiply(0.18)
+                            },
+                        );
+                        response.on_hover_text(format!(
+                            "{label} · {}",
+                            if active { "已启用" } else { "未启用" }
+                        ));
+                    }
                 });
             }
             let note = match (&origin, &self.session) {

@@ -84,6 +84,7 @@ fn page_has_search(tab: &Tab) -> bool {
             | Tab::Recent
             | Tab::Frequent
             | Tab::Hearts
+            | Tab::Lists
             | Tab::List(_)
     )
 }

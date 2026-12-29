@@ -165,9 +165,9 @@ impl Meter {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, volume: &std::path::Path, preview: bool) {
+    pub fn ui(&mut self, ui: &mut Ui, volume: &std::path::Path, preview: bool, unpaired: bool) {
         if !self.running() {
-            if super::monitor::local_panel(ui, preview) && !preview {
+            if super::monitor::local_panel(ui, preview, unpaired) && !preview {
                 self.sampler = Some(Sampler::start(ui.ctx().clone(), volume.to_owned()));
                 self.failed = false;
             }

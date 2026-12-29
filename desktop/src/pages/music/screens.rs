@@ -6,7 +6,7 @@ use super::{
     views::*,
     *,
 };
-use egui::{Align, Button, Label, RichText, Sense, TextEdit, Ui};
+use egui::{Align, Button, Label, RichText, Sense, Ui};
 
 fn entry(ui: &mut Ui, title: &str, sub: &str) -> bool {
     ui.vertical(|ui| {
@@ -23,12 +23,13 @@ fn entry(ui: &mut Ui, title: &str, sub: &str) -> bool {
 
 fn nas_group_info(ui: &mut Ui, group: &super::nas::Group, max_width: f32) {
     ui.set_max_width(max_width.max(80.));
-    ui.add(Label::new(RichText::new(&group.title).size(21.).strong()).wrap());
+    ui.add(Label::new(RichText::new(&group.title).size(21.).strong()).truncate())
+        .on_hover_text(&group.title);
     let kind = if group.album { "专辑" } else { "歌单" };
     if group.by.trim().is_empty() {
         muted(ui, kind);
     } else {
-        muted(ui, format!("{} · {}", group.by, kind));
+        muted(ui, format!("{} · {}", group.by, kind)).on_hover_text(&group.by);
     }
     if group.count > 0 {
         muted(ui, format!("{} 首", group.count));
@@ -39,11 +40,11 @@ fn nas_group_info(ui: &mut Ui, group: &super::nas::Group, max_width: f32) {
 // history in Context. Do not let another account recover an old field.
 pub(super) fn private_field(ui: &mut Ui, name: &str, value: &mut String, masked: bool) -> egui::Id {
     ui.label(name);
-    let mut out = TextEdit::singleline(value)
+    let mut out = crate::desktop_ui::field(value)
         .id_salt(("music.nas", name))
         .password(masked)
         .char_limit(if masked { 4096 } else { 512 })
-        .desired_width(450.)
+        .desired_width(ui.available_width().min(540.))
         .show(ui);
     out.state.clear_undoer();
     out.state.store(ui.ctx(), out.response.id);
@@ -52,56 +53,107 @@ pub(super) fn private_field(ui: &mut Ui, name: &str, value: &mut String, masked:
 
 impl Music {
     pub(super) fn nas_settings(&mut self, ui: &mut Ui, store: &mut Store) {
-        crate::scroll::vertical().id_salt(("music.nas.connection", self.view.value())).show(ui,|ui|{
-            ui.set_max_width(ui.available_width().min(680.));
-            section(ui,"连接飞牛音乐");
-            card(ui).show(ui,|ui|{
-                ui.set_min_width(ui.available_width());
-                if self.remote.profile.is_some(){
-                    ui.horizontal_wrapped(|ui|{
-                        muted(ui,"已连接 · 更换前会验证新账号");
-                        if link(ui,"返回飞牛").clicked(){self.open_nas();}
-                    });
-                }
-                ui.label("使用电脑自己的 Subsonic 地址和音乐凭据。只填写服务根地址，不带 rest 接口路径。");
-                if ui.add_enabled_ui(self.remote.verify.is_none(),|ui|{
-                    let p=&mut self.remote.edit;
-                    private_field(ui,"服务地址",&mut p.address,false);
-                    private_field(ui,"音乐账号（使用 API 密钥时留空）",&mut p.user,false);
-                    private_field(ui,"密码或 API 密钥",&mut p.password,true);
-                    if ui.checkbox(&mut p.relay,"使用 Litz 专用中转").changed()&&!p.relay{p.gate.zeroize();}
-                    if p.relay{
-                        private_field(ui,"中转访问口令",&mut p.gate,true);
-                        p.lan=false;
-                    }else if p.address.trim().starts_with("http://"){
-                        ui.checkbox(&mut p.lan,"仅此家庭内网使用 HTTP，已知传输未经加密");
+        crate::scroll::vertical()
+            .id_salt(("music.nas.connection", self.view.value()))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(1080.));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("连接飞牛音乐").strong().size(22.));
+                    if self.remote.profile.is_some() {
+                        muted(ui, "已连接，切换前会验证新账号");
+                        if link(ui, "返回飞牛").clicked() {
+                            self.open_nas();
+                        }
                     }
-                    if self.db.nas_account.is_some(){
-                        ui.checkbox(&mut self.remote.replace,"同意更换账号时清除旧飞牛曲目索引、离线副本和队列中的对应歌曲");
-                    }
-                    primary(ui,"验证并连接").clicked()
-                }).inner{self.verify();}
-                if self.remote.verify.is_some(){
-                    ui.horizontal(|ui|{
-                        ui.spinner();muted(ui,"正在验证…");
-                        if link(ui,"取消").clicked(){self.remote.verify=None;}
+                });
+                if ui.available_width() >= 775. {
+                    ui.columns(2, |cols| {
+                        self.connection_form(&mut cols[0]);
+                        self.connection_options(&mut cols[1], store);
                     });
+                } else {
+                    self.connection_form(ui);
+                    self.connection_options(ui, store);
                 }
             });
-            if self.db.nas_account.is_some(){
-                section(ui,"本机连接");
-                if ui.checkbox(&mut self.db.nas_art,"从飞牛读取专辑和歌曲封面").changed(){
-                    self.art=Default::default();self.dirty=true;
+    }
+
+    fn connection_form(&mut self, ui: &mut Ui) {
+        card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("服务器与账号").strong().size(18.));
+            ui.label("填写 Subsonic 服务根地址，不带 rest 接口路径。");
+            let verify = ui
+                .add_enabled_ui(self.remote.verify.is_none(), |ui| {
+                    let p = &mut self.remote.edit;
+                    private_field(ui, "服务地址", &mut p.address, false);
+                    private_field(ui, "音乐账号（使用 API 密钥时留空）", &mut p.user, false);
+                    private_field(ui, "密码或 API 密钥", &mut p.password, true);
+                    if ui.checkbox(&mut p.relay, "使用 Litz 专用中转").changed() && !p.relay {
+                        p.gate.zeroize();
+                    }
+                    if p.relay {
+                        private_field(ui, "中转访问口令", &mut p.gate, true);
+                        p.lan = false;
+                    } else if p.address.trim().starts_with("http://") {
+                        ui.checkbox(&mut p.lan, "仅此家庭内网使用 HTTP，已知传输未经加密");
+                    }
+                    if self.db.nas_account.is_some() {
+                        ui.checkbox(
+                            &mut self.remote.replace,
+                            "同意更换账号时清除旧飞牛曲目索引、离线副本和队列中的对应歌曲",
+                        );
+                    }
+                    primary(ui, "验证并连接").clicked()
+                })
+                .inner;
+            if verify {
+                self.verify();
+            }
+            if self.remote.verify.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    muted(ui, "正在验证…");
+                    if link(ui, "取消").clicked() {
+                        self.remote.verify = None;
+                    }
+                });
+            }
+        });
+    }
+
+    fn connection_options(&mut self, ui: &mut Ui, store: &mut Store) {
+        card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("本机连接").strong().size(18.));
+            ui.label("电脑独立连接音乐服务器，登录凭据留在这台电脑。");
+            if self.db.nas_account.is_none() {
+                ui.label("连接后可以浏览飞牛专辑、歌单和歌曲。打开专辑或歌单时会将曲目索引加入电脑曲库。");
+                if link(ui, "先听本机音乐").clicked() {
+                    self.go(Tab::Local);
                 }
-                if self.remote.disconnect{
-                    ui.label("移除凭据及此账号的曲目索引、离线副本、相关收藏和队列项。本机音频文件和服务器原件会保留。");
-                    ui.horizontal(|ui|{
-                        if ui.button("保留连接").clicked(){self.remote.disconnect=false;}
-                        if ui.button("确认移除").clicked(){
-                            if let Err(e)=self.connection(store,None){self.tell(e);}
+                return;
+            }
+            if ui.checkbox(&mut self.db.nas_art, "从飞牛读取专辑和歌曲封面").changed() {
+                self.art = Default::default();
+                self.dirty = true;
+            }
+            ui.separator();
+            if self.remote.disconnect {
+                ui.label("移除凭据及此账号的曲目索引、离线副本、相关收藏和队列项。本机音频文件和服务器原件会保留。");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("保留连接").clicked() {
+                        self.remote.disconnect = false;
+                    }
+                    if ui.button("确认移除").clicked() {
+                        if let Err(e) = self.connection(store, None) {
+                            self.tell(e);
                         }
-                    });
-                }else if ui.button("移除连接").clicked(){self.remote.disconnect=true;}
+                    }
+                });
+            } else if ui.button("移除连接").clicked() {
+                self.remote.disconnect = true;
             }
         });
     }
@@ -120,7 +172,6 @@ impl Music {
             }
             self.remote.selected = None;
         }
-        let width = ui.available_width();
         let mut switch: Option<Section> = None;
         let mut refresh = false;
         let mut submit_search = false;
@@ -145,6 +196,7 @@ impl Music {
             })
             .unwrap_or("已连接");
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.x = 8.;
             ui.label(RichText::new("飞牛音乐").size(22.).strong());
             ui.label(RichText::new(connected).weak().size(13.));
             if link(ui, "网易云歌单点播").clicked() {
@@ -157,28 +209,34 @@ impl Music {
                 self.go(Tab::Settings);
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            for group in [
-                Section::Albums,
-                Section::Playlists,
-                Section::Likes,
-                Section::Songs,
-            ] {
-                let active = std::mem::discriminant(&group)
-                    == std::mem::discriminant(&self.remote.query.section);
-                if tab(ui, group.label(), active).clicked() {
-                    switch = Some(group);
-                }
-            }
-        });
-        card(ui).inner_margin(12).show(ui, |ui| {
+        card(ui).inner_margin(9).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let field_width = if width < 480. {
-                ui.available_width()
+            let line_width = ui.available_width();
+            let field_width = if line_width >= 675. {
+                (line_width - 388.).min(430.)
             } else {
-                (ui.available_width() - 86.).min(400.)
+                (line_width - 84.).max(110.)
             };
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.;
+                ui.spacing_mut().button_padding.x = 7.;
+                for group in [
+                    Section::Albums,
+                    Section::Playlists,
+                    Section::Likes,
+                    Section::Songs,
+                ] {
+                    let active = std::mem::discriminant(&group)
+                        == std::mem::discriminant(&self.remote.query.section);
+                    if tab(ui, group.label(), active).clicked() {
+                        switch = Some(group);
+                    }
+                }
+                if line_width < 675. {
+                    ui.end_row();
+                } else {
+                    ui.add_space((ui.available_size_before_wrap().x - field_width - 78.).max(0.));
+                }
                 let field = search_box(
                     ui,
                     ("nas.search", self.view.value()),
@@ -187,16 +245,15 @@ impl Music {
                     field_width,
                     100,
                 );
-                submit_search = field.submitted || primary(ui, "搜索").clicked();
-                clear_search = field.cleared;
-                muted(
-                    ui,
+                let submit = primary(ui, "搜索").on_hover_text(
                     if matches!(query_snapshot.section, Section::Search(_)) {
                         "每页最多 120 首歌"
                     } else {
-                        "每页最多 40 张专辑 / 120 首歌"
+                        "每页最多 40 张专辑或 120 首歌"
                     },
                 );
+                submit_search = field.submitted || submit.clicked();
+                clear_search = field.cleared;
             });
             if query_snapshot.index == 0 && !more_snapshot {
                 return;
@@ -459,23 +516,18 @@ impl Music {
         art_enabled: bool,
     ) {
         let width = ui.available_width();
-        let side = if width < 420. { 86. } else { 112. };
+        let side = if width < 520. { 70. } else { 96. };
         let image = if art_enabled {
             profile.and_then(|p| self.art.group(group, p))
         } else {
             None
         };
-        if width < 360. {
+        ui.horizontal(|ui| {
             let _ = art_tile(ui, &group.id, image, side, ArtKind::Playlist);
-            nas_group_info(ui, group, width);
-        } else {
-            ui.horizontal(|ui| {
-                let _ = art_tile(ui, &group.id, image, side, ArtKind::Playlist);
-                ui.vertical(|ui| {
-                    nas_group_info(ui, group, (width - side - 16.).max(120.));
-                });
+            ui.vertical(|ui| {
+                nas_group_info(ui, group, (width - side - 16.).max(120.));
             });
-        }
+        });
         if self.art.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(80));
         }
@@ -497,7 +549,7 @@ impl Music {
         let mut play_all = false;
         let mut add_all = false;
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, "播放全部").clicked() {
+            if play_button(ui, "播放全部").clicked() {
                 play_all = true;
             }
             if ui.add(filter_button(ui, "加入队尾", true)).clicked() {
@@ -523,17 +575,7 @@ impl Music {
         }
         card(ui).inner_margin(10).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.;
-            crate::scroll::vertical()
-                .id_salt(("music.nas.tracks", self.view.value(), ids.len()))
-                .auto_shrink([false, false])
-                .show_rows(ui, songbook::HEIGHT, ids.len(), |ui, range| {
-                    for i in range {
-                        if let Some(track) = self.db.tracks.get(&ids[i]).cloned() {
-                            ui.push_id(i, |ui| self.row(ui, &track, i, &ids));
-                        }
-                    }
-                });
+            self.nas_table(ui, &ids);
         });
     }
 
@@ -560,56 +602,100 @@ impl Music {
         self.go(Tab::List(key));
     }
     pub(super) fn lists(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("我的歌单").strong().size(22.));
+            muted(ui, format!("{} 张", self.db.playlists.len()));
+            let width = ui.available_width();
+            let field = if width < 435. {
+                width
+            } else {
+                (width - 180.).min(390.)
+            };
+            if width >= 435. {
+                ui.add_space((ui.available_size_before_wrap().x - field - 1.).max(0.));
+            }
+            search_box(
+                ui,
+                ("music.playlists.find", self.view.value()),
+                &mut self.search,
+                "搜索自建和手机歌单",
+                field,
+                80,
+            );
+        });
+        card(ui).inner_margin(10).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if let Some(track) = self
+                .creating_for
+                .as_ref()
+                .and_then(|id| self.db.tracks.get(id))
+            {
+                muted(ui, format!("新歌单会包含《{}》", track.title));
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().button_padding.x = 8.;
+                let field_width = (ui.available_width() - 124.).clamp(108., 284.);
+                let field = ui.add(
+                    crate::desktop_ui::field(&mut self.list_title)
+                        .id_salt(("music.playlists.create", self.view.value()))
+                        .hint_text("给歌单起名")
+                        .desired_width(field_width)
+                        .char_limit(80),
+                );
+                if primary(ui, "新建歌单").clicked()
+                    || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    let ids = self
+                        .creating_for
+                        .iter()
+                        .filter(|id| self.db.tracks.contains_key(*id))
+                        .cloned()
+                        .collect();
+                    self.new_list(self.list_title.clone(), ids);
+                }
+                if self.db.current().is_some() && link(ui, "将队列存为歌单").clicked() {
+                    self.new_list(self.list_title.clone(), self.db.queue.ids());
+                }
+                if link(ui, "本机收藏").clicked() {
+                    self.go(Tab::Hearts);
+                }
+                if link(ui, "网易云歌单").clicked() {
+                    self.go(Tab::Cloud);
+                }
+            });
+        });
+        let query = library::fold(&self.search);
         crate::scroll::vertical()
-            .id_salt(("music.playlists", self.view.value()))
+            .id_salt(("music.playlists", self.view.value(), &query))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                section(ui, "我的歌单");
-                if let Some(track) = self
-                    .creating_for
-                    .as_ref()
-                    .and_then(|id| self.db.tracks.get(id))
-                {
-                    muted(ui, format!("新歌单会包含《{}》", track.title));
-                }
-                ui.horizontal_wrapped(|ui| {
-                    let field = ui.add(
-                        TextEdit::singleline(&mut self.list_title)
-                            .hint_text("给歌单起名")
-                            .desired_width(180.)
-                            .char_limit(80),
-                    );
-                    if primary(ui, "新建歌单").clicked()
-                        || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    {
-                        let ids = self
-                            .creating_for
-                            .iter()
-                            .filter(|id| self.db.tracks.contains_key(*id))
-                            .cloned()
-                            .collect();
-                        self.new_list(self.list_title.clone(), ids);
-                    }
-                    if self.db.current().is_some() && link(ui, "将队列存为歌单").clicked() {
-                        self.new_list(self.list_title.clone(), self.db.queue.ids());
-                    }
-                    if link(ui, "本机收藏").clicked() {
-                        self.go(Tab::Hearts);
-                    }
-                    if link(ui, "网易云歌单").clicked() {
-                        self.go(Tab::Cloud);
-                    }
-                });
-                ui.add_space(5.);
+                ui.add_space(3.);
                 if self.db.playlists.is_empty() {
-                    muted(ui, "还没有自建歌单");
+                    ui.label("还没有自建歌单。输入名称后按回车创建，也可以把当前队列存为歌单。");
+                    return;
                 }
                 let mut open = None;
                 let mut remove = None;
                 let db = &self.db;
                 let profile = self.remote.profile.as_ref().filter(|_| db.nas_art);
-                let (cols, cell) = cloud_wall_grid(ui.available_width(), db.playlists.len());
-                let lists = db.playlists.iter().collect::<Vec<_>>();
+                let mut lists = db
+                    .playlists
+                    .iter()
+                    .filter(|(_, list)| {
+                        query.is_empty() || library::fold(&list.title).contains(&query)
+                    })
+                    .collect::<Vec<_>>();
+                if lists.is_empty() {
+                    ui.horizontal(|ui| {
+                        muted(ui, "没有匹配的歌单");
+                        if link(ui, "清除搜索").clicked() {
+                            self.search.clear();
+                        }
+                    });
+                    return;
+                }
+                lists.sort_by(|a, b| a.1.title.cmp(&b.1.title));
+                let (cols, cell) = cloud_wall_grid(ui.available_width(), lists.len());
                 for chunk in lists.chunks(cols) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = CLOUD_WALL_GAP;

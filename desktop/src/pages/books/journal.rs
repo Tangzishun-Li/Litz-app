@@ -295,7 +295,7 @@ impl Desk {
             } else {
                 "搜索书名或作者"
             };
-            let field = egui::TextEdit::singleline(&mut self.filter)
+            let field = crate::desktop_ui::field(&mut self.filter)
                 .hint_text(hint)
                 .char_limit(100)
                 .margin(egui::vec2(12., 9.))
@@ -332,7 +332,7 @@ impl Desk {
                 for (label, date) in [("从", &mut self.from), ("至", &mut self.until)] {
                     ui.label(label);
                     ui.add(
-                        egui::TextEdit::singleline(date)
+                        crate::desktop_ui::field(date)
                             .char_limit(10)
                             .desired_width(115.)
                             .margin(egui::vec2(8., 6.))

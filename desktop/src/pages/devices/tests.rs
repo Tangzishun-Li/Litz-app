@@ -454,3 +454,70 @@ fn monitor_keeps_names_status_and_missing_samples_distinct_at_grid_breakpoints()
     assert!(empty.iter().any(|(text, _)| text == "没有匹配的设备"));
     assert!(!empty.iter().any(|(text, _)| text == "CPU"));
 }
+
+#[test]
+fn desktop_availability_filter_never_treats_cached_samples_as_live() {
+    let ctx = ui_context();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut page = Devices::default();
+    page.apply(cx.store, serde_json::from_value(fixture(now())).unwrap())
+        .unwrap();
+    let mut render = |page: &mut Devices, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1080., 1100.),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &mut cx));
+            },
+        )
+        .shapes
+        .into_iter()
+        .filter_map(|item| match item.shape {
+            egui::Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.visual_bounding_rect().center(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    render(&mut page, vec![]);
+    let pos = render(&mut page, vec![])
+        .into_iter()
+        .find(|(text, _)| text == "在线")
+        .unwrap()
+        .1;
+    for pressed in [true, false] {
+        render(
+            &mut page,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let live = render(&mut page, vec![]);
+    assert!(live.iter().any(|(text, _)| text == "合成主机甲"));
+    assert!(!live.iter().any(|(text, _)| text == "合成主机乙"));
+    page.report.as_mut().unwrap().cached = true;
+    let stale = render(&mut page, vec![]);
+    assert!(stale.iter().any(|(text, _)| text == "没有匹配的设备"));
+    assert!(!stale.iter().any(|(text, _)| text == "CPU"));
+    assert!(page.back());
+    let all = render(&mut page, vec![]);
+    assert!(all.iter().any(|(text, _)| text == "合成主机乙"));
+    assert!(!page.back() && page.work.is_none());
+}

@@ -48,7 +48,7 @@ impl Feeds {
             ui.weak("请核对站点。只向这个站点提交登录信息，授权保存在系统凭据保护的本机资料中。");
             confidential(
                 ui,
-                egui::TextEdit::singleline(&mut self.connect.url)
+                crate::desktop_ui::field(&mut self.connect.url)
                     .desired_width(width)
                     .hint_text("HTTPS 站点或 API 地址")
                     .char_limit(2048),
@@ -56,7 +56,7 @@ impl Feeds {
         }
         confidential(
             ui,
-            egui::TextEdit::singleline(&mut self.connect.name)
+            crate::desktop_ui::field(&mut self.connect.name)
                 .desired_width(width)
                 .hint_text(if local {
                     "本地账号名"
@@ -68,7 +68,7 @@ impl Feeds {
         if !local {
             confidential(
                 ui,
-                egui::TextEdit::singleline(&mut self.connect.password)
+                crate::desktop_ui::field(&mut self.connect.password)
                     .desired_width(width)
                     .hint_text("API 密码")
                     .password(true)
@@ -332,13 +332,13 @@ impl Feeds {
             ui.horizontal_wrapped(|ui| {
                 ui.label("名称");
                 ui.add(
-                    egui::TextEdit::singleline(&mut s.title)
+                    crate::desktop_ui::field(&mut s.title)
                         .char_limit(180)
                         .desired_width(150.),
                 );
                 ui.label("分组");
                 ui.add(
-                    egui::TextEdit::singleline(&mut s.group)
+                    crate::desktop_ui::field(&mut s.group)
                         .char_limit(80)
                         .desired_width(125.),
                 );
@@ -397,7 +397,7 @@ impl Feeds {
             ui.horizontal_wrapped(|ui| {
                 confidential(
                     ui,
-                    egui::TextEdit::singleline(&mut self.url)
+                    crate::desktop_ui::field(&mut self.url)
                         .char_limit(2048)
                         .desired_width(280.)
                         .hint_text("HTTPS 订阅地址"),
@@ -435,12 +435,17 @@ impl Feeds {
         }
         self.source_details(ui);
         ui.add_space(6.);
+        let search_width = (ui.available_width() - 380.).clamp(182., 480.);
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.source_filter)
-                    .hint_text("查找来源")
-                    .desired_width(160.),
+            let input = crate::desktop_ui::search(
+                ui,
+                &mut self.source_filter,
+                "查找来源或分组",
+                search_width,
             );
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                input.request_focus();
+            }
             let labels: BTreeSet<_> = self
                 .data
                 .sources
@@ -448,7 +453,12 @@ impl Feeds {
                 .map(|s| s.group.as_str())
                 .filter(|s| !s.is_empty())
                 .collect();
-            egui::ComboBox::from_id_salt("feed-groups")
+            if ui.available_size_before_wrap().x < 160. {
+                ui.end_row();
+            }
+            crate::desktop_ui::select("feed-groups")
+                .width(148.)
+                .truncate()
                 .selected_text(if self.source_group.is_empty() {
                     "全部分组"
                 } else {
@@ -494,7 +504,7 @@ impl Feeds {
                     ui.push_id(&s.id, |ui| {
                         ui.horizontal(|ui| {
                             let w =
-                                (ui.available_width() - if remote { 24. } else { 132. }).max(115.);
+                                (ui.available_width() - if remote { 20. } else { 160. }).max(88.);
                             ui.allocate_ui(Vec2::new(w, 60.), |ui| {
                                 ui.set_max_width(w);
                                 ui.vertical(|ui| {

@@ -262,12 +262,8 @@ impl Books {
         };
         if d.scope.mode >= 2 {
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut d.filter)
-                        .desired_width(164.)
-                        .char_limit(90)
-                        .hint_text("筛选来源"),
-                );
+                let width = (ui.available_width() - 246.).clamp(164., 410.);
+                crate::desktop_ui::search_limited(ui, &mut d.filter, "筛选来源", width, 90);
                 if ui.button("清空勾选").clicked() {
                     d.scope.chosen.clear();
                 }
@@ -340,11 +336,16 @@ impl Books {
             ui.selectable_value(&mut local, false, "已选书源");
             ui.selectable_value(&mut local, true, "只查书架");
             if local {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.discovery.local_query)
-                        .hint_text("本机书名、作者或分组")
-                        .desired_width(220.)
-                        .char_limit(128),
+                let width = (ui.available_width() - 320.).clamp(194., 520.);
+                if ui.available_size_before_wrap().x < width + 8. {
+                    ui.end_row();
+                }
+                crate::desktop_ui::search_limited(
+                    ui,
+                    &mut self.discovery.local_query,
+                    "本机书名、作者或分组",
+                    width,
+                    128,
                 );
                 if ui.button("带回关键词").clicked() {
                     self.search_term = self.discovery.local_query.clone();
@@ -386,14 +387,19 @@ impl Books {
         let mut submit = 0;
         let mut retry = false;
         ui.horizontal_wrapped(|ui| {
-            let input = ui.add_enabled(
-                !busy,
-                egui::TextEdit::singleline(&mut self.search_term)
-                    .hint_text("输入书名或作者")
-                    .desired_width(255.)
-                    .char_limit(128)
-                    .margin(7.0_f32),
-            );
+            let width =
+                (ui.available_width() - if total > 12 { 300. } else { 105. }).clamp(188., 580.);
+            let input = ui
+                .add_enabled_ui(!busy, |ui| {
+                    crate::desktop_ui::search_limited(
+                        ui,
+                        &mut self.search_term,
+                        "输入书名或作者",
+                        width,
+                        128,
+                    )
+                })
+                .inner;
             if !busy
                 && (action(
                     ui,
@@ -698,7 +704,7 @@ impl Books {
                         trial = Some(0);
                     }
                     ui.add(
-                        egui::TextEdit::singleline(&mut d.group)
+                        crate::desktop_ui::field(&mut d.group)
                             .desired_width(168.)
                             .hint_text("加入分组，可留空")
                             .char_limit(100),
@@ -713,12 +719,8 @@ impl Books {
         if installed {
             ui.weak("书架已有此版本。请从书架查更，避免覆盖原目录和进度。");
         } else {
-            ui.add(
-                egui::TextEdit::singleline(&mut d.chapter)
-                    .hint_text("按章节名或序号查找")
-                    .char_limit(100)
-                    .desired_width(261.),
-            );
+            let width = ui.available_width().min(530.);
+            crate::desktop_ui::search_limited(ui, &mut d.chapter, "按章节名或序号查找", width, 100);
             ui.weak("点任意一章试读。未加入书架前，退出后不保留进度、正文或笔记。");
             let q = d.chapter.trim().to_lowercase();
             let lines: Vec<_> = web

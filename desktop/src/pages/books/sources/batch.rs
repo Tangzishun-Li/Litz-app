@@ -259,17 +259,13 @@ impl Organizer {
             }
             n => format!("{n} 个分组"),
         };
-        egui::ComboBox::from_id_salt("source-group")
+        crate::desktop_ui::select("source-group")
             .close_behavior(egui::popup::PopupCloseBehavior::CloseOnClickOutside)
             .selected_text(caption)
             .width(135.)
             .height(285.)
             .show_ui(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(group_search)
-                        .hint_text("查找分组")
-                        .desired_width(180.),
-                );
+                crate::desktop_ui::search(ui, group_search, "查找分组", 198.);
                 if ui
                     .selectable_label(self.groups.is_empty(), "全部分组")
                     .clicked()
@@ -307,7 +303,7 @@ impl Organizer {
                 }
             });
         let old = self.status;
-        egui::ComboBox::from_id_salt("source-state")
+        crate::desktop_ui::select("source-state")
             .selected_text(["全部状态", "已启用", "已停用"][self.status as usize])
             .width(92.)
             .show_ui(ui, |ui| {
@@ -532,7 +528,7 @@ impl Organizer {
             });
             ui.add_space(3.);
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("source-batch-mode")
+                crate::desktop_ui::select("source-batch-mode")
                     .selected_text(self.op.label())
                     .width(130.)
                     .show_ui(ui, |ui| {
@@ -546,7 +542,7 @@ impl Organizer {
                 if self.op.needs_groups() {
                     if ui
                         .add(
-                            egui::TextEdit::singleline(&mut self.text)
+                            crate::desktop_ui::field(&mut self.text)
                                 .char_limit(500)
                                 .hint_text(if self.op == Operation::Replace {
                                     "留空会移到未分组"

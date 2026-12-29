@@ -123,6 +123,8 @@ pub struct Feeds {
     remove: Option<String>,
     url: String,
     source_filter: String,
+    nav_query: String,
+    hide_queue: bool,
     source_group: String,
     preview: Vec<Source>,
     selected: BTreeSet<String>,
@@ -613,13 +615,16 @@ impl Feeds {
             });
         }
         if self.reader.is_some() {
-            self.article_ui(ui, cx);
+            self.article_workspace(ui, cx);
             return;
         }
+        let wide = ui.available_width() >= 830.;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("RSS 阅读").size(26.).strong());
-            ui.add_space(12.);
-            tabs(ui).show(ui, |ui| {
+            ui.label(RichText::new("RSS 阅读").size(24.).strong());
+            if !wide && ui.available_size_before_wrap().x < 266. {
+                ui.end_row();
+            }
+            tabs(ui).corner_radius(10).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.panel, Panel::Articles, "最新文章");
                     ui.selectable_value(&mut self.panel, Panel::Subscriptions, "订阅源");
@@ -634,29 +639,38 @@ impl Feeds {
             } else {
                 "本地".to_string()
             };
-            if ui
-                .link(format!("{}  ▼", parser::clean(&label, 24)))
-                .on_hover_text("选择账号")
-                .clicked()
-            {
-                self.panel = Panel::Settings;
-            }
-            if self.panel != Panel::Settings && self.jobs.is_none() && action(ui, "刷新").clicked()
-            {
-                self.refresh(
-                    &ctx,
-                    cx.store,
-                    false,
-                    self.filter == Filter::Stars && self.panel == Panel::Articles,
-                );
+            let mut controls = |ui: &mut Ui| {
+                if self.panel != Panel::Settings
+                    && self.jobs.is_none()
+                    && action(ui, "刷新").clicked()
+                {
+                    self.refresh(
+                        &ctx,
+                        cx.store,
+                        false,
+                        self.filter == Filter::Stars && self.panel == Panel::Articles,
+                    );
+                }
+                if ui
+                    .button(format!("账号 · {}", parser::clean(&label, 14)))
+                    .on_hover_text("选择账号")
+                    .clicked()
+                {
+                    self.panel = Panel::Settings;
+                }
+            };
+            if wide {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
+            } else {
+                controls(ui);
             }
         });
-        ui.add_space(10.);
+        ui.add_space(5.);
         if self.panel != Panel::Settings {
             self.connect = Connect::default();
         }
         match self.panel {
-            Panel::Articles => self.articles_ui(ui, cx),
+            Panel::Articles => self.article_workspace(ui, cx),
             Panel::Subscriptions => self.subscriptions_ui(ui, cx),
             Panel::Settings => self.settings_ui(ui, cx),
         }
@@ -738,6 +752,8 @@ mod tests {
             egui::Shape::Text(text) => text.galley.text() == "当前 1 篇 · 未读 1 篇",
             _ => false,
         }));
+        feeds.nav_query = "测试来源".into();
+        frame(&mut feeds, &mut cx, 1280.);
         feeds.open_article(&ctx, cx.store, &key, vec![key.clone()]);
         frame(&mut feeds, &mut cx, 860.);
         assert!(feeds.reader.is_some());
@@ -746,6 +762,7 @@ mod tests {
         next.add(Account::local("其他账号")).unwrap();
         feeds.load(next, cx.store, None, None).unwrap();
         assert!(feeds.reader.is_none() && feeds.data.entries.is_empty() && feeds.jobs.is_none());
+        assert!(feeds.nav_query.is_empty());
         assert!(cx
             .store
             .get::<Vec<String>>("feeds.sync.ids.v1")

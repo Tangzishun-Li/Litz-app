@@ -131,7 +131,7 @@ impl Desk {
         }
     }
     fn search(&mut self, ui: &mut Ui) -> String {
-        let field = egui::TextEdit::singleline(&mut self.query)
+        let field = crate::desktop_ui::field(&mut self.query)
             .hint_text("筛选书名或作者")
             .char_limit(160)
             .desired_width((ui.available_width() - 24.).clamp(120., 540.))
@@ -160,7 +160,7 @@ impl Desk {
         };
         ui.horizontal_wrapped(|ui| {
             ui.strong("书名");
-            let field = egui::TextEdit::singleline(&mut a.title)
+            let field = crate::desktop_ui::field(&mut a.title)
                 .hint_text("输入书名")
                 .char_limit(180)
                 .margin(egui::vec2(10., 8.))
@@ -210,7 +210,7 @@ impl Desk {
                 ui.weak(
                     "打开 JSON 或直接粘贴书单。只比对书名和作者，原书、分组、笔记与进度保持不变。",
                 );
-                let field = egui::TextEdit::multiline(&mut self.raw)
+                let field = crate::desktop_ui::editor(&mut self.raw)
                     .desired_rows(5)
                     .char_limit(share::CAP)
                     .margin(egui::vec2(12., 10.))

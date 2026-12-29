@@ -82,15 +82,30 @@ impl Panel {
         } else {
             Target::local()
         };
+        if ui.available_width() >= 800. {
+            ui.columns(2, |cols| {
+                self.version(&mut cols[0], synthetic, target.ok());
+                self.channels(&mut cols[1], synthetic, target);
+            });
+        } else {
+            self.version(ui, synthetic, target.ok());
+            self.channels(ui, synthetic, target);
+        }
+    }
+
+    fn version(&mut self, ui: &mut Ui, _synthetic: bool, target: Option<Target>) {
         group(ui, "本机版本", |ui| {
             ui.strong("桌面主程序");
             ui.label(format!("运行中 · {}", env!("CARGO_PKG_VERSION")));
-            if let Ok(platform) = target {
+            if let Some(platform) = target {
                 ui.label(platform.label());
             }
             #[cfg(windows)]
-            self.components(ui, synthetic);
+            self.components(ui, _synthetic);
         });
+    }
+
+    fn channels(&mut self, ui: &mut Ui, synthetic: bool, target: Result<Target, &'static str>) {
         group(ui, "应用更新", |ui| {
             if synthetic {
                 ui.weak("演示模式不访问发布仓库或读取安装信息。");

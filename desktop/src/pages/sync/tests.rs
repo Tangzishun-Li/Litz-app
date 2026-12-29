@@ -765,6 +765,50 @@ fn small_window_has_a_usable_page_and_no_work_without_consent() {
 }
 
 #[test]
+fn desktop_pairing_columns_stack_without_enabling_sync_or_revealing_secrets() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut page = SyncPage {
+        key: "synthetic-private-key".to_owned(),
+        code: "synthetic-private-code".to_owned(),
+        ..Default::default()
+    };
+    for (width, split) in [(360., false), (1180., true)] {
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 1800.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page.pair_form(ui, &mut store).unwrap();
+                });
+            },
+        );
+        let mut positions = std::collections::HashMap::new();
+        for item in out.shapes {
+            if let egui::Shape::Text(t) = item.shape {
+                let label = t.galley.text();
+                assert!(!label.contains("synthetic-private"));
+                positions.insert(label.to_owned(), t.pos);
+            }
+        }
+        let start = positions["首台设备"];
+        let access = positions["授权与密钥"];
+        if split {
+            assert!(access.x > start.x + 350. && (access.y - start.y).abs() < 1.);
+        } else {
+            assert!(access.y > start.y && (access.x - start.x).abs() < 1.);
+        }
+        assert!(page.job.is_none() && page.server_grants.is_empty());
+        assert!(!page.settings.running && !page.saved && !page.reveal);
+    }
+}
+
+#[test]
 fn ctrl_z_cannot_restore_the_previous_pairing_key_or_lan_capability() {
     use egui::{Event, Key, Modifiers, TextEdit};
     let ctx = egui::Context::default();

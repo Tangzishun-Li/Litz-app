@@ -243,6 +243,7 @@ pub(super) struct Insights {
     delivery: delivery::Panel,
     selected: Option<i64>,
     by_service: bool,
+    backup_issues: bool,
     nas: Option<Nas>,
     nas_received: Option<Instant>,
     costs: Option<(String, Costs)>,
@@ -703,46 +704,44 @@ impl Insights {
         })
     }
     pub fn shortcuts(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("巡检与备份").clicked() {
-                self.go(View::Ops)
+        if ui.button("巡检与备份").clicked() {
+            self.go(View::Ops)
+        }
+        if self.cache.prefs.enabled {
+            let status = self.status();
+            ui.colored_label(
+                if status == "巡检正常" {
+                    accent(ui)
+                } else {
+                    warn(ui)
+                },
+                status,
+            );
+            if ui.button("备份中心").clicked() {
+                self.go(View::Backups)
             }
-            if self.cache.prefs.enabled {
-                let status = self.status();
-                ui.colored_label(
-                    if status == "巡检正常" {
-                        accent(ui)
-                    } else {
-                        warn(ui)
-                    },
-                    status,
+        }
+        if ui.button("飞牛 NAS").clicked() {
+            self.go(View::Nas)
+        }
+        if self.cache.prefs.enabled {
+            if let Some(m) = self
+                .cache
+                .summary
+                .as_ref()
+                .and_then(|s| s.latest.as_ref())
+                .and_then(|r| r.hosts.iter().find(|m| m.id == "nas"))
+            {
+                quiet(
+                    ui,
+                    format!(
+                        "{}  ·  完整校验 {}",
+                        center::capacity(m),
+                        center::count(m.verified)
+                    ),
                 );
-                if ui.button("备份中心").clicked() {
-                    self.go(View::Backups)
-                }
             }
-            if ui.button("飞牛 NAS").clicked() {
-                self.go(View::Nas)
-            }
-            if self.cache.prefs.enabled {
-                if let Some(m) = self
-                    .cache
-                    .summary
-                    .as_ref()
-                    .and_then(|s| s.latest.as_ref())
-                    .and_then(|r| r.hosts.iter().find(|m| m.id == "nas"))
-                {
-                    quiet(
-                        ui,
-                        format!(
-                            "{}  ·  完整校验 {}",
-                            center::capacity(m),
-                            center::count(m.verified)
-                        ),
-                    );
-                }
-            }
-        });
+        }
     }
 }
 fn quiet(ui: &mut Ui, text: impl Into<String>) {

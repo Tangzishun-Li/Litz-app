@@ -56,7 +56,7 @@ impl Books {
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add(
-                            egui::TextEdit::singleline(&mut d.query)
+                            crate::desktop_ui::field(&mut d.query)
                                 .desired_width(188.)
                                 .char_limit(120)
                                 .hint_text("书名、作者或来源"),
@@ -68,7 +68,7 @@ impl Books {
                     if ui.available_size_before_wrap().x < 132. {
                         ui.end_row();
                     }
-                    egui::ComboBox::from_id_salt("serial-groups")
+                    crate::desktop_ui::select("serial-groups")
                         .width(128.)
                         .truncate()
                         .selected_text(if d.group.is_empty() {

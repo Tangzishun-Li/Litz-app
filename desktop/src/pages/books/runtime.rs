@@ -921,7 +921,7 @@ mod tests {
             };
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    super::confidential(ui, egui::TextEdit::singleline(value).password(true))
+                    super::confidential(ui, crate::desktop_ui::field(value).password(true))
                         .request_focus();
                 });
             });

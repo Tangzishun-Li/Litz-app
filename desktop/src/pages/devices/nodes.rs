@@ -1,8 +1,8 @@
 use super::{
-    accent, error, field, grid, json_box, load, matched, muted, net, now, page, primary, save,
-    stamp, sub, summary, tile, title,
+    accent, error, field, filters, json_box, load, matched, muted, net, now, page, primary,
+    records, save, stamp, sub, summary, tile, title,
     traffic::{self, volume, Agent, Owned, Usage},
-    valid_text, Context, Job, Result, Store,
+    valid_text, Column, Context, Job, Result, Store,
 };
 use chrono::{Local, NaiveDate};
 use egui::{RichText, Ui};
@@ -62,30 +62,8 @@ impl Plan {
         }
     }
 
-    fn draw(&self, ui: &mut Ui, time: i64) {
+    fn description(&self, ui: &mut Ui, time: i64) {
         sub(ui, &self.label);
-        let usage = &self.usage;
-        let remaining = if usage.total == Some(0) {
-            "不限流量".into()
-        } else {
-            volume(usage.remaining())
-        };
-        ui.horizontal_wrapped(|ui| {
-            if let Some(pct) = usage.percent() {
-                ring(ui, pct);
-            }
-            ui.vertical(|ui| {
-                muted(ui, "剩余");
-                ui.label(RichText::new(remaining).size(22.).strong());
-                if usage.total.is_some_and(|n| n != 0) {
-                    muted(ui, format!("共 {}", volume(usage.total)));
-                }
-            });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("上行  {}", volume(usage.upload)));
-            ui.label(format!("下行  {}", volume(usage.download)));
-        });
         if self.due(time) {
             error(ui, &self.hint(time));
         } else {
@@ -104,6 +82,69 @@ impl Plan {
                 |at| format!("上次查询  {}", stamp(at)),
             ),
         );
+    }
+
+    fn usage(&self, ui: &mut Ui) {
+        let usage = &self.usage;
+        let remaining = if usage.total == Some(0) {
+            "不限流量".into()
+        } else {
+            volume(usage.remaining())
+        };
+        ui.horizontal_wrapped(|ui| {
+            if let Some(pct) = usage.percent() {
+                ring(ui, pct);
+            }
+            ui.vertical(|ui| {
+                muted(ui, "剩余");
+                ui.label(RichText::new(remaining).size(22.).strong());
+                if usage.total.is_some_and(|n| n != 0) {
+                    muted(ui, format!("共 {}", volume(usage.total)));
+                }
+            });
+        });
+        transfer_mix(ui, usage.upload, usage.download);
+    }
+}
+
+fn transfer_mix(ui: &mut Ui, up: Option<u64>, down: Option<u64>) {
+    let blue = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(145, 196, 244)
+    } else {
+        egui::Color32::from_rgb(51, 100, 154)
+    };
+    let green = accent(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(blue, format!("上行  {}", volume(up)));
+        ui.colored_label(green, format!("下行  {}", volume(down)));
+    });
+    if let (Some(up), Some(down)) = (up, down) {
+        let total = up as f64 + down as f64;
+        if total > 0. {
+            let (bar, response) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.), egui::Sense::hover());
+            let fraction = (up as f64 / total) as f32;
+            let split = bar.left() + fraction * bar.width();
+            if up > 0 {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(bar.min, egui::pos2(split, bar.bottom())),
+                    3,
+                    blue,
+                );
+            }
+            if down > 0 {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(split, bar.top()), bar.max),
+                    3,
+                    green,
+                );
+            }
+            response.on_hover_text(format!(
+                "已用流量中，上行 {:.1}% · 下行 {:.1}%",
+                fraction * 100.,
+                (1. - fraction) * 100.
+            ));
+        }
     }
 }
 
@@ -207,6 +248,7 @@ impl Edit {
                 "添加套餐"
             },
         );
+        ui.strong("套餐别名");
         field(ui, &mut self.plan.label, "套餐别名", 40, false);
         if !self.plan.link.is_empty() {
             ui.checkbox(&mut self.remove_link, "移除原链接和用量，仅记录到期日");
@@ -214,6 +256,7 @@ impl Edit {
             ui.checkbox(&mut self.remove_link, "仅记录到期日");
         }
         if !self.remove_link {
+            ui.strong("订阅地址");
             field(
                 ui,
                 &mut self.new_link,
@@ -245,8 +288,16 @@ impl Edit {
                 ui.selectable_value(&mut self.plan.client, Agent::SingBox, "sing-box 兼容");
             });
         }
-        field(ui, &mut self.plan.until, "到期日 · YYYY-MM-DD", 10, false);
-        ui.add(egui::Slider::new(&mut self.plan.lead, 0..=30).text("提前提醒天数"));
+        ui.strong("到期提醒");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                crate::desktop_ui::field(&mut self.plan.until)
+                    .desired_width(215.)
+                    .char_limit(10)
+                    .hint_text("到期日 · YYYY-MM-DD"),
+            );
+            ui.add(egui::Slider::new(&mut self.plan.lead, 0..=30).text("提前提醒天数"));
+        });
         muted(
             ui,
             "手动日期优先于服务商，提醒在 Litz 运行时显示。保存后不立即查询。",
@@ -255,8 +306,19 @@ impl Edit {
     }
 }
 
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Scope {
+    #[default]
+    All,
+    Plans,
+    Owned,
+    Due,
+}
+
 #[derive(Default)]
 pub struct Nodes {
+    query: String,
+    scope: Scope,
     loaded: bool,
     blocked: bool,
     data: Data,
@@ -290,7 +352,7 @@ enum Setup {
 }
 
 impl Setup {
-    fn card(self, ui: &mut Ui, wide: bool) -> bool {
+    fn row(self, ui: &mut Ui) -> bool {
         use super::{guide, Mark};
         let (icon, name, source, detail, button) = match self {
             Self::Plan => (
@@ -315,34 +377,36 @@ impl Setup {
                 "导入节点快照",
             ),
         };
-        let mut clicked = false;
-        tile(ui, |ui| {
-            if wide {
-                ui.vertical_centered(|ui| {
-                    self.illustration(ui);
-                    ui.label(RichText::new(name).size(20.).strong());
-                    ui.label(RichText::new(format!("{source}\n{detail}")).size(15.));
-                });
-                ui.add_space(8.);
-            } else {
-                guide(ui, icon, name, &format!("{source}，{detail}。"));
-            }
-            let mut action = egui::Button::new(button);
-            if matches!(self, Self::Plan) {
-                action =
-                    egui::Button::new(RichText::new(button).strong().color(egui::Color32::WHITE))
-                        .fill(egui::Color32::from_rgb(16, 121, 105));
-            }
-            clicked = ui.add_sized([ui.available_width(), 38.], action).clicked();
-        });
-        clicked
+        let width = ui.available_width();
+        let mut action = egui::Button::new(button);
+        if matches!(self, Self::Plan) {
+            action = egui::Button::new(RichText::new(button).strong().color(egui::Color32::WHITE))
+                .fill(egui::Color32::from_rgb(16, 121, 105));
+        }
+        if width < 576. {
+            guide(ui, icon, name, &format!("{source}，{detail}。"));
+            return ui.add_sized([width.min(168.), 36.], action).clicked();
+        }
+        ui.horizontal(|ui| {
+            self.illustration(ui);
+            let description = (ui.available_width() - 168.).max(1.);
+            ui.vertical(|ui| {
+                ui.set_width(description);
+                sub(ui, name);
+                ui.label(RichText::new(format!("{source}，{detail}。")).size(15.));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_sized([145., 36.], action).clicked()
+            })
+            .inner
+        })
+        .inner
     }
 
     // These are symbols for setup paths, never sample traffic readings.
     fn illustration(self, ui: &mut Ui) {
         use egui::{vec2, Color32, Rect, StrokeKind};
-        let (rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 96.), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(76., 76.), egui::Sense::hover());
         let p = ui.painter_at(rect);
         let ink = match (self, ui.visuals().dark_mode) {
             (Self::Plan, _) => accent(ui),
@@ -356,7 +420,7 @@ impl Setup {
         let stroke = egui::Stroke::new(2.5_f32, ink);
         let line = |a, b| p.line_segment([a, b], stroke);
         p.rect_filled(rect, 12., ink.gamma_multiply(0.07));
-        p.circle_filled(c, 36., ink.gamma_multiply(0.09));
+        p.circle_filled(c, 31., ink.gamma_multiply(0.09));
         match self {
             Self::Plan => {
                 p.circle_stroke(c, 20., stroke);
@@ -407,21 +471,16 @@ impl Setup {
 fn setup_choices(ui: &mut Ui) -> Option<Setup> {
     let paths = [Setup::Plan, Setup::Reminder, Setup::Snapshot];
     let mut selected = None;
-    if ui.available_width() >= 820. {
-        ui.columns(3, |cols| {
-            for (col, path) in cols.iter_mut().zip(paths) {
-                if path.card(col, true) {
-                    selected = Some(path);
-                }
+    tile(ui, |ui| {
+        for (i, path) in paths.into_iter().enumerate() {
+            if i > 0 {
+                ui.separator();
             }
-        });
-    } else {
-        for path in paths {
-            if path.card(ui, false) {
+            if path.row(ui) {
                 selected = Some(path);
             }
         }
-    }
+    });
     muted(
         ui,
         "订阅链接只在本机加密保存。查询时由本机直连服务商，仅读取流量和到期信息。",
@@ -452,7 +511,16 @@ impl Nodes {
     }
 
     pub fn back(&mut self) -> bool {
-        self.edit.take().is_some() || self.import.take().is_some() || self.delete.take().is_some()
+        if self.edit.take().is_some()
+            || self.import.take().is_some()
+            || self.delete.take().is_some()
+        {
+            return true;
+        }
+        let active = !self.query.is_empty() || self.scope != Scope::All;
+        self.query.clear();
+        self.scope = Scope::All;
+        active
     }
 
     pub fn deactivate(&mut self, _: &mut Context<'_>) {
@@ -478,6 +546,8 @@ impl Nodes {
         }
         self.commit(store, data)?;
         self.edit = None;
+        self.query.clear();
+        self.scope = Scope::All;
         self.failed.clear();
         Ok(())
     }
@@ -503,6 +573,8 @@ impl Nodes {
             },
         )?;
         self.import = None;
+        self.query.clear();
+        self.scope = Scope::All;
         Ok(())
     }
 
@@ -639,7 +711,7 @@ impl Nodes {
         }
     }
 
-    fn owned(&self, ui: &mut Ui, query: &str) {
+    fn owned(&self, ui: &mut Ui, query: &str) -> bool {
         let time = now();
         let max = self
             .data
@@ -657,47 +729,55 @@ impl Nodes {
             .filter(|node| matched(query, &node.label))
             .collect();
         if rows.is_empty() {
-            return;
+            return false;
         }
-        sub(ui, "自有节点 · 导入采样");
-        grid(ui, &rows, |ui, _, n| {
-            sub(ui, &n.label);
-            muted(ui, format!("采样  {}", stamp(n.at)));
-            if !n.fresh(time) {
-                muted(ui, "采样已过期，请更新快照");
-                return;
-            }
-            ui.label(
-                RichText::new(format!("今日  {}", volume(Some(n.total()))))
-                    .size(21.)
-                    .color(accent(ui)),
-            );
-            ui.add(
-                egui::ProgressBar::new(n.total() as f32 / max as f32)
-                    .desired_height(6.)
-                    .fill(accent(ui)),
-            );
-            ui.label(format!(
-                "上行 {}   下行 {}",
-                volume(Some(n.upload)),
-                volume(Some(n.download))
-            ));
-            ui.collapsing("本月与速率", |ui| {
-                ui.label(format!(
-                    "月上行 {}   月下行 {}",
-                    volume(n.month_upload),
-                    volume(n.month_download)
-                ));
-                let rate = |n: Option<u64>| {
-                    n.map_or_else(|| "未提供".into(), |x| format!("{}/s", volume(Some(x))))
-                };
-                ui.label(format!("接收 {}   发送 {}", rate(n.rx), rate(n.tx)));
-                ui.label(format!(
-                    "今日活跃账号  {}",
-                    n.users.map_or_else(|| "未提供".into(), |n| n.to_string())
-                ));
-            });
-        });
+        sub(ui, format!("自有节点 · 导入采样  {}", rows.len()));
+        records(
+            ui,
+            &rows,
+            |n| egui::Id::new(("owned", &n.id)),
+            |ui, n, column| match column {
+                Column::Name => {
+                    sub(ui, &n.label);
+                    muted(ui, format!("采样  {}", stamp(n.at)));
+                    if !n.fresh(time) {
+                        muted(ui, "采样已过期，请更新快照");
+                    }
+                }
+                _ if !n.fresh(time) => (),
+                Column::Usage => {
+                    ui.label(
+                        RichText::new(format!("今日  {}", volume(Some(n.total()))))
+                            .size(21.)
+                            .color(accent(ui)),
+                    );
+                    ui.add(
+                        egui::ProgressBar::new(n.total() as f32 / max as f32)
+                            .desired_height(6.)
+                            .fill(accent(ui)),
+                    );
+                    transfer_mix(ui, Some(n.upload), Some(n.download));
+                }
+                Column::Manage => {
+                    ui.collapsing("本月与速率", |ui| {
+                        ui.label(format!(
+                            "月上行 {}   月下行 {}",
+                            volume(n.month_upload),
+                            volume(n.month_download)
+                        ));
+                        let rate = |n: Option<u64>| {
+                            n.map_or_else(|| "未提供".into(), |x| format!("{}/s", volume(Some(x))))
+                        };
+                        ui.label(format!("接收 {}   发送 {}", rate(n.rx), rate(n.tx)));
+                        ui.label(format!(
+                            "今日活跃账号  {}",
+                            n.users.map_or_else(|| "未提供".into(), |n| n.to_string())
+                        ));
+                    });
+                }
+            },
+        );
+        true
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
@@ -777,58 +857,97 @@ impl Nodes {
                     }
                     return;
                 }
-                self.owned(ui, cx.query);
+                let query = ui
+                    .add_enabled_ui(self.delete.is_none(), |ui| {
+                        filters(
+                            ui,
+                            &mut self.query,
+                            cx.query,
+                            "查找套餐或节点",
+                            |ui| {
+                                for (scope, title) in [
+                                    (Scope::All, "全部"),
+                                    (Scope::Plans, "服务商套餐"),
+                                    (Scope::Owned, "自有节点"),
+                                    (Scope::Due, "临期与到期"),
+                                ] {
+                                    ui.selectable_value(&mut self.scope, scope, title);
+                                }
+                            },
+                        )
+                    })
+                    .inner;
+                let displayed =
+                    matches!(self.scope, Scope::All | Scope::Owned) && self.owned(ui, &query);
+                if self.scope == Scope::Owned {
+                    if !displayed {
+                        muted(ui, "没有匹配的自有节点");
+                    }
+                    return;
+                }
+                let time = now();
                 let rows: Vec<_> = self
                     .data
                     .plans
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| matched(cx.query, &p.label))
+                    .filter(|(i, p)| {
+                        self.delete == Some(*i)
+                            || (matched(&query, &p.label)
+                                && (self.scope != Scope::Due || p.due(time)))
+                    })
                     .collect();
-                if self.data.plans.is_empty() {
+                if rows.is_empty() {
+                    if !displayed {
+                        muted(ui, "没有匹配的套餐或节点");
+                    }
                     return;
                 }
-                if rows.is_empty() {
-                    muted(ui, "没有匹配的套餐");
-                } else {
-                    sub(ui, format!("服务商套餐  {}", rows.len()));
-                }
+                sub(ui, format!("服务商套餐  {}", rows.len()));
                 let mut action = None;
-                grid(ui, &rows, |ui, _, &(i, p)| {
-                    p.draw(ui, now());
-                    if self.failed.contains(&i) {
-                        error(ui, "本次查询失败，保留上次记录");
-                    }
-                    if self.active == Some(i) {
-                        ui.spinner();
-                    }
-                    if self.delete == Some(i) {
-                        ui.label("删除本机链接与用量记录？");
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("确认删除").clicked() {
-                                action = Some(Action::Delete(i));
+                records(
+                    ui,
+                    &rows,
+                    |(_, p)| egui::Id::new(("plan", &p.label)),
+                    |ui, &(i, p), column| match column {
+                        Column::Name => p.description(ui, time),
+                        Column::Usage => p.usage(ui),
+                        Column::Manage => {
+                            if self.failed.contains(&i) {
+                                error(ui, "本次查询失败，保留上次记录");
                             }
-                            if ui.button("取消").clicked() {
-                                action = Some(Action::Cancel);
+                            if self.active == Some(i) {
+                                ui.spinner();
                             }
-                        });
-                    } else if self.browse() && !self.busy() {
-                        ui.horizontal_wrapped(|ui| {
-                            if !p.link.is_empty() && ui.button("查询").clicked() {
-                                action = Some(Action::Query(i));
+                            if self.delete == Some(i) {
+                                ui.label("删除本机链接与用量记录？");
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("确认删除").clicked() {
+                                        action = Some(Action::Delete(i));
+                                    }
+                                    if ui.button("取消").clicked() {
+                                        action = Some(Action::Cancel);
+                                    }
+                                });
+                            } else if self.browse() && !self.busy() {
+                                ui.horizontal_wrapped(|ui| {
+                                    if !p.link.is_empty() && ui.button("查询").clicked() {
+                                        action = Some(Action::Query(i));
+                                    }
+                                    if ui.button("编辑").clicked() {
+                                        action = Some(Action::Edit(i));
+                                    }
+                                    if i > 0 && ui.button("置顶").clicked() {
+                                        action = Some(Action::Pin(i));
+                                    }
+                                    if ui.button("删除").clicked() {
+                                        action = Some(Action::Remove(i));
+                                    }
+                                });
                             }
-                            if ui.button("编辑").clicked() {
-                                action = Some(Action::Edit(i));
-                            }
-                            if i > 0 && ui.button("置顶").clicked() {
-                                action = Some(Action::Pin(i));
-                            }
-                            if ui.button("删除").clicked() {
-                                action = Some(Action::Remove(i));
-                            }
-                        });
-                    }
-                });
+                        }
+                    },
+                );
                 if let Some(act) = action {
                     self.problem = self.handle(cx.store, act).err();
                     ui.ctx().request_repaint();

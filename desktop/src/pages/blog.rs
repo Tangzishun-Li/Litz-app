@@ -39,6 +39,7 @@ enum Mode {
 struct Editor {
     draft: Article,
     mode: Mode,
+    live_preview: bool,
     confirm: Option<Confirm>,
     versions: Option<Revisions>,
     dirty: Option<Instant>,
@@ -50,6 +51,7 @@ impl Editor {
         Self {
             draft,
             mode: Mode::Write,
+            live_preview: true,
             confirm: None,
             versions: None,
             dirty: None,
@@ -127,6 +129,7 @@ pub struct Blog {
     remote: Vec<Article>,
     documents_loaded: bool,
     query: String,
+    kind_filter: Option<&'static str>,
     pending: Option<Pending>,
     topics: Workbench,
     message: String,
@@ -508,9 +511,26 @@ impl Blog {
                 } else {
                     "博客工作室"
                 })
-                .size(26.)
+                .size(24.)
                 .strong(),
             );
+            if let Some(editor) = &self.editor {
+                let row = &editor.draft;
+                ui.label(
+                    egui::RichText::new(row.label())
+                        .strong()
+                        .color(views::accent(ui)),
+                );
+                ui.weak(format!("{} 字", row.body.chars().count()));
+                if editor.dirty.is_some() {
+                    ui.weak("正在保存");
+                } else if self.local.contains_key(&row.local) {
+                    ui.weak("已存本机");
+                }
+                if !row.id.is_empty() {
+                    ui.weak(format!("站点第 {} 版", row.version));
+                }
+            }
             if !self.blocked
                 && self.pending.is_none()
                 && self.editor.is_none()
@@ -518,7 +538,7 @@ impl Blog {
                 && !self.topics.open
                 && (!self.local.is_empty() || self.session.is_some())
             {
-                if ui.button("＋ 写文章").clicked() {
+                if views::primary(ui, "＋ 写文章", true) {
                     self.create("post");
                 }
                 if ui.button("＋ 知识库").clicked() {

@@ -59,7 +59,7 @@ impl Shell {
                 ui.label("已选文件");
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut *state.code)
+                        crate::desktop_ui::field(&mut *state.code)
                             .hint_text("24 位导入码")
                             .password(true)
                             .char_limit(35),

@@ -35,8 +35,14 @@ fn device(cx: &mut Context<'_>) -> Devices {
 fn backup_times_do_not_promote_later_or_previous_evidence() {
     let checked = 1_700_000_060;
     assert_eq!(center::backup_time(None, checked, None), "未记录");
-    assert_eq!(center::backup_time(Some(checked), checked, None), stamp(checked));
-    assert_eq!(center::backup_time(Some(checked + 1), checked, None), "晚于巡检");
+    assert_eq!(
+        center::backup_time(Some(checked), checked, None),
+        stamp(checked)
+    );
+    assert_eq!(
+        center::backup_time(Some(checked + 1), checked, None),
+        "晚于巡检"
+    );
     assert_eq!(
         center::backup_time(Some(checked - 60), checked, Some(checked)),
         format!("{} · 早于采集", stamp(checked - 60))
@@ -87,6 +93,46 @@ fn backup_notes_distinguish_offline_source_from_group_alerts() {
     b.pending = 0;
     b.versions = 0;
     assert_eq!(center::backup_status(&b), "尚无归档");
+}
+
+#[test]
+fn attention_filter_keeps_source_and_group_alerts_on_a_completed_archive() {
+    let mut s = sample();
+    let r = s.latest.as_mut().unwrap();
+    let mut b = r.backups[0].clone();
+    let source = r.hosts.iter_mut().find(|m| m.id == b.host).unwrap();
+    source.reachable = true;
+    source.issues.clear();
+    b.pending = 0;
+    b.failed = false;
+    b.empty = false;
+    b.versions = 2;
+    let mut event = s.events[0].clone();
+    s.events.clear();
+    assert!(!center::needs_attention(&b, &s));
+    event.phase = "open".into();
+    event.host = b.host.clone();
+    event.group = Some(b.group.clone());
+    event.service = None;
+    event.code = "backup_late".into();
+    s.events.push(event);
+    assert!(center::needs_attention(&b, &s));
+    s.events[0].code = "backup_failed".into();
+    assert!(center::needs_attention(&b, &s));
+    s.events[0].group = None;
+    assert!(!center::needs_attention(&b, &s));
+    s.events[0].code = "offline".into();
+    assert!(center::needs_attention(&b, &s));
+    s.events.clear();
+    b.pending = 1;
+    assert!(center::needs_attention(&b, &s));
+    b.pending = 0;
+    b.failed = true;
+    assert!(center::needs_attention(&b, &s));
+    b.failed = false;
+    b.empty = true;
+    b.mode = "book".into();
+    assert!(center::needs_attention(&b, &s));
 }
 
 #[test]
