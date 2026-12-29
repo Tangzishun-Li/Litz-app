@@ -40,6 +40,7 @@ class PreviewTests(unittest.TestCase):
             preview.files("preview-../music")
 
     def test_detail_set_keeps_existing_gallery_unchanged(self):
+        self.assertEqual(preview.files("preview-hosts"), {"ops-overview.png": "hosts"})
         expected = set("library b5-rss-list discovery refresh-plan ops-overview ops-backup widgets-live music-favorites music-details music-candidates".split())
         self.assertEqual(preview.files("preview-details"), {name+".png": "details" for name in expected})
         self.assertFalse(set(preview.files("preview-details")) & set(preview.files("preview-all")))

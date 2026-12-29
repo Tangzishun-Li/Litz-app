@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux &&
    "${HOSTED_RUNNER:-}" == github-hosted && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]
-case "$SUITE" in preview-workspace|preview-music|preview-reader|preview-all|preview-details) ;; *) exit 2 ;; esac
+case "$SUITE" in preview-workspace|preview-music|preview-reader|preview-all|preview-details|preview-hosts) ;; *) exit 2 ;; esac
 [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" && "$PREVIEW_START" =~ ^[0-9]+$ ]]
 [[ ! -e out/android-preview && ! -e out/report ]]
 work=$(mktemp -d "$RUNNER_TEMP/litz-preview.XXXXXXXX")

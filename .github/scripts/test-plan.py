@@ -124,6 +124,7 @@ if sys.argv[1:2] == ["preview"]:
     suites = {
         "preview-workspace": gallery,
         "preview-details": gallery,
+        "preview-hosts": gallery,
         "preview-music": gallery,
         "preview-reader": {"identity", "previewReader"},
         "preview-all": gallery | {"previewReader"},

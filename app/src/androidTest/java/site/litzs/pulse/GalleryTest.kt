@@ -118,7 +118,7 @@ class GalleryTest {
         // Only the development job supplies this argument. The workspace suite
         // still walks the entire gallery and checks all interactions below.
         val preview = InstrumentationRegistry.getArguments().getString("preview")
-        check(preview == null || preview in setOf("preview-workspace", "preview-music", "preview-all", "preview-details"))
+        check(preview == null || preview in setOf("preview-workspace", "preview-music", "preview-all", "preview-details", "preview-hosts"))
         check(Build.HARDWARE in setOf("ranchu","goldfish"))
         check(PhoneIdentity.HUB=="https://test.invalid/pulse")
         val output=File(c.getExternalFilesDir(null),"gallery").apply{mkdirs()}
@@ -430,6 +430,28 @@ class GalleryTest {
             rssSession.stop()
             android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, rssAccount))
         }
+        fun hostShot() {
+            ui.runOnIdle { extra = -2 }
+            waitForFrame("host-grid") {
+                ui.activity.hasWindowFocus() &&
+                    ui.onAllNodesWithTag("ops-summary-card").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("ops-summary-card").assertIsDisplayed()
+            ui.onNodeWithText("主机健康").assertIsDisplayed()
+            val cards = listOf("seoul", "ca").map { id ->
+                val card = ui.onNodeWithTag("ops-host-$id").assertIsDisplayed().getUnclippedBoundsInRoot()
+                val bar = ui.onNodeWithTag("ops-disk-bar-$id", useUnmergedTree = true)
+                    .assertIsDisplayed().assertHeightIsEqualTo(4.dp).getUnclippedBoundsInRoot()
+                check(card.bottom - bar.bottom >= 11.dp) { "Disk bar cut off on $id" }
+                card
+            }
+            check(cards[0].top == cards[1].top && cards[0].bottom == cards[1].bottom)
+            capture("ops-overview")
+        }
+        if (preview == "preview-hosts") {
+            hostShot()
+            return
+        }
         if (preview == "preview-details") {
             fun scene(number: Int) {
                 ui.runOnIdle { extra = number }
@@ -449,10 +471,7 @@ class GalleryTest {
             scene(-1)
             ui.onNodeWithText("全局计划").assertIsDisplayed()
             frame("refresh-plan")
-            scene(-2)
-            ui.onNodeWithTag("ops-summary-card").assertIsDisplayed()
-            ui.onNodeWithText("主机健康").assertIsDisplayed()
-            frame("ops-overview")
+            hostShot()
             scene(-3)
             ui.onNodeWithText("备份与留存").assertIsDisplayed()
             ui.onNodeWithText("来源异常 1 台").assertIsDisplayed()

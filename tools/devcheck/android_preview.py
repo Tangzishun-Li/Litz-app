@@ -23,6 +23,8 @@ SUITES["preview-all"] = tuple(SCENES)
 # Keep the additional fixture paths independent of the standard gallery.
 SCENES["details"] = ("gallery", "library b5-rss-list discovery refresh-plan ops-overview ops-backup widgets-live music-favorites music-details music-candidates")
 SUITES["preview-details"] = ("details",)
+SCENES["hosts"] = ("gallery", "ops-overview")
+SUITES["preview-hosts"] = ("hosts",)
 
 
 def files(suite, folder=None):
