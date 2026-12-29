@@ -564,6 +564,31 @@ class QuotaFormatTest {
         for (goal in listOf(item.copy(task = 5), item.copy(daily = 5))) {
             assertTrue(runCatching { meter.edit(QuotaWatch(), goal, false, 101L, 10L, "version") }.isFailure)
         }
+
+        val member = row.copy(id = "member", name = " Local\u2069 ")
+        val provider = row.copy(id = "direct", name = "Provider", source = "合成服务读数")
+        val linked = SettingsState(
+            subscriptions = listOf(row, member, provider),
+            quotaDocument = "content://fixture/second", quotaDocumentEpoch = 2L,
+            quotaDocumentRows = setOf(quotaDigest(member.id)), quotaDocumentFailed = true,
+            quotaProviderFailures = setOf(provider.id),
+        )
+        assertFalse(linked.linkedQuotaRow(row))
+        assertTrue(linked.linkedQuotaRow(member))
+        assertFalse(linked.linkedQuotaRow(provider))
+        assertEquals(setOf(member.id, provider.id), linked.quotaFailures)
+        assertEquals(setOf(provider.id), linked.copy(quotaDocument = "").quotaFailures)
+        assertTrue(linked.copy(quotaDocumentRows = null).linkedQuotaRow(row))
+        assertEquals("", linked.quotaWatchSource(row))
+        assertNull(linked.quotaWatchSource(provider))
+        val extended = linked.copy(quotaDocumentRows = setOf(quotaDigest(row.id), quotaDigest(member.id)))
+        assertEquals(linked.quotaDocument, extended.quotaWatchSource(row))
+        assertNotEquals(next, quotaWatchKey("phone", row.id, 0L, extended.quotaWatchSource(row), 2L))
+        assertEquals("Local · 1", linked.quotaAccountName(row))
+        assertEquals("Local · 2", linked.copy(hiddenSubscriptions = setOf(row.id)).quotaAccountName(member))
+        assertEquals("Provider", linked.quotaAccountName(provider))
+        val collision = linked.copy(subscriptions = listOf(row, member, provider.copy(name = "Local · 1")))
+        assertEquals(3, collision.subscriptions.map { collision.quotaAccountName(it) }.distinct().size)
     }
 
     @Test fun quotaAlertThresholdPrefsAreOptionalAndBounded() {
