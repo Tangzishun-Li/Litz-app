@@ -40,6 +40,19 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
         return
     }
     var draft by remember(who) { mutableStateOf(ReaderSchedule.plan(c, who)) }
+    val global = remember(c, who) {
+        if (session.localOnly) null else site.litzs.pulse.widget.RefreshPlan.globalMinutes(c)
+    }
+    val inherited by produceState<Boolean?>(null, who, global) {
+        if (global != null) value = withContext(Dispatchers.IO) { ReaderSchedule.globalMode(c, who) }
+    }
+    var follow by remember(who) { mutableStateOf<Boolean?>(null) }
+    var personalMinutes by remember(who) { mutableIntStateOf(draft.minutes) }
+    fun chooseDefault(minutes: Int) {
+        follow = false
+        personalMinutes = minutes
+        draft = draft.copy(minutes = minutes)
+    }
     val report = remember(who) { ReaderSchedule.report(c, who) }
     val shelf by session.shelf.collectAsState()
     var changeDefault by remember(who) { mutableStateOf(false) }
@@ -72,6 +85,14 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Strong("自动刷新", 17)
+            if (global != null && inherited != null) {
+                val tracking = (follow ?: inherited) == true
+                val label = if (tracking && draft.minutes != global) "随下次全局调整" else "跟随全局刷新"
+                PreferenceFlag(label, tracking) { enabled ->
+                    follow = enabled
+                    draft = draft.copy(minutes = if (enabled) global else personalMinutes)
+                }
+            }
             ReaderIntervalRow("默认间隔", readerInterval(draft.minutes), Modifier.testTag("rss-default-period")) {
                 changeDefault = true
             }
@@ -79,7 +100,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                 else draft.intervals.size.toString() + " 项单独设置", Modifier.testTag("rss-source-periods")) {
                 bySource = true
             }
-            if (!draft.automatic) TextButton({ draft = draft.copy(minutes = ReaderPlan.REMOTE_DEFAULT) }) {
+            if (!draft.automatic) TextButton({ chooseDefault(ReaderPlan.REMOTE_DEFAULT) }) {
                 Text("启用每 30 分钟刷新")
             }
             if (report.isNotBlank()) {
@@ -141,15 +162,21 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
         }
         if (message.isNotBlank()) Notice(message, true)
         Button({
-            if (ReaderSchedule.owner(c) != who) message = "阅读账号已变化，请重新打开。"
+            if (ReaderSchedule.owner(c) != who || ReaderSchedule.accountsChanged.value != opened)
+                message = "阅读账号已变化，请重新打开。"
+            else if (follow == true && site.litzs.pulse.widget.RefreshPlan.globalMinutes(c) != global)
+                message = "全局计划已变化，请重新打开。"
             else {
-                val chosen = draft
+                val choice = follow
+                val settings = draft
                 val edits = changes
                 saving = true
                 actions.work {
                     try {
-                        saveReminderSettings(chosen.archive, edits)
-                        ReaderSchedule.save(c, who, chosen)
+                        saveReminderSettings(settings.archive, edits)
+                        val chosen = if (choice == null)
+                            settings.copy(minutes = ReaderSchedule.plan(c, who).minutes) else settings
+                        ReaderSchedule.save(c, who, chosen, choice, expectedAccountRevision = opened)
                         if (edits.isNotEmpty() && chosen.notify && chosen.automatic) withContext(Dispatchers.IO) {
                             ReaderReminders.deliver(c.applicationContext, changedFeeds = edits.keys, account = who)
                         }
@@ -162,7 +189,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
         }, Modifier.fillMaxWidth().padding(vertical = 12.dp), enabled = !saving) { Text("保存同步设置") }
     }
     if (changeDefault) ReaderIntervalEditor("默认间隔", draft.minutes, close = { changeDefault = false }) {
-        draft = draft.copy(minutes = checkNotNull(it))
+        chooseDefault(checkNotNull(it))
         changeDefault = false
     }
     if (bySource || channels) ReaderIntervals(
