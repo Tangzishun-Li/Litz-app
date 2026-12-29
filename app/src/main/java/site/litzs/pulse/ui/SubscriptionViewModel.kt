@@ -117,6 +117,8 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 previous.withFailure(detail, failedProvider, marked)
             }
+            // Match the worker path for manual refreshes, credential replacement and hiding.
+            QuotaAlerts.evaluate(getApplication())
             try {
                 QuotaWidgetProvider.update(getApplication())
             } catch (e: CancellationException) {

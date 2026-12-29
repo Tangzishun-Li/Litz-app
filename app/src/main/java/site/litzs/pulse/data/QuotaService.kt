@@ -269,7 +269,7 @@ internal class QuotaService(
         withContext(Dispatchers.IO) {
             codexLock.withLock {
                 check(Part.AI.enabled(ctx)) { "AI 订阅已关闭" }
-                refreshReading(AiProvider.CODEX)
+                refreshReading(AiProvider.CODEX, repo.quotaScope())
             }
         }
 
@@ -303,7 +303,7 @@ internal class QuotaService(
         withContext(Dispatchers.IO) {
             lock.withLock {
                 if (Part.AI.enabled(ctx) && keys.configured(p)) {
-                    refreshReading(p)
+                    refreshReading(p, repo.quotaScope())
                 }
             }
         }
@@ -334,17 +334,31 @@ internal class QuotaService(
         return errors
     }
 
-    private suspend fun refreshReading(p: AiProvider) {
-        val scope = repo.quotaScope()
+    internal suspend fun refreshForAlert(p: AiProvider, needed: suspend () -> Boolean) =
+        withContext(Dispatchers.IO) {
+            val mutex = if (p == AiProvider.CODEX) codexLock else lock
+            mutex.withLock {
+                val scope = repo.quotaScope()
+                if (!Part.AI.enabled(ctx) || (p.requiresKey && !keys.configured(p)) || !needed()) {
+                    return@withLock
+                }
+                refreshReading(p, scope, needed)
+            }
+        }
+
+    private suspend fun refreshReading(
+        p: AiProvider, scope: QuotaScope, needed: (suspend () -> Boolean)? = null,
+    ) {
         val record = try {
             fetch(p, scope, if (p.requiresKey) keys.read(p) else null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            repo.markQuotaProviderFailed(p.id, scope, connectionMessage(e))
+            if (needed?.invoke() != false) repo.markQuotaProviderFailed(p.id, scope, connectionMessage(e))
             throw e
         }
         checkRefreshScope(scope)
+        if (needed?.invoke() == false) return
         if (!repo.saveProviderReading(record, scope)) {
             throw IllegalStateException("配对或授权已更改，请重新查询")
         }

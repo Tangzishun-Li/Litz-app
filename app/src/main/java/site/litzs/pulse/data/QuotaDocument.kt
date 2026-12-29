@@ -39,18 +39,20 @@ internal class QuotaDocument(context: Context) {
             }
         }
 
-    suspend fun refresh(): Boolean =
+    suspend fun refresh(needed: (suspend () -> Boolean)? = null): Boolean =
         withContext(Dispatchers.IO) {
             lock.withLock {
                 val uri = repo.current().quotaDocument
-                if (uri.isEmpty()) return@withLock false
+                if (uri.isEmpty() || needed?.invoke() == false) return@withLock false
                 try {
-                    repo.importSubscriptions(read(Uri.parse(uri)), uri, false)
+                    val records = read(Uri.parse(uri))
+                    if (needed?.invoke() == false) return@withLock false
+                    repo.importSubscriptions(records, uri, false)
                     true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    repo.markQuotaDocumentFailed(uri)
+                    if (needed?.invoke() != false) repo.markQuotaDocumentFailed(uri)
                     throw e
                 }
             }

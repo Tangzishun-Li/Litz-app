@@ -43,6 +43,20 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
             QuotaAlerts.onModuleChanged(context, false)
             return Result.success()
         }
+        inputData.getString(BASELINE_KEY)?.let { key ->
+            val version = inputData.getString(BASELINE_VERSION) ?: return Result.failure()
+            val startedAt = inputData.getLong(BASELINE_START, 0L)
+            if (startedAt <= 0L) return Result.failure()
+            return try {
+                QuotaAlerts.refreshBaseline(context, key, version, startedAt)
+                QuotaWidgetProvider.update(context)
+                Result.success()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Result.failure()
+            }
+        }
         var quotaAttempt: Long? = null
         return try {
             if (inputData.getBoolean("redraw", false)) {
@@ -90,6 +104,25 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
 
     companion object {
         private const val REDRAW_WORK = "quota_widget_redraw"
+        private const val BASELINE_KEY = "baseline-key"
+        private const val BASELINE_VERSION = "baseline-version"
+        private const val BASELINE_START = "baseline-start"
+
+        /** A new start replaces its own pending sample, never a manual or another account's work. */
+        fun enqueueBaseline(context: Context, key: String, version: String) {
+            if (!Part.AI.enabled(context) || key.isBlank() || version.isBlank()) return
+            val request = OneTimeWorkRequestBuilder<QuotaRefreshWorker>()
+                .setInputData(workDataOf(
+                    BASELINE_KEY to key,
+                    BASELINE_VERSION to version,
+                    BASELINE_START to System.currentTimeMillis() / 1000L,
+                ))
+                .addTag("part-" + Part.AI.name)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "quota_alert_baseline_$key", ExistingWorkPolicy.REPLACE, request,
+            )
+        }
 
         fun ensurePeriodic(context: Context) = RefreshPlan.QUOTA.schedule(context)
 
