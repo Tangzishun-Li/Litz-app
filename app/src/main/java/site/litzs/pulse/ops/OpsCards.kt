@@ -186,7 +186,8 @@ internal fun OpsBackupSummary(report: OpsReport, context: OpsHealthContext, onOp
         Spacer(Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Tag(if (rows.isEmpty()) "暂无备份记录" else "${rows.size} 项备份", Print, Paper)
-            if (failed > 0) Tag("失败 $failed", Copper, SoftOrange)
+            if (failed > 0) Tag("归档失败 $failed", Copper, SoftOrange)
+            opsBackupWarnings(report, context.openEvents).forEach { Tag(it, Copper, SoftOrange) }
             if (overdue.any { it.host == "fleet" && it.group == null }) Tag("备份检查逾期", Copper, SoftOrange)
             if (overdueGroups > 0) Tag("逾期 $overdueGroups 组", Copper, SoftOrange)
             if (pending > 0) Tag("待传 $pending", Copper, SoftOrange)

@@ -51,6 +51,35 @@ pub(super) fn backup_status(b: &Backup) -> String {
     }
 }
 
+pub(super) fn backup_warnings(r: &Check, events: &[Event]) -> Vec<String> {
+    // A source can have several issues and corresponding open events. Count it once.
+    let backup_issue = |code: &str| matches!(code, "backup_failed" | "backup_late");
+    let host_alerts = events
+        .iter()
+        .filter(|e| e.active() && e.group.is_none() && e.service.is_none());
+    let sources = HOSTS
+        .into_iter()
+        .filter(|&id| id != "nas")
+        .filter(|&id| {
+            r.hosts
+                .iter()
+                .any(|m| m.id == id && m.issues.iter().any(|i| backup_issue(i)))
+                || host_alerts
+                    .clone()
+                    .any(|e| e.host == id && backup_issue(&e.code))
+        })
+        .count();
+    let mut warnings = Vec::new();
+    if sources > 0 {
+        warnings.push(format!("来源异常 {sources} 台"));
+    }
+    let nas_issue = r.hosts.iter().any(|m| m.id == "nas" && !m.issues.is_empty());
+    if nas_issue || host_alerts.clone().any(|e| e.host == "nas") {
+        warnings.push("存储端需检查".into());
+    }
+    warnings
+}
+
 pub(super) fn backup_notes(b: &Backup, s: &Summary, elapsed: i64, cached: bool) -> Vec<&'static str> {
     let mut notes = Vec::new();
     // v1 alerts belong to a host and group, not to a particular job or archive.
@@ -376,11 +405,14 @@ impl Insights {
                         }
                         if ui
                             .button(format!(
-                                "备份失败 {failed}  ·  待传 {pending}  ·  尚无归档 {empty}"
+                                "归档失败 {failed}  ·  待传 {pending}  ·  尚无归档 {empty}"
                             ))
                             .clicked()
                         {
                             destination = Some(View::Backups)
+                        }
+                        for warning in backup_warnings(r, &s.events) {
+                            ui.colored_label(warn(ui), warning);
                         }
                     });
                     if !r.issues.is_empty() {
@@ -663,6 +695,9 @@ impl Insights {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.by_service, false, "按服务器");
             ui.selectable_value(&mut self.by_service, true, "按业务");
+            for warning in backup_warnings(r, &s.events) {
+                ui.colored_label(warn(ui), warning);
+            }
             if s.events.iter().any(|e| {
                 e.active() && e.host == "fleet" && e.group.is_none() && e.code == "backup_late"
             }) {

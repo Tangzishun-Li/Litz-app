@@ -90,6 +90,46 @@ fn backup_notes_distinguish_offline_source_from_group_alerts() {
 }
 
 #[test]
+fn backup_warnings_count_sources_once_and_keep_nas_and_groups_separate() {
+    let s = sample();
+    let mut r = s.latest.unwrap();
+    let event = |host: &str| Event {
+        host: host.into(),
+        code: "backup_late".into(),
+        service: None,
+        ..s.events[0].clone()
+    };
+    let mut grouped = event("ca");
+    grouped.group = Some("app".into());
+    let mut closed = event("seoul");
+    closed.phase = "recovered".into();
+    let mut offline = event("tw");
+    offline.code = "offline".into();
+    let events = [
+        event("west"),
+        event("gz"),
+        event("nas"),
+        event("fleet"),
+        grouped,
+        closed,
+        offline,
+    ];
+    assert!(center::backup_warnings(&r, &[]).is_empty());
+    let expected = vec!["来源异常 2 台", "存储端需检查"];
+    assert_eq!(center::backup_warnings(&r, &events), expected);
+    for m in &mut r.hosts {
+        if m.id == "west" || m.id == "nas" {
+            m.issues = vec!["backup_failed".into(), "backup_late".into()];
+        }
+    }
+    assert_eq!(
+        center::backup_warnings(&r, &[]),
+        vec!["来源异常 1 台", "存储端需检查"]
+    );
+    assert_eq!(center::backup_warnings(&r, &events), expected);
+}
+
+#[test]
 fn mobile_fixture_handles_age_quiet_hours_repeat_recovery_and_empty_books() {
     let mut s = sample();
     assert!(!s.stale(5400) && s.stale(5401));
