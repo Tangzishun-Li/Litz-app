@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -212,17 +213,23 @@ private fun ReaderCardPreview(label: String, message: String?, line: ReaderCardL
     val ink = Color(0xfff6fafc)
     val paper = Color(0xffd3e4ea)
     val mint = Color(0xff97e4d6)
+    // The settings, widget library and pin dialog all preview the same standard card.
+    val card = readerCardPlan(320, 140, LocalDensity.current.fontScale)
+    val plan = if (line == null) card else card.forLine(line)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Strong(line?.title ?: label, 18, ink, lines = 3)
+            Strong(line?.title ?: label, plan.titleSizeSp.toInt(), ink, lines = plan.titleMaxLines)
             val body = line?.excerpt ?: message.orEmpty()
-            if (body.isNotBlank()) Text(body, color = paper, fontSize = 15.sp, lineHeight = 21.sp,
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            val bodyLines = if (line == null) 2 else plan.excerptLines(line.title)
+            if (body.isNotBlank() && bodyLines > 0) Text(body, color = paper,
+                fontSize = plan.bodySizeSp.sp, lineHeight = (plan.bodySizeSp * 1.4f).sp,
+                maxLines = bodyLines, overflow = TextOverflow.Ellipsis)
             val meta = line?.let(::readerRowMeta).orEmpty()
-            if (meta.isNotBlank()) Text(meta, color = mint, fontSize = 13.sp, lineHeight = 18.sp,
+            if (plan.showMeta && meta.isNotBlank()) Text(meta, color = mint,
+                fontSize = plan.metaSizeSp.sp, lineHeight = (plan.metaSizeSp * 1.4f).sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (line != null) {
+        if (line != null && plan.showCount) {
             Spacer(Modifier.width(12.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(label.substringBeforeLast(' '), color = paper, fontSize = 13.sp)
@@ -264,8 +271,15 @@ private fun ReaderCardSettingsBody(
     val who = actions.session.account
     var face by draft
     val items = remember(face, shelf.rows) { face.visible(shelf) }
-    val preview = remember(face, items) {
-        if (face.titles) items.firstOrNull()?.readerCardLine(face.excerpts) else null
+    val candidate = if (face.enabled && face.titles) items.firstOrNull() else null
+    val first = remember(candidate, face.excerpts) { candidate?.readerCardLine(face.excerpts) }
+    var preview by remember(who, candidate, first, face.excerpts) { mutableStateOf(first) }
+    LaunchedEffect(who, candidate, first, face.excerpts) {
+        if (candidate == null || first == null || !face.excerpts || first.excerpt.isNotBlank()) return@LaunchedEffect
+        val cached = cachedReaderCardExcerpts(c, who, listOf(candidate))
+        if (face.enabled && face.titles && face.excerpts && ReaderSchedule.owner(c) == who) {
+            preview = first.copy(excerpt = cached[first.id].orEmpty())
+        }
     }
     var message by remember { mutableStateOf("") }
     var choosing by remember { mutableStateOf(false) }

@@ -17,6 +17,12 @@ import androidx.annotation.RequiresApi
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.MainActivity
@@ -49,7 +55,16 @@ internal data class ReaderCardPlan(
     val visibleRows: Int,
     val showCount: Boolean,
     val shortTitleLength: Int,
+    private val widthDp: Int,
+    private val heightDp: Int,
+    private val fontScale: Float,
 ) {
+    /** Keep the same number of full rows but spend each row's space on its own content. */
+    fun forLine(line: ReaderCardLine): ReaderCardPlan =
+        readerCardPlan(widthDp, heightDp, fontScale,
+            hasMeta = line.source.isNotBlank() || line.published > 0L,
+            hasExcerpt = line.excerpt.isNotBlank(), fixedRows = visibleRows)
+
     // A short title can give all its unused lines to the excerpt. Reserve extra width for bold faces.
     fun excerptLines(title: String): Int =
         if (bodyMaxLines > 0 && title.length <= shortTitleLength)
@@ -64,6 +79,7 @@ internal fun readerCardPlan(
     fontScale: Float,
     hasMeta: Boolean = true,
     hasExcerpt: Boolean = true,
+    fixedRows: Int? = null,
 ): ReaderCardPlan {
     val scale = fontScale.coerceIn(1f, 2f)
     val compact = widthDp < 190 || heightDp < 86
@@ -83,7 +99,7 @@ internal fun readerCardPlan(
     // Leave room for CJK glyphs, outer insets, row padding and the two inter-line gaps.
     fun line(sp: Float) = kotlin.math.ceil(sp * scale * 1.4f).toInt()
     val minRow = if (hasExcerpt) 132 else 94
-    val rows = if (compact) 1 else ((heightDp - 8) / (minRow * scale)).toInt().coerceIn(1, 5)
+    val rows = if (compact) 1 else (fixedRows ?: ((heightDp - 8) / (minRow * scale)).toInt()).coerceIn(1, 5)
     val height = if (compact) heightDp - 14 else (heightDp - 8) / rows - 14
     val contentWidth = (widthDp - if (compact) 18 else 69).coerceAtLeast(0)
     var left = height - line(title)
@@ -105,10 +121,12 @@ internal fun readerCardPlan(
         left -= line(title)
     }
     if (hasExcerpt) bodyLines = (bodyLines + left.coerceAtLeast(0) / line(body)).coerceAtMost(8)
+    else titleLines = (titleLines + left.coerceAtLeast(0) / line(title)).coerceAtMost(5)
     return ReaderCardPlan(
         compact, title, body, meta, titleLines, bodyLines, showMeta, rows,
         showCount = !compact && heightDp >= 104 && scale < 1.45f,
         shortTitleLength = (contentWidth / (title * scale * 1.15f)).toInt(),
+        widthDp = widthDp, heightDp = heightDp, fontScale = scale,
     )
 }
 
@@ -243,7 +261,12 @@ internal object ReaderCards {
         if (face.enabled) publish(c, who, session.shelf.value) else clear(c)
     }
 
+    private val cardIo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pendingExcerpts: Job? = null
+
     private fun clearStored(c: Context) {
+        pendingExcerpts?.cancel()
+        pendingExcerpts = null
         prefs(c).edit().remove("account").remove("count").remove("display").remove("display_v2")
             .remove("targets").remove("signature").remove("syncedAt").remove("scope").remove("title").apply()
     }
@@ -259,6 +282,47 @@ internal object ReaderCards {
     private fun digest(value: String): String =
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
             .joinToString("") { "%02x".format(it) }
+
+    /** Called under RssRequests. Never wait for the account DB while holding that lock. */
+    private fun fillMissing(c: Context, who: String, signature: String, missing: List<Story>) {
+        pendingExcerpts?.cancel()
+        pendingExcerpts = null
+        if (missing.isEmpty()) return
+        val app = c.applicationContext
+        val epoch = ReaderSchedule.epoch
+        val ticket = RssRequests.reading.generation.value
+        val p = prefs(app)
+        fun current() = epoch == ReaderSchedule.epoch && RssRequests.reading.active(app, ticket) &&
+            ReaderSchedule.owner(app) == who && p.getString("account", null) == who &&
+            p.getString("signature", null) == signature &&
+            face(app, who).let { it.enabled && it.titles && it.excerpts }
+        pendingExcerpts = cardIo.launch {
+            if (!synchronized(RssRequests) { current() }) return@launch
+            val snippets = cachedReaderCardExcerpts(app, who, missing)
+            synchronized(RssRequests) {
+                ensureActive()
+                if (!current()) return@synchronized
+                val rows = runCatching { JSONArray(p.getString("display_v2", "[]")) }.getOrNull()
+                    ?: return@synchronized
+                var changed = false
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val id = row.optString("id")
+                    if (missing.none { it.entry.id == id }) continue
+                    val body = snippets[id].orEmpty()
+                    if (row.optString("excerpt") == body) continue
+                    if (body.isEmpty()) row.remove("excerpt") else row.put("excerpt", body)
+                    changed = true
+                }
+                if (changed) {
+                    // An excerpt-only update keeps every opaque click token and stable article ID.
+                    p.edit().putString("display_v2", rows.toString()).apply()
+                    redraw(app)
+                    WidgetListChanges.invalidate()
+                }
+            }
+        }
+    }
 
     fun publish(c: Context, who: String, shelf: ReaderShelf, authoritativeSync: Boolean = false) {
         synchronized(RssRequests) {
@@ -287,10 +351,13 @@ internal object ReaderCards {
             val syncedAt = if (authoritativeSync) shelf.directory.fetchedAt.coerceAtLeast(0L)
                 else shelf.directory.fetchedAt.takeIf { it > 0L } ?: p.getLong("syncedAt", 0L)
             val lines = shown.map { it.readerCardLine(choice.excerpts) }
+            val missing = if (choice.excerpts) shown.filterIndexed { i, _ -> lines[i].excerpt.isBlank() }
+                else emptyList()
             val sigRows = shown.zip(lines).joinToString("\u001f") { (story, line) ->
                 listOf(
                     story.entry.id, story.entry.title, story.source, story.entry.published,
                     story.entry.unread, story.entry.starred, story.section?.code, story.marker?.name, line.excerpt,
+                    if (choice.excerpts) story.entry.link else "",
                 ).joinToString("\u001e")
             }
             // Freshness time is intentionally outside the content signature. A successful
@@ -305,6 +372,7 @@ internal object ReaderCards {
                     p.edit().putLong("syncedAt", syncedAt).apply()
                     updateSync(c)
                 }
+                fillMissing(c, who, signature, missing)
                 return@synchronized
             }
             val display = JSONArray()
@@ -330,6 +398,7 @@ internal object ReaderCards {
                 .putString("targets", targets.toString())
                 .putString("title", title).putString("scope", scope)
                 .putLong("syncedAt", syncedAt).putString("signature", signature).apply()
+            fillMissing(c, who, signature, missing)
             redraw(c)
             WidgetListChanges.invalidate()
         }
@@ -463,13 +532,13 @@ internal object ReaderCards {
         setViewVisibility(id, if (text.isNotBlank() && lines > 0) View.VISIBLE else View.GONE)
     }
 
-    private fun RemoteViews.article(line: ReaderCardLine, plan: ReaderCardPlan) {
+    private fun RemoteViews.article(line: ReaderCardLine, card: ReaderCardPlan) {
+        val plan = card.forLine(line)
         val meta = readerRowMeta(line)
         val titleId = if (plan.compact) R.id.inbox_title else R.id.inbox_row_title
         val bodyId = if (plan.compact) R.id.inbox_lines else R.id.inbox_row_excerpt
         val sourceId = if (plan.compact) R.id.inbox_meta else R.id.inbox_row_meta
-        val extra = if (line.excerpt.isBlank()) (plan.bodyMaxLines * plan.bodySizeSp / plan.titleSizeSp).toInt() else 0
-        textBlock(titleId, line.title, plan.titleSizeSp, (plan.titleMaxLines + extra).coerceAtMost(5))
+        textBlock(titleId, line.title, plan.titleSizeSp, plan.titleMaxLines)
         textBlock(bodyId, line.excerpt, plan.bodySizeSp, plan.excerptLines(line.title))
         textBlock(sourceId, meta, plan.metaSizeSp, if (plan.showMeta) 1 else 0)
         val label = listOf(line.title, line.excerpt, meta, "打开文章").filter { it.isNotBlank() }.joinToString("，")
