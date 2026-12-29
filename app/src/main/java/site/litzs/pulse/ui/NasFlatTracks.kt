@@ -27,7 +27,7 @@ internal fun NasSections(section: NasList, select: (NasList) -> Unit) {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)
             .then(if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
             .padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            NasList.entries.forEach { tab ->
+            NasList.entries.filterNot { it == NasList.FAVORITES }.forEach { tab ->
                 val current = section == tab
                 Box((if (compact) Modifier.widthIn(min = 68.dp) else Modifier.weight(1f))
                     .heightIn(min = 46.dp).clip(RoundedCornerShape(15.dp))

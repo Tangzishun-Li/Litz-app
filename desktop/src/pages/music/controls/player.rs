@@ -28,14 +28,14 @@ impl Music {
         let space = ui.available_size();
         let (stage, _) = ui.allocate_exact_size(space, Sense::hover());
         let dense = stage.width() < 600. || stage.height() < 400.;
-        let inset = if dense { 12. } else { 26. };
-        let footer = if dense { 88. } else { 112. };
+        let inset = if dense { 12. } else { 22. };
+        let footer = if dense { 88. } else { 100. };
         let tint = if ui.visuals().dark_mode {
-            Color32::from_rgb(24, 60, 65)
+            Color32::from_rgb(23, 52, 60)
         } else {
-            Color32::from_rgb(217, 239, 235)
+            Color32::from_rgb(227, 245, 240)
         };
-        landing::gradient(ui.painter(), stage, 22., tint, ui.visuals().window_fill);
+        landing::gradient(ui.painter(), stage, 12., tint, ui.visuals().window_fill);
         let inner = stage.shrink2(vec2(inset, if dense { 6. } else { 14. }));
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 34.));
         let mut header = section_ui(ui, "now.header", head, Layout::left_to_right(Align::Center));
@@ -45,16 +45,28 @@ impl Music {
         body.max.y = (stage.bottom() - footer - if dense { 6. } else { 18. }).max(body.top() + 1.);
         let focus = self.pane == PlayerPane::Focus;
         let compact = body.width() < 592. || body.height() < 288.;
+        // On larger monitors the queue can stay beside the lyrics. Do not
+        // create two queue views or reset its scroll anchor on a resize.
+        let alongside = self.pane == PlayerPane::Queue && body.width() >= 970. && !compact;
+        let mut queue = body;
+        if alongside {
+            queue.min.x = queue.right() - (body.width() * 0.28).clamp(270., 406.);
+            body.max.x = queue.left() - 16.;
+        }
         if !focus && compact {
             let h = if dense { 50. } else { 64. };
             let info = Rect::from_min_size(body.min, vec2(body.width(), h));
             self.track_info(ui, &t, info, true);
             body.min.y = (info.bottom() + if dense { 5. } else { 12. }).min(body.bottom());
         } else if !focus {
-            let left = body.width() * 0.46;
-            let side = (left * 0.87).min(body.height() - 94.).min(432.).floor();
+            let left = (body.width() * 0.45).min(556.);
+            let side = (left * 0.80).min(body.height() - 94.).min(432.).floor();
             let center = pos2(body.left() + left * 0.5, body.center().y);
-            let cover = Rect::from_center_size(center - vec2(0., 42.), Vec2::splat(side));
+            let cover = Rect::from_center_size(center - vec2(side * 0.10, 42.), Vec2::splat(side));
+            // A real jacket always occupies the full square. The record
+            // peeks out behind it, without covering the art or the lyrics.
+            let vinyl = cover.center() + vec2(side * 0.22, 0.);
+            landing::disc(ui.painter(), vinyl, side * 0.96);
             let mut album = section_ui(ui, "now.album", cover, Layout::top_down(Align::Min));
             let shadow = egui::Shadow {
                 offset: [0, 10],
@@ -62,8 +74,31 @@ impl Music {
                 spread: 0,
                 color: Color32::from_black_alpha(if ui.visuals().dark_mode { 86 } else { 39 }),
             };
-            album.painter().add(shadow.as_shape(cover, 20));
+            album.painter().add(shadow.as_shape(cover, 12));
             self.album_button(&mut album, &t, side);
+            let edge = Rect::from_min_max(
+                cover.right_top() + vec2(0., side * 0.10),
+                cover.right_bottom() + vec2(side * 0.20, -side * 0.10),
+            );
+            let disc = ui.interact(edge, ui.id().with("now.vinyl"), Sense::click());
+            disc.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "专注歌词")
+            });
+            if disc.hovered() || disc.has_focus() {
+                ui.painter().rect_stroke(
+                    cover.expand(2.),
+                    12,
+                    (1.7, accent(ui)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if disc
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("专注歌词")
+                .clicked()
+            {
+                self.pane = PlayerPane::Focus;
+            }
             let info = Rect::from_center_size(
                 pos2(center.x, cover.bottom() + 50.),
                 vec2(side.max(left.min(280.)), 66.),
@@ -74,18 +109,31 @@ impl Music {
         if body.height() > 1. {
             let mut pane = section_ui(ui, "now.pane", body, Layout::top_down(Align::Min));
             pane.shrink_clip_rect(body);
-            if self.pane == PlayerPane::Queue {
-                self.inline_queue(&mut pane);
-            } else {
+            if self.pane != PlayerPane::Queue || alongside {
                 self.lyrics(&mut pane, &t);
+            }
+            if self.pane == PlayerPane::Queue {
+                self.queue_panel(ui, if alongside { queue } else { body });
             }
         }
         let mut controls = stage;
         controls.min.y = stage.bottom() - footer;
         self.player_bar(ui, controls, t.duration, dense);
+        ui.painter().rect_stroke(
+            stage,
+            12,
+            ui.visuals().window_stroke,
+            egui::StrokeKind::Inside,
+        );
     }
 
     fn player_header(&mut self, ui: &mut Ui, t: &Track) {
+        if ui.available_width() >= 578. {
+            if link(ui, "返回").on_hover_text("返回上一级  Esc").clicked() {
+                self.back();
+            }
+            ui.add_space(6.);
+        }
         let status = match self.player.as_ref() {
             Some(p) if p.paused() => "已暂停",
             Some(p) if p.waiting() => "正在缓冲",
@@ -146,6 +194,10 @@ impl Music {
                 if ui.button("管理队列").clicked() {
                     self.go(Tab::Queue);
                 }
+                if !self.follow && ui.available_width() >= 118. && link(ui, "回到当前行").clicked()
+                {
+                    self.follow = true;
+                }
             } else {
                 self.lyric_settings(ui, t);
                 let focus = self.pane == PlayerPane::Focus;
@@ -177,6 +229,14 @@ impl Music {
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(hint);
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
+        if hit.hovered() || hit.has_focus() {
+            ui.painter().rect_stroke(
+                hit.rect.expand(2.),
+                12,
+                (1.7, accent(ui)),
+                egui::StrokeKind::Inside,
+            );
+        }
         if hit.clicked() {
             self.pane = PlayerPane::Focus;
         }
@@ -290,6 +350,34 @@ impl Music {
                 self.seek(self.active_queue().ms.saturating_add(5000));
             }
         }
+    }
+
+    fn queue_panel(&mut self, ui: &mut Ui, rect: Rect) {
+        let mut pane = section_ui(ui, "now.playlist", rect, Layout::top_down(Align::Min));
+        pane.shrink_clip_rect(rect);
+        pane.painter()
+            .rect_filled(rect, 10, ui.visuals().window_fill);
+        pane.painter().rect_stroke(
+            rect,
+            10,
+            ui.visuals().window_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let inset = rect.shrink(7.);
+        let mut inner = section_ui(&mut pane, "items", inset, Layout::top_down(Align::Min));
+        if rect.height() >= 176. {
+            inner.horizontal(|ui| {
+                ui.add_space(8.);
+                ui.label(RichText::new("播放队列").strong().size(16.));
+                let queue = self.active_queue();
+                muted(
+                    ui,
+                    format!("{} / {} 首", queue.index + 1, queue.slots.len()),
+                );
+            });
+            inner.separator();
+        }
+        self.inline_queue(&mut inner);
     }
 
     fn inline_queue(&mut self, ui: &mut Ui) {
@@ -546,11 +634,15 @@ impl Music {
         let corners = egui::CornerRadius {
             nw: 0,
             ne: 0,
-            sw: 22,
-            se: 22,
+            sw: 12,
+            se: 12,
         };
         ui.painter()
             .rect_filled(rect, corners, ui.visuals().window_fill);
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_top()],
+            ui.visuals().window_stroke,
+        );
         let inner = rect.shrink2(vec2(if dense { 10. } else { 24. }, 0.));
         let seek_rect = Rect::from_min_size(
             inner.min + vec2(0., if dense { 1. } else { 7. }),

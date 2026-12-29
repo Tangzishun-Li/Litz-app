@@ -32,6 +32,150 @@ fn device(cx: &mut Context<'_>) -> Devices {
 }
 
 #[test]
+fn backup_times_do_not_promote_later_or_previous_evidence() {
+    let checked = 1_700_000_060;
+    assert_eq!(center::backup_time(None, checked, None), "未记录");
+    assert_eq!(
+        center::backup_time(Some(checked), checked, None),
+        stamp(checked)
+    );
+    assert_eq!(
+        center::backup_time(Some(checked + 1), checked, None),
+        "晚于巡检"
+    );
+    assert_eq!(
+        center::backup_time(Some(checked - 60), checked, Some(checked)),
+        format!("{} · 早于采集", stamp(checked - 60))
+    );
+}
+
+#[test]
+fn backup_notes_distinguish_offline_source_from_group_alerts() {
+    let mut s = sample();
+    let r = s.latest.as_mut().unwrap();
+    let mut b = r.backups[0].clone();
+    let source = r.hosts.iter_mut().find(|m| m.id == b.host).unwrap();
+    source.reachable = false;
+    b.versions = 0;
+    b.pending = 0;
+    b.failed = false;
+    b.empty = false;
+    assert_eq!(center::backup_status(&b), "未记录");
+    b.versions = 2;
+    assert_eq!(center::backup_status(&b), "2 个版本");
+    b.pending = 1;
+    assert_eq!(center::backup_status(&b), "待传 1");
+    let mut late = s.events[0].clone();
+    late.host = b.host.clone();
+    late.code = "backup_late".into();
+    late.group = Some(b.group.clone());
+    late.phase = "open".into();
+    late.service = None;
+    s.events = vec![late.clone()];
+    assert_eq!(
+        center::backup_notes(&b, &s, 0, true),
+        vec!["组内逾期", "来源离线", "缓存记录"]
+    );
+    late.seq += 1;
+    late.phase = "recovered".into();
+    s.events.push(late);
+    s.resolve_events();
+    assert_eq!(
+        center::backup_notes(&b, &s, 5401, false),
+        vec!["来源离线", "巡检过期"]
+    );
+    s.events[0].phase = "open".into();
+    s.events[0].host = "fleet".into();
+    s.events[0].group = None;
+    assert_eq!(center::backup_notes(&b, &s, 0, false), vec!["来源离线"]);
+    b.mode = "book".into();
+    b.empty = true;
+    b.pending = 0;
+    b.versions = 0;
+    assert_eq!(center::backup_status(&b), "尚无归档");
+}
+
+#[test]
+fn attention_filter_keeps_source_and_group_alerts_on_a_completed_archive() {
+    let mut s = sample();
+    let r = s.latest.as_mut().unwrap();
+    let mut b = r.backups[0].clone();
+    let source = r.hosts.iter_mut().find(|m| m.id == b.host).unwrap();
+    source.reachable = true;
+    source.issues.clear();
+    b.pending = 0;
+    b.failed = false;
+    b.empty = false;
+    b.versions = 2;
+    let mut event = s.events[0].clone();
+    s.events.clear();
+    assert!(!center::needs_attention(&b, &s));
+    event.phase = "open".into();
+    event.host = b.host.clone();
+    event.group = Some(b.group.clone());
+    event.service = None;
+    event.code = "backup_late".into();
+    s.events.push(event);
+    assert!(center::needs_attention(&b, &s));
+    s.events[0].code = "backup_failed".into();
+    assert!(center::needs_attention(&b, &s));
+    s.events[0].group = None;
+    assert!(!center::needs_attention(&b, &s));
+    s.events[0].code = "offline".into();
+    assert!(center::needs_attention(&b, &s));
+    s.events.clear();
+    b.pending = 1;
+    assert!(center::needs_attention(&b, &s));
+    b.pending = 0;
+    b.failed = true;
+    assert!(center::needs_attention(&b, &s));
+    b.failed = false;
+    b.empty = true;
+    b.mode = "book".into();
+    assert!(center::needs_attention(&b, &s));
+}
+
+#[test]
+fn backup_warnings_count_sources_once_and_keep_nas_and_groups_separate() {
+    let s = sample();
+    let mut r = s.latest.unwrap();
+    let event = |host: &str| Event {
+        host: host.into(),
+        code: "backup_late".into(),
+        service: None,
+        ..s.events[0].clone()
+    };
+    let mut grouped = event("ca");
+    grouped.group = Some("app".into());
+    let mut closed = event("seoul");
+    closed.phase = "recovered".into();
+    let mut offline = event("tw");
+    offline.code = "offline".into();
+    let events = [
+        event("west"),
+        event("gz"),
+        event("nas"),
+        event("fleet"),
+        grouped,
+        closed,
+        offline,
+    ];
+    assert!(center::backup_warnings(&r, &[]).is_empty());
+    let expected = vec!["来源异常 2 台", "存储端需检查"];
+    assert_eq!(center::backup_warnings(&r, &events), expected);
+    for m in &mut r.hosts {
+        if m.id == "west" || m.id == "nas" {
+            m.issues = vec!["backup_failed".into(), "backup_late".into()];
+        }
+    }
+    assert_eq!(
+        center::backup_warnings(&r, &[]),
+        vec!["来源异常 1 台", "存储端需检查"]
+    );
+    assert_eq!(center::backup_warnings(&r, &events), expected);
+}
+
+#[test]
 fn mobile_fixture_handles_age_quiet_hours_repeat_recovery_and_empty_books() {
     let mut s = sample();
     assert!(!s.stale(5400) && s.stale(5401));

@@ -123,7 +123,7 @@ internal fun InterestDesk(
         holder.SaveableStateProvider(gallery.atlas.current.toString() + "-" + model.shelf.name) {
             when (model.shelf) {
                 Shelf.SAVED -> SavedShelf(model, gallery, if (canPlan) ({ topics = true }) else null)
-                Shelf.EXPLORE -> DiscoverShelf(model, gallery.index, openRss)
+                Shelf.EXPLORE -> DiscoverShelf(model, active, openRss)
                 Shelf.NEWS -> NewsShelf(model, gallery.atlas.active)
                 Shelf.TIME -> YearsShelf(model, gallery)
             }
@@ -135,6 +135,7 @@ internal fun InterestDesk(
             close = { model.closeBrief() },
             accountCurrent = { BriefSource.isCurrentAccount(context, document.account) },
             onAtlasChanged = { model.adoptBrief(it) },
+            initialItem = model.briefPosition,
         )
     }
 }

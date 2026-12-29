@@ -127,8 +127,8 @@ class Flow(unittest.TestCase):
         self.queue()
         def call(action, data, token):
             return self.lib.worker("/agent/"+action, "Bearer "+token, json.dumps(data))
-        def receive(item):
-            return real_receive(item, self.root)
+        def receive(item, **kwargs):
+            return real_receive(item, self.root, **kwargs)
         real_receive = receiver.receive
         fake = io.BytesIO(b"ID3" + b"\0"*4000)
         fake.headers = {"Content-Length": "4003"}

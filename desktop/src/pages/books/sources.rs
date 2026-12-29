@@ -10,7 +10,7 @@ impl Books {
             ui.horizontal_wrapped(|ui| {
                 runtime::confidential(
                     ui,
-                    egui::TextEdit::singleline(&mut self.direct)
+                    crate::desktop_ui::field(&mut self.direct)
                         .desired_width(300.)
                         .hint_text("可直接下载的 HTTPS 电子书网址")
                         .char_limit(2048),
@@ -52,7 +52,7 @@ impl Books {
             if self.preview.is_empty() {
                 runtime::confidential(
                     ui,
-                    egui::TextEdit::multiline(&mut self.rule_input)
+                    crate::desktop_ui::editor(&mut self.rule_input)
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)
                         .hint_text("粘贴 JSON 或书源清单的 HTTPS 地址"),
@@ -97,7 +97,7 @@ impl Books {
                         self.selected.clear();
                     }
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.rule_group)
+                        crate::desktop_ui::field(&mut self.rule_group)
                             .hint_text("追加分组")
                             .char_limit(60),
                     );
@@ -168,13 +168,13 @@ impl Books {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.new_rule.name)
+                    crate::desktop_ui::field(&mut self.new_rule.name)
                         .desired_width(125.)
                         .char_limit(60)
                         .hint_text("分组名"),
                 );
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.new_rule.expression)
+                    crate::desktop_ui::field(&mut self.new_rule.expression)
                         .desired_width(195.)
                         .char_limit(160)
                         .hint_text("正则表达式"),
@@ -202,14 +202,10 @@ impl Books {
     }
     pub(super) fn source_ui(&mut self, ui: &mut Ui, preview: bool) {
         ui.horizontal_wrapped(|ui| {
-            let typed = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.source_query)
-                        .desired_width(187.)
-                        .margin(egui::Margin::symmetric(9, 7))
-                        .hint_text("搜索书源或站点"),
-                )
-                .changed();
+            let width = (ui.available_width() - 675.).clamp(188., 450.);
+            let typed =
+                crate::desktop_ui::search(ui, &mut self.source_query, "搜索书源或站点", width)
+                    .changed();
             if self
                 .organizer
                 .filters(ui, &self.shelf.rules, &mut self.source_group)
@@ -312,7 +308,7 @@ impl Books {
                             ui.strong(&s.name).on_hover_text(&s.base);
                             self.changes.dirty |= ui
                                 .add(
-                                    egui::TextEdit::singleline(&mut s.group)
+                                    crate::desktop_ui::field(&mut s.group)
                                         .desired_width(135.)
                                         .hint_text("分组")
                                         .char_limit(500),

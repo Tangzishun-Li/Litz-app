@@ -288,7 +288,7 @@ impl Session {
                         ui.add_space(7.);
                         ui.horizontal_wrapped(|ui|{
                             ui.label("开始日期");
-                            ui.add(egui::TextEdit::singleline(&mut plan.start).char_limit(10).hint_text("YYYY-MM-DD").desired_width(130.).margin(egui::Margin::symmetric(10,7)));
+                            ui.add(crate::desktop_ui::field(&mut plan.start).char_limit(10).hint_text("YYYY-MM-DD").desired_width(130.).margin(egui::Margin::symmetric(10,7)));
                             if ui.button("今天").clicked(){plan.start=today.to_string();}
                         });
                         ui.horizontal_wrapped(|ui|{
@@ -347,7 +347,7 @@ impl Session {
                         ui.label(&c.original);
                         ui.add_space(10.);
                         ui.weak("校对后");
-                        ui.add(egui::TextEdit::multiline(&mut c.text).char_limit(900).desired_rows(4).desired_width(f32::INFINITY).margin(egui::Margin::same(10)));
+                        ui.add(crate::desktop_ui::editor(&mut c.text).char_limit(900).desired_rows(4).desired_width(f32::INFINITY).margin(egui::Margin::same(10)));
                         ui.weak("只保存在本机。每段最多 900 字，不能插入换行。笔记和已有摘录不改写，返回会放弃未保存的草稿。");
                         ui.add_space(10.);
                         let mut submit=false;

@@ -7,57 +7,44 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.*
 import site.litzs.pulse.data.*
 
 /** The global mini-player owns playback. Opening the home screen makes no account request. */
 @Composable
-internal fun ListeningFront(route: NasRoute?, doors: MusicDoors, find: () -> Unit) {
+internal fun ListeningFront(doors: MusicDoors, find: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val stacked = maxWidth < (312 * LocalDensity.current.fontScale).dp
-            @Composable fun favorite(modifier: Modifier) {
-                SourceTile(modifier.testTag("cloud-heart"), stacked, true, "我喜欢的音乐", "网易云",
-                    Color(0xffffe7df), Color(0xffffc8bf), doors.cloudLikes)
-            }
-            @Composable fun library(modifier: Modifier) {
-                SourceTile(modifier, stacked, false, "飞牛音乐", route?.label ?: "连接曲库",
-                    Color(0xff104444), Color(0xff38796c), doors.nas)
-            }
-            if (stacked) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                favorite(Modifier.fillMaxWidth())
-                library(Modifier.fillMaxWidth())
-            } else Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                favorite(Modifier.weight(1f).fillMaxHeight())
-                library(Modifier.weight(1f).fillMaxHeight())
-            }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(21.dp))
+            .background(Brush.linearGradient(listOf(Color(0xffffe7df), Color(0xffffc8bf))))
+            .testTag("cloud-heart").clickable(onClick = doors.cloudLikes)
+            .heightIn(min = 76.dp).padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            CloudHeart(32.dp)
+            Strong(NETEASE_FAVORITES, 21, Color(0xff71222b), Modifier.weight(1f), lines = 2)
+            Glyph(Mark.NEXT, Color(0xff71222b), 18.dp)
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel)) {
-            val scale = LocalDensity.current.fontScale
-            val split = doors.online && maxWidth < (126 + 156 * scale).dp
-            val stackTasks = split || maxWidth < (252 * scale).dp
-            Column {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    SourceLink(Modifier.weight(1.15f), Mark.CLOUD, "网易云歌单", Color(0xff953b36), doors.cloud)
-                    if (doors.online && !split) {
-                        SourceLink(Modifier.weight(1f), Mark.BOOKMARK, "在线收藏", Tide) { doors.choose(1) }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SourceLink(Modifier.weight(1f), Mark.CLOUD, "网易云歌单", Color(0xff953b36), doors.cloud)
+                IconButton(find, Modifier.size(48.dp)) { Glyph(Mark.SEARCH, Print, 22.dp, "搜索音乐") }
+            }
+            if (doors.online) {
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Quiet.copy(alpha = .16f))
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    @Composable fun discover(mod: Modifier) {
+                        SourceLink(mod, Mark.SEARCH, "找歌下载", Tide) { doors.choose(0) }
                     }
-                    IconButton(find, Modifier.size(48.dp)) { Glyph(Mark.SEARCH, Print, 22.dp, "搜索音乐") }
-                }
-                if (split) SourceLink(Modifier.fillMaxWidth(), Mark.BOOKMARK, "在线收藏", Tide) { doors.choose(1) }
-                if (doors.online) {
-                    HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Quiet.copy(alpha = .16f))
-                    if (stackTasks) {
-                        SourceLink(Modifier.fillMaxWidth(), Mark.SEARCH, "找歌下载", Tide) { doors.choose(0) }
-                        SourceLink(Modifier.fillMaxWidth(), Mark.SERVER, "飞牛入库任务", Tide) { doors.choose(2) }
+                    @Composable fun tasks(mod: Modifier) {
+                        SourceLink(mod, Mark.SERVER, "飞牛入库任务", Tide) { doors.choose(2) }
+                    }
+                    if (maxWidth < (260 * LocalDensity.current.fontScale).dp) {
+                        Column { discover(Modifier.fillMaxWidth()); tasks(Modifier.fillMaxWidth()) }
                     } else Row(Modifier.fillMaxWidth()) {
-                        SourceLink(Modifier.weight(1f), Mark.SEARCH, "找歌下载", Tide) { doors.choose(0) }
-                        SourceLink(Modifier.weight(1.25f), Mark.SERVER, "飞牛入库任务", Tide) { doors.choose(2) }
+                        discover(Modifier.weight(1f))
+                        tasks(Modifier.weight(1.25f))
                     }
                 }
             }
@@ -98,8 +85,6 @@ internal fun ListeningStart(route: NasRoute?, doors: MusicDoors) {
                     Strong(title, 20, Navy, Modifier.weight(1f, fill = false), lines = 2)
                     Glyph(Mark.NEXT, Navy, 17.dp)
                 }
-                Text(if (hasSource) "按歌名、歌手或专辑查找" else "创建歌单，按自己的顺序听",
-                    color = Navy, fontSize = 14.sp, lineHeight = 21.sp)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -131,45 +116,6 @@ internal fun CloudHeart(edge: Dp) {
             close()
         }
         drawPath(heart, Brush.verticalGradient(listOf(Color(0xffef3c47), Color(0xffc51c35))))
-    }
-}
-
-@Composable
-private fun SourceTile(modifier: Modifier, compact: Boolean, heart: Boolean, title: String, label: String,
-                       start: Color, end: Color, open: () -> Unit) {
-    val ink = if (heart) Color(0xff71222b) else Color.White
-    @Composable fun Art() {
-        if (heart) CloudHeart(32.dp) else Glyph(Mark.SERVER, ink, 29.dp)
-    }
-    Box(modifier.clip(RoundedCornerShape(21.dp)).background(Brush.linearGradient(listOf(start, end)))
-        .clickable(onClick = open)) {
-        Canvas(Modifier.matchParentSize()) {
-            val center = Offset(size.width - 2.dp.toPx(), 3.dp.toPx())
-            val line = if (heart) Color.White.copy(.46f) else Color.White.copy(.15f)
-            repeat(6) { ring ->
-                drawCircle(line, (22 + ring * 7).dp.toPx(), center, style = Stroke(1.2.dp.toPx()))
-            }
-        }
-        if (compact) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(horizontal = 15.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Art()
-                Column(Modifier.weight(1f)) {
-                    Small(label, ink)
-                    Strong(title, 18, ink, Modifier.fillMaxWidth(), lines = 2)
-                }
-                Glyph(Mark.NEXT, ink, 17.dp)
-            }
-        } else {
-            Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Row(Modifier.heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Art()
-                    Strong(label, 13, ink, lines = 2)
-                }
-                Strong(title, 18, ink, Modifier.fillMaxWidth(), lines = 2)
-            }
-        }
     }
 }
 

@@ -75,6 +75,30 @@ class BridgeToGateway(unittest.TestCase):
                          if e["code"] == "offline" and e["host"] == "gz"])
         self.assertTrue(self.read("history/gz")["points"])
 
+    def test_source_offline_and_transfer_pending_are_independent_of_nas(self):
+        now = self.app.now()
+        row = fixture.sample(now)
+        del row["hosts"]["gz"]
+        row["hosts"]["nas"].update(issues=["采集有异常 " + fixture.CANARY],
+            sourceIssues=[dict(index=0, kind="backup_failed", hosts=["gz"])])
+        row["hosts"]["nas"]["updated"] = fixture.text(now-140, "%m-%d %H:%M")
+        with (self.log / fixture.text(now, "%Y-%m-%d.jsonl")).open("a", encoding="utf8") as file:
+            file.write(json.dumps(row) + "\n")
+        fixture.document(self.folder / "state" / "catalog" / "new.json",
+                         dict(fixture.ledger(), stamp=fixture.text(now-90, fixture.STAMP), status="pending"))
+        fixture.document(self.sidecar, dict(checked=row["checked"], groups=[
+            dict(host="ca", group="app", stamp=self.stamp, uploadedAt=now-7100, presentAt=now-2)]))
+        self.assertEqual(0, self.run_queue()["pending"])
+        summary = self.read("summary")
+        alerts = {(e["host"], e["code"]) for e in summary["events"]}
+        self.assertIn(("gz", "offline"), alerts)
+        self.assertIn(("gz", "backup_failed"), alerts)
+        self.assertFalse(any(host == "nas" for host, _ in alerts))
+        backup = summary["latest"]["backups"][0]
+        self.assertEqual((1, 1, now-90), (backup["versions"], backup["pending"], backup["collectedAt"]))
+        for key in ("uploadedAt", "presentAt", "verifiedAt", "drillAt"):
+            self.assertNotIn(key, backup)
+
     def test_backlog_is_not_recovery_until_current_sample_arrives(self):
         self.stage()
         self.run_queue()

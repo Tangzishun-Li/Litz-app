@@ -110,7 +110,7 @@ internal fun QueueHandoff(close:()->Unit) {
                     Small("只传曲名、歌手、专辑、时长、曲目引用、播放顺序、模式和进度，不传音频、路径或登录资料。",lines=4)
                 }
                 if(cloud && server.isBlank()) {
-                    Small("可在连接设置绑定服务器，或用加密文件交接。",Copper)
+                    Small("可在账号设置绑定服务器，或用加密文件交接。",Copper)
                 }else{
                     if(cloud) {
                         OutlinedButton({work {archive=sync.musicStatus()}},enabled=!busy) {

@@ -464,6 +464,133 @@ class QuotaFormatTest {
         assertNotEquals(first.state.low, after(scan(sub, generation = 2L)).state.low)
     }
 
+    @Test fun taskUsageUsesOnlyNewObservationsAndRebasesAtAReset() {
+        val watch = QuotaUsage(target = 5, since = 100L)
+        assertNull(watch.observe(QuotaSample(99L, 20.0, 200L)).progress)
+        val start = watch.observe(QuotaSample(101L, 60.5, 200L))
+        assertEquals(0.0, start.used, 0.0)
+        assertEquals(start, start.observe(QuotaSample(101L, 5.0, 200L)))
+        assertEquals(start, start.observe(QuotaSample(102L, Double.NaN, 200L)))
+        assertEquals(start, start.observe(QuotaSample(103L, 0.0, 103L)))
+        val before = start.observe(QuotaSample(120L, 58.0, 200L))
+        assertEquals(2.5, before.used, 0.0)
+        val nextWindow = before.observe(QuotaSample(201L, 40.0, 400L))
+        assertEquals(2.5, nextWindow.used, 0.0)
+        val reached = nextWindow.observe(QuotaSample(210L, 37.5, 400L))
+        assertEquals(5.0, reached.used, 0.0)
+        assertTrue(reached.observe(null).pending)
+        assertTrue(reached.observe(QuotaSample(209L, 99.0, 400L)).pending)
+        assertTrue(reached.observe(QuotaSample(410L, 98.0, 600L)).pending)
+        assertFalse(reached.copy(done = true).observe(null).pending)
+        val completed = QuotaWatch(task = reached.copy(done = true))
+        assertFalse(completed.active)
+        assertTrue(completed.copy(daily = reached.copy(done = true)).active)
+    }
+
+    @Test fun aLocalDayStartsAtMidnightAndNeverChargesThePreviousDay() {
+        val zone = java.time.ZoneOffset.ofHours(8)
+        val midnight = 16L * 3600L
+        val yesterday = quotaDayStart(midnight - 1, zone)
+        val today = quotaDayStart(midnight, zone)
+        assertEquals(midnight, today)
+        val old = QuotaUsage(5, yesterday, QuotaSample(midnight - 1, 80.0, null), 6.0, done = true)
+        assertTrue(old.onDay(yesterday).done)
+        val daily = old.onDay(today)
+        assertFalse(daily.done)
+        assertFalse(old.copy(done = false).onDay(today).observe(null).pending)
+        assertNull(daily.observe(QuotaSample(midnight - 1, 80.0, null)).progress)
+        val baseline = daily.observe(QuotaSample(midnight + 3, 45.0, null))
+        assertEquals(0.0, baseline.used, 0.0)
+        assertEquals(5.0, baseline.observe(QuotaSample(midnight + 4, 40.0, null)).used, 0.0)
+    }
+
+    @Test fun quotaGoalsBelongToOneAccountAndOneWindowWithIndependentStartingTimes() {
+        val row = Subscription("synthetic", "Example", "", measuredAt = 99L,
+            windows = listOf(QuotaWindow("7d", 70.0), QuotaWindow("5h", 91.0)))
+        fun meter(key: String, sub: Subscription = row, failed: Boolean = false) =
+            QuotaMeter(sub, key, sub.name, generation = 1L, visible = true, failed = failed, now = 120L, minimum = 0L)
+        val a = meter("a")
+        val b = meter("b")
+        val initial = a.project(QuotaWatch(), 10L)
+        assertEquals("5h", initial.window)
+        val goals = initial.copy(task = 5, daily = 7, low = 15)
+        val watch = a.edit(QuotaWatch(), goals, false, 100L, 10L, "first")
+        assertEquals(100L, watch.captureSince)
+        assertTrue(a.project(watch, 10L).capturing)
+        assertFalse(a.project(watch.copy(captureFailed = true), 10L).capturing)
+        assertTrue(a.project(watch.copy(captureFailed = true), 10L).captureFailed)
+        assertNull(watch.task?.progress)
+        assertEquals(99L, watch.daily?.previous?.at)
+        assertEquals(91.0, checkNotNull(watch.daily?.previous).remaining, 0.0)
+        assertNull(b.project(QuotaWatch(), 10L).task)
+        assertTrue(runCatching { b.edit(QuotaWatch(), goals, false, 100L, 10L, "other") }.isFailure)
+        assertTrue(runCatching { a.edit(watch, goals, false, 100L, 10L, "stale") }.isFailure)
+        assertNull(meter("a", failed = true).sample(watch))
+        assertNull(meter("a", row.copy(windows = row.windows.take(1))).sample(watch))
+        val projected = a.project(watch, 10L)
+        val updated = a.edit(watch, projected.copy(low = 10), false, 110L, 10L, "low")
+        assertEquals("first", updated.captureVersion)
+        assertEquals(watch.task, updated.task)
+        assertEquals(watch.daily, updated.daily)
+        val restart = a.edit(updated, a.project(updated, 10L), true, 115L, 10L, "restart")
+        assertEquals("restart", restart.captureVersion)
+        assertEquals(115L, restart.task?.since)
+        assertEquals(watch.daily, restart.daily)
+        assertEquals("", restart.pause(117L).captureVersion)
+
+        val sent = watch.copy(task = null, daily = checkNotNull(watch.daily).copy(used = 7.0, done = true), low = null)
+        val stopped = a.edit(sent, a.project(sent, 10L).copy(daily = null), false, 118L, 10L, "stop")
+        assertNull(stopped.daily)
+        assertFalse(stopped.active)
+        assertFalse(stopped.empty)
+        val again = a.edit(stopped, a.project(stopped, 10L).copy(daily = 5), false, 119L, 10L, "again")
+        assertTrue(checkNotNull(again.daily).done)
+        assertFalse(checkNotNull(again.onDay(130L).daily).done)
+        assertTrue(stopped.onDay(130L).empty)
+    }
+
+    @Test fun temporaryQuotaFilesDoNotShareHistoryOrStartAutomaticGoals() {
+        val old = quotaWatchKey("phone", "same", 0L, "", 1L)
+        val next = quotaWatchKey("phone", "same", 0L, "", 2L)
+        assertNotEquals(old, next)
+        assertNotEquals(next, quotaWatchKey("phone", "same", 0L, null, 2L))
+        assertEquals(quotaWatchKey("phone", "same", 0L, null, 2L),
+            quotaWatchKey("phone", "same", 0L, null, 3L))
+        val row = Subscription("same", "Local", "", measuredAt = 100L,
+            windows = listOf(QuotaWindow("5h", 91.0)), source = QUOTA_DOCUMENT_SOURCE)
+        val meter = QuotaMeter(row, next, row.name, 0L, true, false, 101L, 0L, canMonitor = false)
+        val item = meter.project(QuotaWatch(), 10L)
+        assertFalse(item.canMonitor)
+        for (goal in listOf(item.copy(task = 5), item.copy(daily = 5))) {
+            assertTrue(runCatching { meter.edit(QuotaWatch(), goal, false, 101L, 10L, "version") }.isFailure)
+        }
+
+        val member = row.copy(id = "member", name = " Local\u2069 ")
+        val provider = row.copy(id = "direct", name = "Provider", source = "合成服务读数")
+        val linked = SettingsState(
+            subscriptions = listOf(row, member, provider),
+            quotaDocument = "content://fixture/second", quotaDocumentEpoch = 2L,
+            quotaDocumentRows = setOf(quotaDigest(member.id)), quotaDocumentFailed = true,
+            quotaProviderFailures = setOf(provider.id),
+        )
+        assertFalse(linked.linkedQuotaRow(row))
+        assertTrue(linked.linkedQuotaRow(member))
+        assertFalse(linked.linkedQuotaRow(provider))
+        assertEquals(setOf(member.id, provider.id), linked.quotaFailures)
+        assertEquals(setOf(provider.id), linked.copy(quotaDocument = "").quotaFailures)
+        assertTrue(linked.copy(quotaDocumentRows = null).linkedQuotaRow(row))
+        assertEquals("", linked.quotaWatchSource(row))
+        assertNull(linked.quotaWatchSource(provider))
+        val extended = linked.copy(quotaDocumentRows = setOf(quotaDigest(row.id), quotaDigest(member.id)))
+        assertEquals(linked.quotaDocument, extended.quotaWatchSource(row))
+        assertNotEquals(next, quotaWatchKey("phone", row.id, 0L, extended.quotaWatchSource(row), 2L))
+        assertEquals("Local · 1", linked.quotaAccountName(row))
+        assertEquals("Local · 2", linked.copy(hiddenSubscriptions = setOf(row.id)).quotaAccountName(member))
+        assertEquals("Provider", linked.quotaAccountName(provider))
+        val collision = linked.copy(subscriptions = listOf(row, member, provider.copy(name = "Local · 1")))
+        assertEquals(3, collision.subscriptions.map { collision.quotaAccountName(it) }.distinct().size)
+    }
+
     @Test fun quotaAlertThresholdPrefsAreOptionalAndBounded() {
         assertFalse(QuotaAlertPrefs().enabled)
         assertEquals(20, QuotaAlertPrefs().threshold)

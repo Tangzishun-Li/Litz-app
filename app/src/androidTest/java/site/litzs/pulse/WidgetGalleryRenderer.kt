@@ -510,12 +510,13 @@ internal object WidgetGalleryRenderer {
         // 8. Latest article card: RemoteViews with synthetic account/prefs.
         val articleTitles =
             listOf(
-                "合成标题一：潮水与灯塔",
+                "合成标题一：海边小镇修复百年灯塔，重新照亮归航的船只",
                 "合成标题二：海岸线清晨",
                 "合成标题三：旧码头散步",
                 "合成标题四：山脊上等风",
                 "合成标题五：返程慢车穿过很长的海岸线并停在旧码头尽头",
             )
+        val articleExcerpt = "合成正文，清晨的第一班船离开港口，沿岸的观测员正在记录潮水与风向的变化。"
         val articleSources = listOf("河岸观察", "湿地画报", "山野笔记", "城市来信", "海岸周刊")
         val articleSourcesAll = List(15) { i -> articleSources[i % articleSources.size] }
         val articleTitlesAll = List(15) { i ->
@@ -547,6 +548,7 @@ internal object WidgetGalleryRenderer {
                     details.put(
                         JSONObject()
                             .put("title", shown[i])
+                            .apply { if (variant != "titlesOnly") put("excerpt", articleExcerpt) }
                             .put("source", if (variant == "normal15") articleSourcesAll[i] else articleSources[i % articleSources.size])
                             .put("published", nowSeconds - 3600L * (i + 1))
                             .put("unread", i != 2)
@@ -559,6 +561,7 @@ internal object WidgetGalleryRenderer {
                     .putLong("feed.$who", 0L)
                     .putLong("folder.$who", -1L)
                     .putBoolean("titles.$who", titles)
+                    .putBoolean("excerpts.$who", variant != "titlesOnly")
                     .putInt("limit.$who", if (variant == "normal15") 15 else 5)
                     .putString("account", who)
                     .putInt("count", count)
@@ -582,65 +585,77 @@ internal object WidgetGalleryRenderer {
                     ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-scroll15", "normal15"),
                     ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-empty-zero", "zero"),
                     ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-legacy-old", "legacy"),
+                    ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-title-only", "titlesOnly"),
+                    ArticleShot(320f, 280f, 1f, true, "320x280-fs1.0-two-articles"),
+                    ArticleShot(110f, 60f, 1f, true, "110x60-fs1.0-minimum"),
                     ArticleShot(320f, 140f, 1f, false, "320x140-fs1.0-privacy-off"),
                     ArticleShot(320f, 140f, 1.7f, false, "320x140-fs1.7-privacy-off"),
                 )
             fun checkArticleRows(root: View, shot: ArticleShot) {
                 if (!shot.titles || shot.variant == "zero") return
-                if (shot.w < 190f || shot.h < 86f) return // compact title/body layout
+                val bottom = root.height - root.paddingBottom
+                fun checkText(text: TextView, y: Int) {
+                    check(text.visibility == View.VISIBLE && text.width > 0 && text.height > 0) {
+                        "article text has no visible area at ${shot.suffix}"
+                    }
+                    check(text.text.isNotBlank() && !text.text.contains('\uFFFD')) {
+                        "article text is blank or garbled at ${shot.suffix}"
+                    }
+                    check(text.lineCount in 1..text.maxLines && y + text.bottom <= bottom + 2) {
+                        "article text clips at ${shot.suffix}"
+                    }
+                }
+                if (shot.w < 190f || shot.h < 86f) {
+                    val title = root.findViewById<TextView>(R.id.inbox_title)
+                    val body = root.findViewById<TextView>(R.id.inbox_lines)
+                    checkText(title, 0)
+                    check(title.text.toString() == articleTitles.first())
+                    if (shot.scale == 1f) {
+                        checkText(body, 0)
+                        check(body.text.toString() == articleExcerpt && title.bottom <= body.top)
+                    } else check(body.visibility == View.GONE)
+                    return
+                }
                 val rowList = root.findViewById<android.view.ViewGroup>(R.id.inbox_rows)
                 check(rowList.visibility == View.VISIBLE) {
                     "standard article preview must use visible rows at ${shot.suffix}"
                 }
                 val rows = (0 until rowList.childCount).map { rowList.getChildAt(it) }
                     .filter { it.visibility == View.VISIBLE }
-                val minRows = when {
-                    shot.scale < 1.45f && shot.w >= 360f && shot.h >= 175f -> 4
-                    shot.scale < 1.45f && shot.w >= 315f && shot.h >= 135f -> 3
-                    else -> 1
+                val expectedRows = if (shot.h >= 280f) 2 else 1
+                check(rows.size == expectedRows) {
+                    "article preview ${shot.suffix} has ${rows.size} rows, needs $expectedRows complete articles"
                 }
-                check(rows.size >= minRows) {
-                    "article preview ${shot.suffix} has ${rows.size} complete rows, needs $minRows"
-                }
-                val last = rows.last()
-                val title = last.findViewById<TextView>(R.id.inbox_row_title)
-                val meta = last.findViewById<TextView>(R.id.inbox_row_meta)
-                val contentBottom = root.height - root.paddingBottom
-                check(title.text.isNotBlank() && !title.text.contains('\uFFFD')) {
-                    "last article row title is blank or garbled at ${shot.suffix}"
-                }
-                check(title.width > 0 && title.height > 0 && title.maxLines == 1) {
-                    "last article row title has no single-line layout at ${shot.suffix}"
-                }
-                check(rowList.top + last.bottom <= contentBottom + 2) {
-                    "last article row outer bounds clip at ${shot.suffix}: " +
-                        "row=${rowList.top + last.bottom} bottom=$contentBottom"
-                }
-                check(rowList.top + last.top + title.bottom <= contentBottom + 2) {
-                    "last article row title clips at ${shot.suffix}: " +
-                        "title=${rowList.top + last.top + title.bottom} bottom=$contentBottom"
-                }
-                if (shot.scale < 1.45f && shot.w >= 240f) {
-                    check(meta.visibility == View.VISIBLE) {
-                        "article source/time must remain visible at ${shot.suffix}"
+                val refresh = root.findViewById<View>(R.id.inbox_refresh)
+                check(refresh.visibility == View.VISIBLE && refresh.width > 0 && refresh.height > 0)
+                for ((index, row) in rows.withIndex()) {
+                    val title = row.findViewById<TextView>(R.id.inbox_row_title)
+                    val body = row.findViewById<TextView>(R.id.inbox_row_excerpt)
+                    val meta = row.findViewById<TextView>(R.id.inbox_row_meta)
+                    val y = rowList.top + row.top
+                    check(rowList.top + row.bottom <= bottom + 2) {
+                        "article row outer bounds clip at ${shot.suffix}"
                     }
-                    check(meta.text.isNotBlank() && !meta.text.contains('\uFFFD')) {
-                        "article source/time is blank or garbled at ${shot.suffix}"
+                    checkText(title, y)
+                    check(title.text.toString() == articleTitles[index] && title.width == row.width)
+                    val wrapped = shot.scale == 1f && shot.w >= 320f
+                    if (index == 0 && wrapped) check(title.lineCount >= 2) {
+                        "long article title must wrap at ${shot.suffix}"
                     }
-                    check(title.right <= meta.left + 1) {
-                        "article title overlaps source/time at ${shot.suffix}"
-                    }
-                    check(title.width > meta.width) {
-                        "article title must keep primary width at ${shot.suffix}: " +
-                            "title=${title.width} meta=${meta.width}"
-                    }
-                    check(rowList.top + last.top + meta.bottom <= contentBottom + 2) {
-                        "last article row meta clips at ${shot.suffix}"
-                    }
-                } else {
-                    check(meta.visibility == View.GONE) {
-                        "large/narrow article rows should yield right-side meta at ${shot.suffix}"
-                    }
+                    val excerpts = shot.variant != "legacy" && shot.variant != "titlesOnly"
+                    if (excerpts) {
+                        checkText(body, y)
+                        check(body.text.toString() == articleExcerpt && body.width == title.width)
+                        check(title.bottom <= body.top && body.bottom <= meta.top)
+                        if (wrapped) check(body.lineCount >= 2) {
+                            "article body lost its second line at ${shot.suffix}"
+                        }
+                    } else check(body.visibility == View.GONE && body.text.isEmpty())
+                    if (shot.variant != "legacy") {
+                        checkText(meta, y)
+                        check(meta.text.startsWith(articleSources[index]) && title.bottom <= meta.top)
+                        check(meta.width == title.width && title.textSize > meta.textSize)
+                    } else check(meta.visibility == View.GONE)
                 }
             }
             for (shot in articleShots) {
@@ -656,7 +671,9 @@ internal object WidgetGalleryRenderer {
                                 if (v is TextView) add(v.text.toString())
                                 if (v is android.view.ViewGroup) for (i in 0 until v.childCount) addAll(texts(v.getChildAt(i)))
                             }
-                            check(texts(root).none { it.contains("合成标题") || it.contains("河岸观察") }) {
+                            check(texts(root).none {
+                                it.contains("合成标题") || it.contains("河岸观察") || it.contains("合成正文")
+                            }) {
                                 "privacy leak in article gallery"
                             }
                         } else if (shot.variant != "zero" && shot.variant != "legacy") {

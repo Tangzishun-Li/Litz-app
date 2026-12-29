@@ -35,7 +35,7 @@ pub(super) fn heading(ui: &mut Ui, generated: i64, enabled: bool) -> bool {
     refresh
 }
 
-pub(super) fn local_panel(ui: &mut Ui, preview: bool) -> bool {
+pub(super) fn local_panel(ui: &mut Ui, preview: bool, unpaired: bool) -> bool {
     let ink = accent(ui);
     let plate = if ui.visuals().dark_mode {
         Color32::from_rgb(24, 58, 62)
@@ -53,10 +53,27 @@ pub(super) fn local_panel(ui: &mut Ui, preview: bool) -> bool {
     let description = "每 2 秒采集 CPU、内存、磁盘和网速，默认仅保留在本机。";
     Frame::new()
         .fill(plate)
-        .corner_radius(16)
+        .corner_radius(10)
         .inner_margin(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().max(1.));
+            if unpaired && ui.available_width() >= 640. {
+                return ui
+                    .horizontal(|ui| {
+                        let width = (ui.available_width() * 0.35).min(284.);
+                        let (rect, _) =
+                            ui.allocate_exact_size(vec2(width, width / 2.25), egui::Sense::hover());
+                        crate::desktop_ui::art(ui, rect, crate::desktop_ui::Scene::Night, 9);
+                        ui.add_space(5.);
+                        ui.vertical(|ui| {
+                            sub(ui, "这台电脑");
+                            detail(ui, description);
+                            action(ui)
+                        })
+                        .inner
+                    })
+                    .inner;
+            }
             if ui.available_width() < 566. {
                 ui.horizontal(|ui| {
                     mark_icon(ui, Mark::Screen, ink);
@@ -101,22 +118,65 @@ fn contours(ui: &Ui, center: egui::Pos2, width: f32, ink: Color32) {
     }
 }
 
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Availability {
+    #[default]
+    All,
+    Online,
+    Unconfirmed,
+}
+
+#[derive(Default)]
+pub(super) struct Filters {
+    query: String,
+    availability: Availability,
+}
+
+impl Filters {
+    pub fn reset(&mut self) -> bool {
+        let active = !self.query.is_empty() || self.availability != Availability::All;
+        *self = Self::default();
+        active
+    }
+}
+
 pub(super) fn dashboard(
     ui: &mut Ui,
     cx: &mut Context<'_>,
     report: &Report,
     insights: &super::Insights,
+    filters: &mut Filters,
 ) -> Option<String> {
     let mut opened = None;
     let time = report.reference();
+    let query = super::filters(
+        ui,
+        &mut filters.query,
+        cx.query,
+        "查找设备名称",
+        |ui| {
+            ui.selectable_value(&mut filters.availability, Availability::All, "全部");
+            ui.selectable_value(&mut filters.availability, Availability::Online, "在线");
+            ui.selectable_value(
+                &mut filters.availability,
+                Availability::Unconfirmed,
+                "未确认在线",
+            );
+        },
+    );
     let visible: Vec<_> = report
         .nodes
         .iter()
-        .filter(|h| matched(cx.query, &h.name))
+        .filter(|h| matched(&query, &h.name))
+        .filter(|h| match filters.availability {
+            Availability::All => true,
+            Availability::Online => !report.cached && h.live(time),
+            Availability::Unconfirmed => report.cached || !h.live(time),
+        })
         .collect();
     let online = visible.iter().filter(|h| h.live(time)).count();
     ui.add_space(5.);
-    let wide = ui.available_width() >= 525.;
+    let wide = ui.available_width() >= 630.;
     let mut extras = |ui: &mut Ui| {
         if !report.subscriptions.is_empty()
             && cx.store.enabled("ai")
@@ -207,6 +267,12 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
     let live = !cached && host.live(time);
     let quiet = secondary(ui);
     let ink = if live { accent(ui) } else { quiet };
+    let status = host.state(time, cached);
+    let status_ink = if live || status == "未知" {
+        ink
+    } else {
+        super::insights::warn(ui)
+    };
     let memory = if ui.visuals().dark_mode {
         Color32::from_rgb(136, 185, 253)
     } else {
@@ -214,7 +280,8 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
     };
     let card = Frame::new()
         .fill(ui.visuals().window_fill)
-        .corner_radius(16)
+        .stroke(ui.visuals().window_stroke)
+        .corner_radius(10)
         .inner_margin(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().max(1.));
@@ -231,17 +298,15 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.;
-                    ui.label(RichText::new(host.state(time, cached)).size(14.).color(ink));
-                    let (dot, _) = ui.allocate_exact_size(vec2(7., 7.), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        dot.center(),
-                        3.5,
-                        if live {
-                            accent(ui)
-                        } else {
-                            quiet.gamma_multiply(0.65)
-                        },
-                    );
+                    ui.label(RichText::new(status).size(14.).color(status_ink));
+                    let (dot, _) = ui.allocate_exact_size(vec2(12., 12.), egui::Sense::hover());
+                    let painter = ui.painter_at(dot);
+                    painter.circle_filled(dot.center(), 6., status_ink.gamma_multiply(0.15));
+                    if live {
+                        painter.circle_filled(dot.center(), 3.4, status_ink);
+                    } else {
+                        painter.circle_stroke(dot.center(), 3.4, (1.5, status_ink));
+                    }
                 });
             });
             if let Some(status) = inspection {
@@ -287,7 +352,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
     });
     if card.hovered() || card.has_focus() {
         ui.painter()
-            .rect_stroke(card.rect, 16, (1.5, accent(ui)), egui::StrokeKind::Inside);
+            .rect_stroke(card.rect, 10, (1.5, accent(ui)), egui::StrokeKind::Inside);
     }
     card.clicked()
 }
@@ -320,6 +385,14 @@ fn metric(ui: &mut Ui, label: &str, percent: Option<f64>, color: Color32) {
             if let Some(n) = percent.filter(|n| *n > 0.) {
                 track.set_width((width * n as f32 / 100.).max(1.));
                 ui.painter().rect_filled(track, 4., color);
+            }
+            // Subtle quarter marks give both resource rows the same scale.
+            if width > 100. {
+                for i in 1..4 {
+                    let x = track.left() + width * i as f32 / 4.;
+                    ui.painter()
+                        .vline(x, track.y_range(), (1.5, ui.visuals().window_fill));
+                }
             }
         }
     });

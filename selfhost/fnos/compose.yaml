@@ -14,6 +14,7 @@ services:
       LITZ_SERVER: "${LITZ_SERVER:?Fill in .env}"
     volumes:
       - ./receiver.py:/opt/receiver.py:ro
+      - ./companions.py:/opt/companions.py:ro
       - ./inventory.py:/opt/inventory.py:ro
       - ./existing:/collection:ro
       - ./config:/config:ro

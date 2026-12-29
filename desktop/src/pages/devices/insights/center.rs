@@ -22,6 +22,114 @@ pub(super) fn capacity(m: &Machine) -> String {
 pub(super) fn count(v: Option<u64>) -> String {
     v.map_or_else(|| "未记录".into(), |n| n.to_string())
 }
+pub(super) fn backup_time(value: Option<i64>, checked: i64, collected: Option<i64>) -> String {
+    let Some(at) = value else {
+        return "未记录".into();
+    };
+    if at > checked {
+        return "晚于巡检".into();
+    }
+    if valid_time(at) && collected.is_some_and(|t| at < t && t <= checked) {
+        return format!("{} · 早于采集", stamp(at));
+    }
+    time(value)
+}
+
+pub(super) fn backup_status(b: &Backup) -> String {
+    if b.failed {
+        "失败".into()
+    } else if b.pending > 0 {
+        format!("待传 {}", b.pending)
+    } else if b.empty && b.mode == "book" {
+        "尚无归档".into()
+    } else if b.empty {
+        "暂无新增".into()
+    } else if b.versions > 0 {
+        format!("{} 个版本", b.versions)
+    } else {
+        "未记录".into()
+    }
+}
+
+pub(super) fn backup_warnings(r: &Check, events: &[Event]) -> Vec<String> {
+    // A source can have several issues and corresponding open events. Count it once.
+    let backup_issue = |code: &str| matches!(code, "backup_failed" | "backup_late");
+    let host_alerts = events
+        .iter()
+        .filter(|e| e.active() && e.group.is_none() && e.service.is_none());
+    let sources = HOSTS
+        .into_iter()
+        .filter(|&id| id != "nas")
+        .filter(|&id| {
+            r.hosts
+                .iter()
+                .any(|m| m.id == id && m.issues.iter().any(|i| backup_issue(i)))
+                || host_alerts
+                    .clone()
+                    .any(|e| e.host == id && backup_issue(&e.code))
+        })
+        .count();
+    let mut warnings = Vec::new();
+    if sources > 0 {
+        warnings.push(format!("来源异常 {sources} 台"));
+    }
+    let nas_issue = r
+        .hosts
+        .iter()
+        .any(|m| m.id == "nas" && !m.issues.is_empty());
+    if nas_issue || host_alerts.clone().any(|e| e.host == "nas") {
+        warnings.push("存储端需检查".into());
+    }
+    warnings
+}
+
+fn backup_alerts(b: &Backup, s: &Summary) -> Vec<&'static str> {
+    let mut notes = Vec::new();
+    // v1 alerts belong to a host and group, not to a particular job or archive.
+    let active = |code: &str, group: Option<&str>| {
+        s.events.iter().any(|e| {
+            e.active() && e.host == b.host && e.code == code && e.group.as_deref() == group
+        })
+    };
+    if active("backup_late", Some(&b.group)) {
+        notes.push("组内逾期");
+    }
+    if !b.failed && active("backup_failed", Some(&b.group)) {
+        notes.push("组内失败");
+    }
+    let source = s
+        .latest
+        .as_ref()
+        .and_then(|r| r.hosts.iter().find(|m| m.id == b.host));
+    if active("offline", None)
+        || source.is_some_and(|m| !m.reachable || m.issues.iter().any(|i| i == "offline"))
+    {
+        notes.push("来源离线");
+    } else if source.is_none() {
+        notes.push("来源未记录");
+    }
+    notes
+}
+
+pub(super) fn needs_attention(b: &Backup, s: &Summary) -> bool {
+    b.failed || b.pending > 0 || (b.empty && b.mode == "book") || !backup_alerts(b, s).is_empty()
+}
+
+pub(super) fn backup_notes(
+    b: &Backup,
+    s: &Summary,
+    elapsed: i64,
+    cached: bool,
+) -> Vec<&'static str> {
+    let mut notes = backup_alerts(b, s);
+    if s.stale(elapsed) {
+        notes.push("巡检过期");
+    } else if cached {
+        notes.push("缓存记录");
+    }
+    notes
+}
+
 fn nas_card(ui: &mut Ui, check: &Check) -> bool {
     let mut open = false;
     if let Some(m) = check.hosts.iter().find(|m| m.id == "nas") {
@@ -52,10 +160,9 @@ fn nas_card(ui: &mut Ui, check: &Check) -> bool {
             quiet(
                 ui,
                 format!(
-                    "完整校验 {}  ·  空书库 {}  ·  最近备份 {}",
+                    "完整校验 {}  ·  空书库 {}",
                     count(m.verified),
-                    count(m.empty_books),
-                    time(check.backup_at)
+                    count(m.empty_books)
                 ),
             );
         });
@@ -281,8 +388,9 @@ impl Insights {
         };
         Frame::new()
             .fill(ui.visuals().window_fill.lerp_to_gamma(ink, 0.09))
-            .inner_margin(18)
-            .corner_radius(16)
+            .stroke(ui.visuals().window_stroke)
+            .inner_margin(14)
+            .corner_radius(10)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(1.));
                 ui.horizontal_wrapped(|ui| {
@@ -315,11 +423,14 @@ impl Insights {
                         }
                         if ui
                             .button(format!(
-                                "备份失败 {failed}  ·  待传 {pending}  ·  尚无归档 {empty}"
+                                "归档失败 {failed}  ·  待传 {pending}  ·  尚无归档 {empty}"
                             ))
                             .clicked()
                         {
                             destination = Some(View::Backups)
+                        }
+                        for warning in backup_warnings(r, &s.events) {
+                            ui.colored_label(warn(ui), warning);
                         }
                     });
                     if !r.issues.is_empty() {
@@ -587,7 +698,11 @@ impl Insights {
         }
     }
     fn backups(&mut self, ui: &mut Ui) {
-        let Some(r) = self.cache.summary.as_ref().and_then(|s| s.latest.as_ref()) else {
+        let Some((s, elapsed)) = self.cache.summary_at(now()) else {
+            quiet(ui, "尚无备份记录");
+            return;
+        };
+        let Some(r) = s.latest.as_ref() else {
             quiet(ui, "尚无备份记录");
             return;
         };
@@ -598,24 +713,41 @@ impl Insights {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.by_service, false, "按服务器");
             ui.selectable_value(&mut self.by_service, true, "按业务");
-            quiet(
-                ui,
-                format!(
-                    "演练 {}  ·  PostgreSQL 演练 {}",
-                    time(r.drill_at),
-                    time(r.pg_drill_at)
-                ),
-            );
+            ui.checkbox(&mut self.backup_issues, "只看需关注")
+                .on_hover_text("失败、待传、尚无书籍归档、组内告警或来源异常");
+        });
+        ui.horizontal_wrapped(|ui| {
+            for warning in backup_warnings(r, &s.events) {
+                ui.colored_label(warn(ui), warning);
+            }
+            if s.events.iter().any(|e| {
+                e.active() && e.host == "fleet" && e.group.is_none() && e.code == "backup_late"
+            }) {
+                ui.colored_label(warn(ui), "备份检查逾期");
+            }
+            for (label, at) in [
+                ("备份检查", r.backup_at),
+                ("恢复演练", r.drill_at),
+                ("数据库演练", r.pg_drill_at),
+            ] {
+                quiet(ui, format!("{label} {}", backup_time(at, r.checked, None)));
+            }
         });
         if r.backups.is_empty() {
             quiet(ui, "尚无归档记录")
         }
         let mut groups: BTreeMap<&str, Vec<&Backup>> = BTreeMap::new();
         for b in &r.backups {
+            if self.backup_issues && !needs_attention(b, s) {
+                continue;
+            }
             groups
                 .entry(if self.by_service { &b.group } else { &b.host })
                 .or_default()
                 .push(b);
+        }
+        if groups.is_empty() && !r.backups.is_empty() {
+            quiet(ui, "没有符合筛选条件的备份。");
         }
         for (group, items) in groups {
             sub(
@@ -630,19 +762,11 @@ impl Insights {
                     items.len()
                 ),
             );
-            for b in items {
-                tile(ui, |ui| {
-                    let status = if b.failed {
-                        "失败"
-                    } else if b.pending > 0 {
-                        "待传"
-                    } else if b.empty && b.mode == "book" {
-                        "尚无归档"
-                    } else if b.empty {
-                        "暂无新增"
-                    } else {
-                        "正常"
-                    };
+            tile(ui, |ui| {
+                for (i, b) in items.into_iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
                     ui.horizontal_wrapped(|ui| {
                         let key = if self.by_service {
                             host(&b.host)
@@ -658,14 +782,31 @@ impl Insights {
                                 format!("{key} · {mode}")
                             },
                         );
-                        ui.colored_label(
-                            if b.failed || b.pending > 0 {
-                                warn(ui)
-                            } else {
-                                accent(ui)
-                            },
-                            status,
-                        );
+                        let problem = b.failed || b.pending > 0;
+                        if problem {
+                            ui.colored_label(warn(ui), backup_status(b));
+                        } else {
+                            quiet(ui, backup_status(b));
+                        }
+                        for note in backup_notes(b, s, elapsed, self.cached) {
+                            ui.colored_label(warn(ui), note);
+                        }
+                        if problem || b.empty || b.versions == 0 {
+                            quiet(ui, format!("{} 个版本", b.versions));
+                        }
+                        if b.failed && b.pending > 0 {
+                            quiet(ui, format!("待传 {}", b.pending));
+                        }
+                        if problem && b.empty {
+                            quiet(
+                                ui,
+                                if b.mode == "book" {
+                                    "尚无归档"
+                                } else {
+                                    "暂无新增"
+                                },
+                            );
+                        }
                         let parts: Vec<_> = [(b.days, "天"), (b.months, "月"), (b.keep, "版")]
                             .into_iter()
                             .filter_map(|(v, u)| v.map(|n| format!("{n} {u}")))
@@ -675,15 +816,8 @@ impl Insights {
                         } else {
                             parts.join(" · ")
                         };
-                        quiet(
-                            ui,
-                            format!(
-                                "{} 个版本  ·  {} 项待传  ·  留存 {retention}",
-                                b.versions, b.pending
-                            ),
-                        );
+                        quiet(ui, format!("留存 {retention}"));
                     });
-                    ui.separator();
                     let steps = [
                         ("采集", b.collected_at),
                         ("上传", b.uploaded_at),
@@ -697,19 +831,20 @@ impl Insights {
                         ui.columns(columns, |cols| {
                             for (col, &(k, v)) in cols.iter_mut().zip(chunk) {
                                 col.colored_label(
-                                    if v.is_some() {
-                                        accent(col)
+                                    if v.is_some_and(|t| t > r.checked) {
+                                        warn(col)
                                     } else {
                                         monitor::secondary(col)
                                     },
                                     k,
                                 );
-                                col.label(RichText::new(time(v)).size(14.));
+                                let text = backup_time(v, r.checked, b.collected_at);
+                                col.label(RichText::new(text).size(14.));
                             }
                         });
                     }
-                });
-            }
+                }
+            });
         }
     }
     fn events(&self, ui: &mut Ui) {
@@ -717,24 +852,17 @@ impl Insights {
             quiet(ui, "尚未同步事件");
             return;
         };
-        for (heading, items) in [
-            (
-                "持续中",
-                s.events
-                    .iter()
-                    .rev()
-                    .filter(|e| e.active())
-                    .collect::<Vec<_>>(),
-            ),
-            ("最近恢复", self.cache.recovered.iter().collect()),
-        ] {
-            sub(ui, format!("{heading}  ·  {}", items.len()));
-            if items.is_empty() {
-                quiet(ui, "暂无记录")
-            }
-            for e in items {
-                let seconds = if e.active() { s.now + delta } else { e.at } - e.since;
-                tile(ui, |ui| {
+        let active: Vec<_> = s.events.iter().rev().filter(|e| e.active()).collect();
+        let recovered: Vec<_> = self.cache.recovered.iter().collect();
+        let list = |ui: &mut Ui, heading: &str, items: &[&Event]| {
+            tile(ui, |ui| {
+                sub(ui, format!("{heading}  ·  {}", items.len()));
+                if items.is_empty() {
+                    quiet(ui, "暂无记录");
+                }
+                for e in items {
+                    ui.separator();
+                    let seconds = if e.active() { s.now + delta } else { e.at } - e.since;
                     ui.colored_label(if e.active() { warn(ui) } else { accent(ui) }, e.title());
                     quiet(
                         ui,
@@ -749,13 +877,21 @@ impl Insights {
                             seconds.max(0) / 60
                         ),
                     );
-                });
-            }
+                }
+            });
+        };
+        if ui.available_width() >= 824. {
+            ui.columns(2, |cols| {
+                list(&mut cols[0], "持续中", &active);
+                list(&mut cols[1], "最近恢复", &recovered);
+            });
+        } else {
+            list(ui, "持续中", &active);
+            list(ui, "最近恢复", &recovered);
         }
     }
-    fn settings(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        let allowed = self.allows("ops");
-        let p = self.editing.get_or_insert_with(|| self.cache.prefs.clone());
+
+    fn reminders(ui: &mut Ui, p: &mut Prefs, allowed: bool) {
         tile(ui, |ui| {
             sub(ui, "巡检与提醒");
             ui.add_enabled_ui(allowed, |ui| {
@@ -769,6 +905,9 @@ impl Insights {
             });
             quiet(ui,"Litz 运行时在应用内提醒并请求系统关注。重要故障使用持续提醒，恢复消息使用普通提醒。退出应用后停止检查。");
         });
+    }
+
+    fn timing(ui: &mut Ui, p: &mut Prefs) {
         tile(ui, |ui| {
             sub(ui, "后台检查与静默");
             ui.horizontal_wrapped(|ui| {
@@ -794,7 +933,7 @@ impl Insights {
                             ui.label("至");
                         }
                         ui.add(
-                            egui::TextEdit::singleline(&mut p.windows[j])
+                            crate::desktop_ui::field(&mut p.windows[j])
                                 .char_limit(5)
                                 .hint_text("HH:mm")
                                 .desired_width(76.),
@@ -804,6 +943,20 @@ impl Insights {
             }
             quiet(ui,"使用电脑本地时间，可跨午夜。两栏都留空即关闭。静默暂停全部提醒，预期离线只暂停断报提醒。");
         });
+    }
+
+    fn settings(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        let allowed = self.allows("ops");
+        let p = self.editing.get_or_insert_with(|| self.cache.prefs.clone());
+        if ui.available_width() >= 832. {
+            ui.columns(2, |cols| {
+                Self::reminders(&mut cols[0], p, allowed);
+                Self::timing(&mut cols[1], p);
+            });
+        } else {
+            Self::reminders(ui, p, allowed);
+            Self::timing(ui, p);
+        }
         let valid = p.valid() && (!p.enabled || allowed);
         if !p.valid() {
             error(
@@ -925,27 +1078,38 @@ impl Insights {
                 }
             ),
         );
-        grid(ui, &s.containers, |ui, _, c| {
-            sub(ui, &c.name);
-            quiet(
-                ui,
-                format!(
-                    "{}  ·  {}",
-                    label(&c.state),
-                    c.health.as_deref().map(label).unwrap_or("未记录健康状态")
-                ),
-            );
-            row(ui, "CPU", value(c.cpu, "%"));
-            row(
-                ui,
-                "内存",
-                format!("{} / {}", size(c.memory), size(c.memory_limit)),
-            );
-            row(ui, "累计接收", size(c.rx));
-            row(ui, "累计发送", size(c.tx));
-            quiet(ui, "流量从容器启动时累计，多核 CPU 可超过 100%。");
-            row(ui, "重启次数", count(c.restarts));
-            row(ui, "启动时间", time(c.started_at));
-        });
+        records(
+            ui,
+            &s.containers,
+            |c| egui::Id::new(&c.name),
+            |ui, c, column| match column {
+                Column::Name => {
+                    sub(ui, &c.name);
+                    quiet(
+                        ui,
+                        format!(
+                            "{}  ·  {}",
+                            label(&c.state),
+                            c.health.as_deref().map(label).unwrap_or("未记录健康状态")
+                        ),
+                    );
+                }
+                Column::Usage => {
+                    row(ui, "CPU", value(c.cpu, "%"));
+                    row(
+                        ui,
+                        "内存",
+                        format!("{} / {}", size(c.memory), size(c.memory_limit)),
+                    );
+                    row(ui, "累计接收", size(c.rx));
+                    row(ui, "累计发送", size(c.tx));
+                    quiet(ui, "流量从容器启动时累计，多核 CPU 可超过 100%。");
+                }
+                Column::Manage => {
+                    row(ui, "重启次数", count(c.restarts));
+                    row(ui, "启动时间", time(c.started_at));
+                }
+            },
+        );
     }
 }

@@ -209,7 +209,7 @@ pub(super) fn list(
     let s = data.snapshot.as_ref()?;
     let mut open = None;
     sub(ui, "Docker 容器");
-    let mut field = egui::TextEdit::singleline(query)
+    let mut field = crate::desktop_ui::field(query)
         .desired_width(f32::INFINITY)
         .hint_text("搜索容器名")
         .char_limit(128)

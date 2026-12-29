@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.*
@@ -179,16 +180,19 @@ class OpsUiTest {
         reveal(hasText("巡检与备份"))
         ui.onNodeWithText("巡检与备份").assertIsDisplayed()
         ready(hasTestTag("ops-summary-card"))
-        assertTrue(
-            "cached summary marker missing",
-            ui.onAllNodesWithText("当前显示本机缓存摘要", substring = true).fetchSemanticsNodes().isNotEmpty(),
-        )
+        ui.onNode(
+            hasText("本机缓存 · 采样 " + opsTime(report.checked)) and hasAnyAncestor(hasTestTag("ops-summary-card")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
         galleryShot("ops-overview.png")
         reveal(hasText("主机健康"))
         ui.onNodeWithText("主机健康").assertIsDisplayed()
         reveal(hasTestTag("ops-host-ca"))
         ui.onNodeWithTag("ops-host-ca").assertIsDisplayed()
         ui.onNodeWithText("CPU 28.5%").assertIsDisplayed()
+        // The warning adds a line. Equal-height neighbors must not clip the disk indicator.
+        ui.onNodeWithTag("ops-disk-bar-ca", useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed().assertHeightIsEqualTo(4.dp)
         reveal(hasTestTag("ops-host-tw"))
         ui.onNodeWithTag("ops-host-tw").assertIsDisplayed()
         val inTw = hasAnyAncestor(hasTestTag("ops-host-tw"))
@@ -240,6 +244,11 @@ class OpsUiTest {
             "empty book archive state missing",
             ui.onAllNodesWithText("尚无归档").fetchSemanticsNodes().isNotEmpty(),
         )
+        val book = hasAnyAncestor(hasTestTag("ops-backup-seoul-library-book"))
+        assertEquals(
+            "empty book must not inherit any backup or drill timestamps",
+            5, ui.onAllNodes(hasText("未记录") and book, useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
         reveal(hasTestTag("ops-backup-seoul-conf-daily"))
         ui.onNodeWithTag("ops-backup-seoul-conf-daily").assertIsDisplayed()
         listOf("采集", "上传", "存在核对", "完整解密", "实际演练").forEach { label ->
@@ -248,9 +257,10 @@ class OpsUiTest {
                 ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty(),
             )
         }
-        assertTrue(
-            "backup missing-value text absent",
-            ui.onAllNodesWithText("未记录").fetchSemanticsNodes().isNotEmpty(),
+        val config = hasAnyAncestor(hasTestTag("ops-backup-seoul-conf-daily"))
+        assertEquals(
+            "only collection predates this sample",
+            4, ui.onAllNodes(hasText("晚于巡检") and config, useUnmergedTree = true).fetchSemanticsNodes().size,
         )
         galleryShot("ops-backup.png")
         reveal(hasText("最近恢复演练"))

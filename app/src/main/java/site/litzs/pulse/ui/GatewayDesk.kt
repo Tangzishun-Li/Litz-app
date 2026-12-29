@@ -112,8 +112,8 @@ internal fun GatewayPage(
 @Composable
 internal fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
     val (title, hint) = when (issue) {
-        GatewayIssue.UNVERIFIED -> "手机尚未通过验证" to "请在连接设置中核对手机绑定和系统时间。"
-        GatewayIssue.CONFIGURATION -> "服务配置待恢复" to "手机绑定已保留。连网后可在连接设置中重新读取原服务配置。"
+        GatewayIssue.UNVERIFIED -> "手机尚未通过验证" to "请在账号设置中核对手机绑定和系统时间。"
+        GatewayIssue.CONFIGURATION -> "服务配置待恢复" to "手机绑定已保留。连网后可在账号设置中重新读取原服务配置。"
         GatewayIssue.UNSUPPORTED -> "服务器尚未提供网关状态" to "原有设备监控仍可使用。请先更新服务器或启用网关状态接口。"
         GatewayIssue.DISABLED -> "网关状态暂未启用" to "请确认服务器已配置本机只读接口，服务就绪后点右上角刷新。"
         GatewayIssue.OFFLINE -> "暂时连不上网关" to "请检查网络和网关服务，恢复后点右上角刷新。"
@@ -128,7 +128,7 @@ internal fun GatewayError(issue: GatewayIssue, connect: () -> Unit) {
             Small(hint, lines = 6)
             if (issue == GatewayIssue.UNVERIFIED || issue == GatewayIssue.CONFIGURATION) {
                 Spacer(Modifier.height(12.dp))
-                FilledTonalButton(onClick = connect) { Text("打开连接设置") }
+                FilledTonalButton(onClick = connect) { Text("打开账号设置") }
             }
         }
     }

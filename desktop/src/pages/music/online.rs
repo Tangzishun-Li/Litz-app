@@ -471,6 +471,9 @@ impl Music {
         card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.;
+            if ui.available_width() >= 425. {
+                songbook::heading(ui);
+            }
             crate::scroll::vertical()
                 .id_salt(("online.queue", &s.access.key))
                 .show_rows(ui, songbook::HEIGHT, s.items.len(), |ui, range| {

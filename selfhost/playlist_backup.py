@@ -1,4 +1,4 @@
-"""One confirmed repair of an account playlist against a complete, recent NAS inventory."""
+"""Compare an account playlist with a complete NAS inventory before authorized repairs."""
 from collections import Counter
 import hashlib
 import json
@@ -21,8 +21,12 @@ def install(c):
     # exact playlist, receiver and account generation. No audio, URLs or names.
     c.execute("""CREATE TABLE IF NOT EXISTS playlist_repairs(
         playlist TEXT NOT NULL REFERENCES playlist_follows(playlist) ON DELETE CASCADE,
-        track TEXT NOT NULL, expected TEXT NOT NULL, PRIMARY KEY(playlist,track)
+        track TEXT NOT NULL, expected TEXT NOT NULL, mirror INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(playlist,track)
     ) WITHOUT ROWID""")
+    if "mirror" not in {r[1] for r in c.execute("PRAGMA table_info(playlist_repairs)")}:
+        # Existing overflow keeps its original one-time consent.
+        c.execute("ALTER TABLE playlist_repairs ADD COLUMN mirror INTEGER NOT NULL DEFAULT 0")
 
 
 def catalog(c, now):
@@ -139,27 +143,33 @@ def _classify(uid, job, found, ambiguous, deferred, usable, started, scope, boun
     return "verify", "written_after_scan"
 
 
-def inspect(c, key, tracks, scope, status, *, selective=False):
-    """Report disjoint states. A receipt, job or watermark never proves file presence."""
-    scan = status["catalog"]
-    keyset = c.execute("SELECT active FROM nas_progress").fetchone()[0]
+def _compare(c, key, tracks, scope, scan):
     started = c.execute("SELECT value FROM options WHERE k='nas_scan_started'").fetchone()
     found, ambiguous = matches(c, tracks, review=True) if scan["usable"] else ({}, {})
     bound = c.execute("SELECT 1 FROM options WHERE k='netease_bound' AND value='1'").fetchone()
     jobs = _jobs(c, tracks)
     deferred = {r[0] for r in c.execute("SELECT track FROM playlist_repairs WHERE playlist=?", (key,))}
+    groups = {uid: _classify(uid, jobs.get(uid), found, ambiguous, deferred, scan["usable"],
+                             started, scope, bound) for uid in tracks}
+    return groups, jobs
+
+
+def inspect(c, key, tracks, scope, status, *, selective=False):
+    """Report disjoint states. A receipt, job or watermark never proves file presence."""
+    scan = status["catalog"]
+    keyset = c.execute("SELECT active FROM nas_progress").fetchone()[0]
+    groups, jobs = _compare(c, key, tracks, scope, scan)
     counts = dict(total=len(tracks), found=0, queued=0, missing=0, failed=0, removed=0,
                   verify=0, manual=0, deferred=0)
     plan, examples, items = {}, [], []
     for uid, song in tracks.items():
-        job = jobs.get(uid)
-        group, detail = _classify(uid, job, found, ambiguous, deferred, scan["usable"], started, scope, bound)
+        group, detail = groups[uid]
         counts[group] += 1
         if selective:
             items.append(dict(key=uid, name=song["name"][:80], artist=song["artist"][:64],
                               reason=group, detail=detail))
         if scan["usable"] and group in ("missing", "failed", "removed"):
-            plan[uid] = _version(job)
+            plan[uid] = _version(jobs.get(uid))
         if group not in ("found", "queued", "deferred") and len(examples) < 6:
             examples.append(dict(name=song["name"][:80], artist=song["artist"][:64], reason=group))
     # A confirmation may only act on the exact preview, never a changed
@@ -181,7 +191,7 @@ def inspect(c, key, tracks, scope, status, *, selective=False):
     return audit, plan
 
 
-def insert(c, song, now, *, retry=None):
+def insert(c, song, now, *, retry=None, mirror=False):
     # Refresh provider metadata from the verified account snapshot on retry.
     # Leave local favourites, the original account and quality intact.
     uid = song["key"]
@@ -198,6 +208,8 @@ def insert(c, song, now, *, retry=None):
         c.execute("UPDATE jobs SET state='waiting', tries=0, lease=NULL, bytes=0, "
                   "detail='', actual_quality='', changed=? WHERE id=?", (now, job))
     c.execute("INSERT OR REPLACE INTO playlist_auto_jobs(job) VALUES(?)", (job,))
+    if mirror:
+        c.execute("INSERT INTO playlist_mirror_jobs(job) VALUES(?)", (job,))
 
 
 def repair_selected(c, key, tracks, scope, status, proof, keys, now, limit):
@@ -227,21 +239,56 @@ def confirm(c, key, tracks, scope, status, proof):
                   ((key, uid, expected) for uid, expected in plan.items()))
 
 
+def mirror(c, key, tracks, scope, status, delta, now, limit, *, mirror_ready):
+    """A new opt-in covers the initial gaps and unseen additions, never a recurring repair."""
+    scan = status["catalog"]
+    check(status["mirroring"] and scan["usable"] and scan["capable"] and scan["online"],
+          409, "backup_changed")
+    groups, jobs = _compare(c, key, tracks, scope, scan)
+    plan = []
+    review = 0
+    for uid, (group, detail) in groups.items():
+        # Only the initial confirmation can retry an old, clearly transient
+        # failure or replace a receipt that predates this complete scan.
+        retry = status["preparing"] and (group == "removed" or
+                                         (group == "failed" and detail in ("timeout", "engine")))
+        if uid in delta and (group == "missing" or retry):
+            plan.append((key, uid, _version(jobs.get(uid))))
+        elif group in ("manual", "verify", "failed", "removed"):
+            review += 1
+    c.executemany("INSERT INTO playlist_repairs(playlist,track,expected,mirror) VALUES(?,?,?,1)", plan)
+    # Recheck old overflow against account and file evidence too. A matching
+    # job version alone cannot make a now-foreign task eligible for retry.
+    eligible = {uid for uid, (group, _) in groups.items() if group == "deferred"}
+    eligible.update(uid for _, uid, _ in plan)
+    added, left = _drain(c, key, tracks, now, limit, jobs, eligible, mirror_ready=mirror_ready)
+    return added, len(delta - eligible), left, review
+
+
 def drain(c, key, tracks, now, limit):
-    """Continue a large, explicitly approved selection without changing the active queue cap."""
-    rows = c.execute("SELECT track,expected FROM playlist_repairs WHERE playlist=?", (key,)).fetchall()
+    if not c.execute("SELECT 1 FROM playlist_repairs WHERE playlist=?", (key,)).fetchone():
+        return 0, 0
+    found, ambiguous = matches(c, tracks, review=True)
+    eligible = tracks.keys() - found.keys() - ambiguous.keys()
+    return _drain(c, key, tracks, now, limit, _jobs(c, tracks), eligible)
+
+
+def _drain(c, key, tracks, now, limit, jobs, eligible, *, mirror_ready=False):
+    """Continue only approved, unchanged entries within the shared active queue cap."""
+    rows = c.execute("SELECT track,expected,mirror FROM playlist_repairs WHERE playlist=? "
+                     "ORDER BY mirror,track", (key,)).fetchall()
     if not rows:
         return 0, 0
-    jobs = _jobs(c, tracks)
-    found, ambiguous = matches(c, tracks, review=True)
     room = limit - c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
     added = 0
-    for uid, expected in rows:
+    for uid, expected, mirror_job in rows:
         job = jobs.get(uid)
-        if uid in tracks and uid not in found and uid not in ambiguous and _version(job) == expected:
-            if added >= room:
+        if uid in eligible and _version(job) == expected:
+            # Only new mirror requests depend on controlled audio. Preserve
+            # their consent without reserving a shared slot until it is ready.
+            if added >= room or (mirror_job and not mirror_ready):
                 continue
-            insert(c, tracks[uid], now, retry=job)
+            insert(c, tracks[uid], now, retry=job, mirror=mirror_job)
             added += 1
         c.execute("DELETE FROM playlist_repairs WHERE playlist=? AND track=?", (key, uid))
     left = c.execute("SELECT COUNT(*) FROM playlist_repairs WHERE playlist=?", (key,)).fetchone()[0]

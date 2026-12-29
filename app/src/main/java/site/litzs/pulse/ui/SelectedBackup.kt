@@ -178,7 +178,6 @@ internal fun SelectedBackup(
             }
             if (rows.isNotEmpty()) item {
                 Strong("核对 " + rows.size + " 首 · 可补项 " + rows.count { it.eligible } + " 首", 17)
-                Small("仅同步新增不会自动补齐历史歌曲。这里只提交勾选内容，最多 100 首。", lines = 3)
                 if (rows.size > 6) {
                     OutlinedTextField(query, { query = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text("筛选曲名或歌手") })

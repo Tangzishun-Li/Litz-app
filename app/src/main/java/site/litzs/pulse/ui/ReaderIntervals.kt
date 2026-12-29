@@ -19,6 +19,8 @@ import site.litzs.pulse.data.RssSnapshot
 import site.litzs.pulse.rss.ReaderPlan
 import site.litzs.pulse.rss.ReaderPriority
 import site.litzs.pulse.rss.SourceRule
+import site.litzs.pulse.rss.matchesReaderTitle
+import site.litzs.pulse.rss.readerTitle
 
 internal enum class ReaderUnit(val label: String, val minutes: Int) {
     Minutes("分钟", 1), Hours("小时", 60), Days("天", 1440);
@@ -76,10 +78,8 @@ internal fun ReaderIntervalEditor(
                 val shift = if (source) 0 else 1
                 ReaderSegments(modes.drop(shift), mode - shift) { mode = it + shift }
                 when (mode) {
-                    0 -> Small("当前默认 · " + readerInterval(checkNotNull(defaultMinutes)) + "，以后随默认间隔一起变更。", lines = 4)
-                    1 -> Small(if (source) "只在手动同步时更新，打开最新文章时也会跳过。"
-                        else "不安排默认后台任务。单独设置的订阅与打开时同步可继续运行。", lines = 4)
-                    else -> {
+                    0 -> Small("当前默认 · " + readerInterval(checkNotNull(defaultMinutes)))
+                    2 -> {
                         ReaderSegments(ReaderUnit.entries.map { it.label }, unit.ordinal) {
                             unit = ReaderUnit.entries[it]
                         }
@@ -87,9 +87,7 @@ internal fun ReaderIntervalEditor(
                             label = { Text("每隔") }, suffix = { Text(unit.label) }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             isError = value == null, shape = RoundedCornerShape(16.dp))
-                        Small(if (value == null) "请输入整数，间隔最短 15 分钟，最长 365 天。"
-                            else "每 " + readerInterval(value) + " 同步一次，系统可能延后执行。",
-                            if (value == null) Copper else Quiet, lines = 4)
+                        if (value == null) Small("请输入整数，间隔最短 15 分钟，最长 365 天。", Copper, lines = 4)
                         Strong("推荐", 15)
                         ReaderSegments(presets.map(::readerInterval), presets.indexOfFirst { it == value }) {
                             val picked = presets[it]
@@ -97,6 +95,7 @@ internal fun ReaderIntervalEditor(
                             input = (picked / unit.minutes).toString()
                         }
                     }
+                    else -> Unit
                 }
             }
         },
@@ -130,7 +129,7 @@ internal fun ReaderIntervals(
         val text = term.trim()
         directory.feeds.filter { feed ->
             (!customOnly || feed.id in custom) &&
-                (feed.title.contains(text, true) || groups[feed.categoryId].orEmpty().contains(text, true))
+                (feed.matchesReaderTitle(text) || groups[feed.categoryId].orEmpty().contains(text, true))
         }
     }
     val title = if (alerts == null) "按订阅设置" else "频道提醒"
@@ -177,7 +176,7 @@ internal fun ReaderIntervals(
                     .padding(horizontal = 6.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Strong(feed.title, 16, lines = 2)
+                        Strong(feed.readerTitle, 16, lines = 2)
                         Small(groups[feed.categoryId].orEmpty().ifBlank { "未分类" } +
                             if (feed.disabled) " · 已暂停" else "")
                     }
@@ -192,7 +191,7 @@ internal fun ReaderIntervals(
     editing?.let { feed ->
         if (alerts != null) ReaderChannelSettings(feed, plan, alerts[feed.id] ?: SourceRule(),
             update, { updateRule(feed.id, it) }, enableAlerts) { editing = null }
-        else ReaderIntervalEditor(feed.title, plan.intervals[feed.id], plan.minutes, { editing = null }) {
+        else ReaderIntervalEditor(feed.readerTitle, plan.intervals[feed.id], plan.minutes, { editing = null }) {
             update(plan.withInterval(feed.id, it))
             editing = null
         }
@@ -207,7 +206,7 @@ private fun ReaderChannelSettings(
 ) {
     var interval by remember(feed.id) { mutableStateOf(false) }
     val minutes = plan.intervals[feed.id] ?: plan.minutes
-    LibrarySheet(feed.title, close, "频道提醒", initiallyFull = true) {
+    LibrarySheet(feed.readerTitle, close, "频道提醒", initiallyFull = true) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (feed.disabled) Notice("来源已暂停")
@@ -232,7 +231,7 @@ private fun ReaderChannelSettings(
         }
         Button(close, Modifier.fillMaxWidth().padding(vertical = 10.dp)) { Text("返回频道列表") }
     }
-    if (interval) ReaderIntervalEditor(feed.title, plan.intervals[feed.id], plan.minutes, { interval = false }) {
+    if (interval) ReaderIntervalEditor(feed.readerTitle, plan.intervals[feed.id], plan.minutes, { interval = false }) {
         update(plan.withInterval(feed.id, it))
         interval = false
     }

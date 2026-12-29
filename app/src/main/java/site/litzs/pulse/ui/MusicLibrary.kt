@@ -88,7 +88,7 @@ internal fun MusicLibrary(
     Column(Modifier.fillMaxSize().localReturn(searchReturn).padding(horizontal = 16.dp).testTag("music-catalog")) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-            LocalFavorites(doors, revision, play, findSaved)
+            MusicShortcuts(doors, findSaved)
             LibraryFacet.entries.forEach { entry ->
                 val selected = facet == entry
                 Box(Modifier.clip(CircleShape).background(if (selected) Navy else Panel)
@@ -157,12 +157,6 @@ internal fun MusicLibrary(
                 PanelBox {
                     Strong(if (term.isBlank()) "还没有收录音乐" else "没有匹配的音乐", 18)
                     Spacer(Modifier.height(6.dp))
-                    Small(when (origin) {
-                        MusicOrigin.NAS -> "在飞牛中听过、喜欢或保存的歌曲会出现在这里。"
-                        MusicOrigin.ONLINE -> "在线歌曲在喜欢、收听或加入手机歌单后收录。"
-                        MusicOrigin.PHONE -> "已授权的音频和离线歌曲会出现在这里。"
-                        MusicOrigin.ALL -> "在飞牛或在线听过、喜欢的歌曲会自动收录。"
-                    }, lines = 3)
                     Row {
                         if (term.isNotBlank()) TextButton({ term = "" }) { Text("清空筛选") }
                         else if (origin == MusicOrigin.NAS) TextButton(doors.nas) { Text("飞牛播放") }
@@ -199,46 +193,14 @@ internal fun MusicLibrary(
 }
 
 @Composable
-private fun LocalFavorites(doors: MusicDoors, revision: Long, play: PlaySelection, findSaved: () -> Unit) {
-    val c = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(false) }
-    val available by produceState(false, revision) {
-        value = try { ListeningLibrary.entries(c, MusicView.FAVORITES, limit = 1).isNotEmpty() }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { false }
-    }
+private fun MusicShortcuts(doors: MusicDoors, findSaved: () -> Unit) {
     Row(Modifier.clip(CircleShape).background(SoftSea), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.clickable { doors.library(MusicView.FAVORITES) }
-            .heightIn(min = 48.dp).padding(start = 13.dp, end = if (available) 0.dp else 13.dp),
+        Row(Modifier.clickable(onClick = doors.cloudLikes).heightIn(min = 48.dp).padding(start = 13.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(Mark.BOOKMARK, Tide, 18.dp)
-            // A scrolling row has no horizontal bound. Measure the complete label before laying it out.
-            Strong("本机收藏", 14, Tide, Modifier.width(IntrinsicSize.Max))
+            CloudHeart(18.dp)
+            Strong(NETEASE_FAVORITES, 14, Tide, Modifier.width(IntrinsicSize.Max))
         }
-        if (available) IconButton({
-            loading = true
-            scope.launch {
-                try {
-                    val tracks = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
-                    if (tracks.isEmpty()) doors.library(MusicView.FAVORITES)
-                    else {
-                        val copies = if (tracks.none { it.source == "netease" }) null else try {
-                            CloudCopies.read(c)
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { null }
-                        ensureActive()
-                        play(cloudPlayback(tracks, copies), null)
-                    }
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
-                    android.widget.Toast.makeText(c, "暂时无法播放本机收藏，请重试", android.widget.Toast.LENGTH_SHORT).show()
-                } finally { loading = false }
-            }
-        }, Modifier.size(48.dp), enabled = !loading) { Glyph(Mark.PLAY, Tide, 17.dp, "播放本机收藏") }
-        IconButton({ findSaved() }, Modifier.size(48.dp)) {
-            Glyph(Mark.SEARCH, Tide, 17.dp, "查找收藏")
-        }
+        IconButton(findSaved, Modifier.size(48.dp)) { Glyph(Mark.SEARCH, Tide, 17.dp, "查找收藏") }
     }
 }
 

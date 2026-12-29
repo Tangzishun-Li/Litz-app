@@ -1,5 +1,6 @@
 use super::*;
-use egui::{Button, Color32, ComboBox, Frame, TextEdit};
+use crate::desktop_ui::{art, Scene};
+use egui::{Button, Color32, Frame};
 
 fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -17,8 +18,9 @@ fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     };
     Frame::new()
         .fill(bg)
-        .inner_margin(14)
-        .corner_radius(16)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .inner_margin(12)
+        .corner_radius(11)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             body(ui)
@@ -40,7 +42,7 @@ fn chip(ui: &mut Ui, label: &str) {
         });
 }
 
-fn action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
+pub(super) fn action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
     ui.add_enabled(
         enabled,
         Button::new(RichText::new(text).color(Color32::WHITE).strong())
@@ -159,6 +161,85 @@ fn tiles_with(
     clicked
 }
 
+fn saved_list(
+    ui: &mut Ui,
+    rows: &[&Item],
+    date: impl Fn(&Item) -> String,
+    mut subscribe: impl FnMut(&mut Ui, &Item),
+) -> Option<Item> {
+    let mut picked = None;
+    if rows.is_empty() {
+        return None;
+    }
+    card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.;
+        for (i, &item) in rows.iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
+            ui.push_id(&item.key, |ui| {
+                ui.horizontal(|ui| {
+                    source_icon(ui, item.origin, 32.);
+                    let w = (ui.available_width() - 99.).max(100.);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(w, 1.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(w);
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            let label =
+                                egui::Label::new(RichText::new(item.name()).size(16.).strong())
+                                    .truncate()
+                                    .sense(egui::Sense::click());
+                            if ui.add(label).on_hover_text(item.name()).clicked() {
+                                picked = Some(item.clone());
+                            }
+                            let mut info = vec![item.origin.label().to_string(), date(item)];
+                            if item.missing {
+                                info.push("失效或不可见".into());
+                            }
+                            if item.fresh() {
+                                info.push("有新版本".into());
+                            }
+                            for text in [&item.language, &item.by] {
+                                if !text.is_empty() {
+                                    info.push(limit(text, 32));
+                                }
+                            }
+                            if let Some(n) = item.stars {
+                                info.push(format!("{n} Stars"));
+                            }
+                            info.extend(item.topics.iter().chain(&item.folders).take(3).cloned());
+                            let detail = info.join("  ·  ");
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&detail).size(13.).color(secondary_ink(ui)),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(detail);
+                            if !item.caption.is_empty() {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&item.caption).size(14.))
+                                        .truncate(),
+                                )
+                                .on_hover_text(limit(&item.caption, 240));
+                            }
+                        },
+                    );
+                    ui.vertical(|ui| {
+                        if ui.link("查看详情").clicked() {
+                            picked = Some(item.clone());
+                        }
+                        subscribe(ui, item);
+                    });
+                });
+            });
+        }
+    });
+    picked
+}
+
 fn secondary_ink(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(174, 195, 210)
@@ -230,7 +311,7 @@ impl Interests {
             match self.source {
                 Source::Local => {
                     ui.add(
-                        TextEdit::multiline(&mut self.paste)
+                        crate::desktop_ui::editor(&mut self.paste)
                             .id_salt(("interest-import", &self.atlas.current))
                             .desired_rows(7)
                             .desired_width(f32::INFINITY)
@@ -266,7 +347,7 @@ impl Interests {
                 Source::Bili => {
                     title(ui, "公开收藏夹");
                     ui.add(
-                        TextEdit::singleline(&mut self.folder)
+                        crate::desktop_ui::field(&mut self.folder)
                             .id_salt(("interest-folder", &self.atlas.current))
                             .desired_width(f32::INFINITY)
                             .hint_text("编号或含 fid 的收藏夹地址"),
@@ -352,7 +433,7 @@ impl Interests {
             } else {
                 width
             };
-            let edit = TextEdit::singleline(&mut self.user)
+            let edit = crate::desktop_ui::field(&mut self.user)
                 // Keep the same edit field and focus when the form changes columns.
                 .id(egui::Id::new(("interest-user", &self.atlas.current)))
                 .hint_text(RichText::new("输入公开用户名").color(muted))
@@ -418,12 +499,11 @@ impl Interests {
                 ));
             }
             if ui
-                .add(
-                    TextEdit::singleline(&mut review.search)
-                        .id_salt(("interest-preview-search", &self.atlas.current))
-                        .hint_text("筛选预览清单")
-                        .desired_width(f32::INFINITY),
-                )
+                .push_id(("interest-preview-search", &self.atlas.current), |ui| {
+                    let width = ui.available_width();
+                    crate::desktop_ui::search(ui, &mut review.search, "筛选预览清单", width)
+                })
+                .inner
                 .changed()
             {
                 review.page = 0;
@@ -574,14 +654,36 @@ impl Interests {
             return Ok(());
         }
         let previous = self.filter.clone();
+        let list_available = ui.available_width() >= 470.;
+        let stamp = ui.available_width() >= 545.;
+        ui.horizontal_wrapped(|ui| {
+            if stamp {
+                sketch(ui, 90.);
+            }
+            title(ui, "我的收藏");
+            if list_available {
+                ui.selectable_value(&mut self.cards, false, "列表");
+                ui.selectable_value(&mut self.cards, true, "卡片");
+            }
+        });
         card(ui, |ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.filter.query)
-                    .id_salt(("interest-filter", &self.atlas.current))
-                    .margin(egui::Margin::symmetric(12, 9))
-                    .hint_text("搜索标题、作者、仓库、语言、专题或备注")
-                    .desired_width(f32::INFINITY),
-            );
+            let input = ui
+                .push_id(("interest-filter", &self.atlas.current), |ui| {
+                    let width = ui.available_width();
+                    crate::desktop_ui::search(
+                        ui,
+                        &mut self.filter.query,
+                        "搜索标题、作者、仓库、语言、专题或备注",
+                        width,
+                    )
+                })
+                .inner;
+            if ui.is_enabled()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+            {
+                input.request_focus();
+                input.scroll_to_me(Some(egui::Align::Min));
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.filter.origin, None, "全部");
                 for source in [Origin::Github, Origin::Bili, Origin::Red] {
@@ -594,7 +696,7 @@ impl Interests {
             });
             if self.advanced {
                 filters(ui, &mut self.filter, space, &self.history);
-            } else {
+            } else if !self.history.profiles.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for p in self.history.profiles.iter().take(6) {
                         let mut selected = self.filter.topic == p.name;
@@ -643,30 +745,29 @@ impl Interests {
         }
         let range = page_range(ui, &mut self.page, rows.len(), 24);
         let mut toggle = None;
-        let picked = tiles_with(
-            ui,
-            &rows[range],
-            |i| {
-                if self.filter.imported {
-                    format!("导入 {}", day(i.stamp(true)))
-                } else {
-                    day(i.saved)
-                }
-            },
-            |ui, item| {
-                if item.origin == Origin::Github
-                    && (item.watch || !item.missing && import::repo_valid(&item.title))
-                    && ui
-                        .selectable_label(item.watch, if item.watch { "已订阅" } else { "订阅" })
-                        .on_hover_text(
-                            "在 GitHub 动态中跟踪该仓库的开放 PR 和正式版本，仅影响本机。",
-                        )
-                        .clicked()
-                {
-                    toggle = Some(item.key.clone());
-                }
-            },
-        );
+        let date = |i: &Item| {
+            if self.filter.imported {
+                format!("导入 {}", day(i.stamp(true)))
+            } else {
+                day(i.saved)
+            }
+        };
+        let subscription = |ui: &mut Ui, item: &Item| {
+            if item.origin == Origin::Github
+                && (item.watch || !item.missing && import::repo_valid(&item.title))
+                && ui
+                    .selectable_label(item.watch, if item.watch { "已订阅" } else { "订阅" })
+                    .on_hover_text("在 GitHub 动态中跟踪该仓库的开放 PR 和正式版本，仅影响本机。")
+                    .clicked()
+            {
+                toggle = Some(item.key.clone());
+            }
+        };
+        let picked = if list_available && !self.cards {
+            saved_list(ui, &rows[range], date, subscription)
+        } else {
+            tiles_with(ui, &rows[range], date, subscription)
+        };
         if let Some(key) = toggle {
             self.toggle_subscription(store, &key)?;
         } else if let Some(item) = picked {
@@ -678,13 +779,23 @@ impl Interests {
     pub(super) fn discover(&mut self, ui: &mut Ui) -> Result<(), String> {
         card(ui, |ui| {
             title(ui, "探索 GitHub 公开项目");
-            ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .id_salt(("interest-discover", &self.atlas.current))
-                    .desired_width(f32::INFINITY)
-                    .char_limit(100)
-                    .hint_text("项目关键词"),
-            );
+            let width = (ui.available_width() - 322.).clamp(200., 620.);
+            ui.horizontal_wrapped(|ui| {
+                ui.push_id(("interest-discover", &self.atlas.current), |ui| {
+                    crate::desktop_ui::search_limited(
+                        ui,
+                        &mut self.query,
+                        "项目关键词",
+                        width,
+                        100,
+                    );
+                });
+                ui.selectable_value(&mut self.recent, false, "星标最多");
+                ui.selectable_value(&mut self.recent, true, "最近推送");
+                if action(ui, "搜索 GitHub", !self.query.trim().is_empty()) {
+                    self.start(Task::Discover(self.query.clone(), self.recent));
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 for (name, term) in [
                     ("家庭影音", "media server"),
@@ -696,13 +807,6 @@ impl Interests {
                     if ui.selectable_label(self.query == term, name).clicked() {
                         self.query = term.to_string();
                     }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.recent, false, "星标最多");
-                ui.selectable_value(&mut self.recent, true, "最近推送");
-                if action(ui, "搜索 GitHub", !self.query.trim().is_empty()) {
-                    self.start(Task::Discover(self.query.clone(), self.recent));
                 }
             });
             ui.small("仅在点击搜索时发送关键词。保存到本机不会改变 GitHub 上的 Star。");
@@ -788,7 +892,7 @@ impl Interests {
                 );
             } else {
                 ui.add(
-                    TextEdit::singleline(&mut row.custom)
+                    crate::desktop_ui::field(&mut row.custom)
                         .id_salt(("interest-custom", &self.atlas.current, &row.key))
                         .char_limit(180)
                         .hint_text("本机标题")
@@ -796,13 +900,13 @@ impl Interests {
                 );
             }
             ui.add(
-                TextEdit::singleline(&mut d.topics)
+                crate::desktop_ui::field(&mut d.topics)
                     .id_salt(("interest-topics", &self.atlas.current, &row.key))
                     .hint_text("专题，用逗号隔开")
                     .desired_width(f32::INFINITY),
             );
             ui.add(
-                TextEdit::multiline(&mut row.note)
+                crate::desktop_ui::editor(&mut row.note)
                     .id_salt(("interest-note", &self.atlas.current, &row.key))
                     .desired_rows(4)
                     .hint_text("本机备注")
@@ -1113,7 +1217,7 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
         egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
     };
     ui.with_layout(layout, |ui| {
-        ComboBox::from_id_salt("interest-year")
+        crate::desktop_ui::select("interest-year")
             .width(84.)
             .selected_text(match f.year {
                 None => "全部年份".into(),
@@ -1134,7 +1238,7 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
                     ui.selectable_value(&mut f.year, Some(y), format!("{y} 年"));
                 }
             });
-        ComboBox::from_id_salt("interest-month")
+        crate::desktop_ui::select("interest-month")
             .width(84.)
             .selected_text(
                 f.month
@@ -1152,8 +1256,9 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
                     }
                 }
             });
-        ComboBox::from_id_salt("interest-topic")
-            .width(98.)
+        crate::desktop_ui::select("interest-topic")
+            .width(148.)
+            .truncate()
             .selected_text(if f.topic.is_empty() {
                 "全部主题".into()
             } else {
@@ -1316,62 +1421,38 @@ fn source_icon(ui: &mut Ui, origin: Origin, size: f32) {
     }
 }
 
+fn sketch(ui: &mut Ui, width: f32) {
+    let border = if width > 180. { 5. } else { 2. };
+    let height = (width - 2. * border) / 2.25 + 2. * border;
+    let (paper, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(paper, 4., Color32::from_rgb(255, 249, 231));
+    art(ui, paper.shrink(border), Scene::Sketch, 3);
+    if width > 180. {
+        let tape = egui::Rect::from_center_size(
+            paper.center_top() + egui::vec2(0., 2.),
+            egui::vec2((width * 0.21).clamp(54., 105.), 14.),
+        );
+        painter.rect_filled(
+            tape,
+            1.,
+            Color32::from_rgba_unmultiplied(252, 216, 161, 205),
+        );
+    } else {
+        painter.rect_stroke(
+            paper,
+            4.,
+            egui::Stroke::new(1_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 fn welcome(ui: &mut Ui) -> Option<Source> {
     let mut selected = None;
     navy(ui, |ui| {
         let width = ui.available_width();
-        let art = width >= 400.;
-        let corner = ui.next_widget_position();
-        if art {
-            let center = corner + egui::vec2(width - 68., 58.);
-            for (degrees, color) in [
-                (-21f32, Color32::from_rgb(165, 183, 254)),
-                (-7., PEACH),
-                (12., MINT),
-            ] {
-                let rotate = egui::emath::Rot2::from_angle(degrees.to_radians());
-                let p = |x: f32, y: f32| center + rotate * egui::vec2(x, y);
-                let draw = ui.painter();
-                let corners =
-                    egui::Rect::from_min_max(egui::pos2(-34., -44.), egui::pos2(34., 44.));
-                let points = [
-                    corners.left_top(),
-                    corners.right_top(),
-                    corners.right_bottom(),
-                    corners.left_bottom(),
-                ];
-                draw.add(egui::Shape::convex_polygon(
-                    points.map(|v| p(v.x, v.y)).to_vec(),
-                    color,
-                    egui::Stroke::new(7_f32, color),
-                ));
-                if degrees > 0. {
-                    draw.circle_filled(p(15., -25.), 5., NAVY);
-                    let green = Color32::from_rgb(16, 121, 105);
-                    for points in [
-                        [(-28., 0.), (-11., -20.), (8., 0.)],
-                        [(-10., 0.), (9., -13.), (27., 0.)],
-                    ] {
-                        draw.add(egui::Shape::convex_polygon(
-                            points.map(|(x, y)| p(x, y)).to_vec(),
-                            green,
-                            egui::Stroke::NONE,
-                        ));
-                    }
-                    for y in [13., 24.] {
-                        draw.line_segment(
-                            [p(-25., y), p(if y > 20. { 0. } else { 20. }, y)],
-                            egui::Stroke::new(3_f32, NAVY),
-                        );
-                    }
-                }
-            }
-        }
-        ui.scope(|ui| {
-            ui.set_min_height(116.);
-            if art {
-                ui.set_max_width(width - 148.);
-            }
+        let mut intro = |ui: &mut Ui| {
             ui.label(
                 RichText::new("收藏项目、视频和笔记")
                     .size(23.)
@@ -1384,13 +1465,27 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
                 .add(
                     Button::new(RichText::new("粘贴链接或导入清单").strong().color(NAVY))
                         .fill(MINT)
-                        .corner_radius(12),
+                        .corner_radius(10),
                 )
                 .clicked()
             {
                 selected = Some(Source::Local);
             }
-        });
+        };
+        if width >= 610. {
+            ui.horizontal(|ui| {
+                sketch(ui, (width * 0.42).min(465.));
+                ui.add_space(12.);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    intro(ui);
+                });
+            });
+        } else {
+            sketch(ui, width);
+            ui.add_space(7.);
+            intro(ui);
+        }
     });
     ui.add_space(6.);
     title(ui, "导入公开收藏");
@@ -1412,10 +1507,16 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
     for group in items.chunks(columns) {
         ui.columns(columns, |uis| {
             for (column, &(source, origin, name, caption)) in uis.iter_mut().zip(group) {
+                let tint = if source == Source::Github {
+                    Color32::from_rgb(127, 154, 225)
+                } else {
+                    Color32::from_rgb(65, 192, 156)
+                };
                 let response = Frame::new()
-                    .fill(column.visuals().window_fill())
+                    .fill(column.visuals().window_fill().lerp_to_gamma(tint, 0.09))
+                    .stroke(egui::Stroke::new(1_f32, tint.gamma_multiply(0.38)))
                     .inner_margin(16)
-                    .corner_radius(16)
+                    .corner_radius(11)
                     .show(column, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
@@ -1430,7 +1531,7 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
                 if response.hovered() || response.has_focus() {
                     column.painter().rect_stroke(
                         response.rect,
-                        16.,
+                        11.,
                         egui::Stroke::new(1.5_f32, accent(column)),
                         egui::StrokeKind::Inside,
                     );

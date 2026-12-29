@@ -50,32 +50,48 @@ def samples(directory, now):
                     continue
 
 
-def extras(root, rules, extension, entry):
+def extras(root, rules, extension, entry, *, problems=None):
     """Load whitelisted evidence for the newest report, never for backfilled samples."""
     state = root / "state"
-    maintenance = root / "运维巡检" / "维护状态.json"
-    extra = document(extension) if extension and extension.exists() else {}
-    if not isinstance(extra, dict) or extra.get("checked") != entry["checked"]:
-        extra = {}
-    drills = {}
-    for name, key in (("last-drill.json", "drillAt"), ("last-pg-drill.json", "pgDrillAt")):
-        path = state / name
-        if path.is_file():
-            note = document(path)
-            # A successful archive read alone says nothing about a restore exercise.
-            count = note.get("sqlite" if key == "drillAt" else "tables_read")
-            if key == "drillAt" and not isinstance(note.get("summary", {}).get("site-records"), list):
-                continue
-            if type(count) is int and count > 0:
-                drills[key] = timestamp(note["time"])
     policies = policy_rows(document(rules))
     ledger = state / "catalog"
     if not ledger.is_dir() or ledger.absolute() != ledger.resolve() or not policies:
         raise ValueError("metadata unavailable")
+    problems = problems if problems is not None else set()
+
+    def optional(path):
+        try:
+            if path is None or not path.exists():
+                return {}
+            value = document(path)
+            if isinstance(value, dict):
+                return value
+        except LOCAL_ERRORS:
+            pass
+        # A damaged optional file must not discard valid, independent ledger evidence.
+        problems.add("other")
+        return {}
+
+    extra = optional(extension)
+    if extra.get("checked") != entry["checked"]:
+        extra = {}
+    maintenance = optional(root / "运维巡检" / "维护状态.json")
+    drills = {}
+    for name, key in (("last-drill.json", "drillAt"), ("last-pg-drill.json", "pgDrillAt")):
+        note = optional(state / name)
+        # A successful archive read alone says nothing about a restore exercise.
+        count = note.get("sqlite" if key == "drillAt" else "tables_read")
+        if type(count) is not int or count <= 0:
+            continue
+        try:
+            if key == "drillAt" and not isinstance(note.get("summary", {}).get("site-records"), list):
+                continue
+            drills[key] = timestamp(note["time"])
+        except LOCAL_ERRORS:
+            problems.add("other")
     return dict(policies=policies,
                 ledger=[document(p) for p in ledger.glob("*.json") if p.is_file()],
-                maintenance=document(maintenance) if maintenance.is_file() else {},
-                extra=extra, drills=drills)
+                maintenance=maintenance, extra=extra, drills=drills)
 
 
 def encode(data):
@@ -128,6 +144,22 @@ class Sender:
             connection.close()
 
 
+def conflicting_health(first, other):
+    """Preserve explicit alarms from either observation without selecting disputed metrics."""
+    first["issues"] = sorted(set(first["issues"]).union(other["issues"]))
+    if first.get("backupAt") != other.get("backupAt"):
+        first.pop("backupAt", None)
+    for index, (left, right) in enumerate(zip(first["hosts"], other["hosts"])):
+        if left == right:
+            continue
+        # Both values have already been projected into the same fixed host order.
+        issues = set(left["issues"]).union(right["issues"])
+        reachable = left["reachable"] and right["reachable"]
+        if any(s["state"] in ("down", "unexpected") for h in (left, right) for s in h.get("services", ())):
+            issues.add("service")
+        first["hosts"][index] = dict(id=left["id"], reachable=reachable, issues=sorted(issues))
+
+
 def collect(conn, root, policy, extension, now):
     """Persist before networking. Acknowledgement tombstones suppress subsequent reads."""
     conn.execute("""CREATE TABLE IF NOT EXISTS reports(
@@ -139,27 +171,43 @@ def collect(conn, root, policy, extension, now):
     directory = root / "运维巡检" / "记录"
     if not directory.is_dir() or directory.absolute() != directory.resolve():
         raise ValueError("record source unavailable")
-    rows = {k: row for k, row in samples(directory, now) if k not in known}
-    newest = max(max(rows, default=0), last)
-    for stamp, record in sorted(rows.items()):
-        degraded = False
+    rows = {}
+    conflicts = set()
+    newest = None
+    for stamp, record in samples(directory, now):
+        if stamp in known:
+            continue
         try:
-            if stamp == newest:
-                try:
-                    details = extras(root, policy, extension, record)
-                    report = snapshot(record, **details)
-                except LOCAL_ERRORS:
-                    # Even when an optional ledger is broken, health can still travel.
-                    report = snapshot(record)
-                    report["issues"] = sorted(set(report["issues"]) | {"other"})
-                    degraded = True
-            else:
-                report = snapshot(record)
+            report = snapshot(record)
+        except LOCAL_ERRORS:
+            continue
+        if stamp in rows:
+            if rows[stamp] != report:
+                conflicts.add(stamp)
+                conflicting_health(rows[stamp], report)
+            continue
+        rows[stamp] = report
+        if stamp > last:
+            last, newest = stamp, record
+
+    for stamp, report in sorted(rows.items()):
+        # Never enrich a historical row, an ambiguous batch, or a queued retry. A
+        # malformed tail with a parseable time cannot displace the newest valid sample.
+        problems = {"other"} if stamp in conflicts else set()
+        if stamp == last and not problems:
+            try:
+                details = extras(root, policy, extension, newest, problems=problems)
+                report = snapshot(newest, **details)
+            except LOCAL_ERRORS:
+                problems.add("other")
+        if problems:
+            report["issues"] = sorted(set(report["issues"]) | problems)
+        try:
             body = encode(report)
         except LOCAL_ERRORS:
             continue
         conn.execute("INSERT OR IGNORE INTO reports(checked,payload,problem) VALUES(?,?,?)",
-                     (stamp, body, int(degraded)))
+                     (stamp, body, int(bool(problems))))
 
 
 def send_pending(conn, send, now, budget=32):

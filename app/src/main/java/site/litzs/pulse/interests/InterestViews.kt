@@ -10,62 +10,78 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.YearMonth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import site.litzs.pulse.data.LocalParts
+import site.litzs.pulse.data.Part
+import site.litzs.pulse.rss.BRIEF_FEED_TITLE
+import site.litzs.pulse.rss.BriefDocument
+import site.litzs.pulse.rss.BriefSource
+import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.ui.*
 
 private val pageSpacing = Arrangement.spacedBy(10.dp)
 private val bottom = PaddingValues(bottom = 28.dp)
 
 @Composable
-internal fun DiscoverShelf(state: InterestDeskState, index: EntryIndex, openRss: () -> Unit) {
-    val results = state.found
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = bottom, verticalArrangement = pageSpacing) {
-        item {
-            Shortcut(Mark.NOTE, "GitHub 项目雷达") {
-                state.openBrief(openRss)
+internal fun DiscoverShelf(state: InterestDeskState, active: Boolean, openRss: () -> Unit) {
+    val context = LocalContext.current
+    val revision by ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
+    val enabled = Part.READ_YOU in LocalParts.current && Part.INTERESTS in LocalParts.current
+    // Drop the old account's preview immediately, including while the next read is suspended.
+    key(revision, active, enabled) {
+        var issue by remember { mutableStateOf<BriefDocument?>(null) }
+        var loading by remember { mutableStateOf(active && enabled) }
+        LaunchedEffect(Unit) {
+            if (!active || !enabled) return@LaunchedEffect
+            try {
+                val cached = withContext(Dispatchers.IO) { BriefSource.latestForCurrent(context) }
+                issue = cached?.takeIf {
+                    revision == ReaderSchedule.accountsChanged.value && BriefSource.isCurrentAccount(context, it.account)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                issue = null
+            } finally {
+                loading = false
             }
         }
-        item {
-            Section("探索开源项目")
-            Small("仅向 GitHub 发送搜索词，不修改 Star。", lines = 3)
-        }
-        item {
-            OutlinedTextField(state.search, { state.search = it.take(100) },
-                Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("项目关键词") }, placeholder = { Small("例如 self-hosted music") },
-                trailingIcon = {
-                    IconButton(enabled = state.search.isNotBlank() && state.busy.isEmpty(), onClick = state::discover) {
-                        Glyph(Mark.SEARCH, Lime, 22.dp, "搜索公开项目")
+        val document = issue
+        val rows = remember(document) { document?.digest?.items.orEmpty() }
+        LazyColumn(Modifier.fillMaxSize().testTag("discovery-list"), contentPadding = bottom,
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item(key = "discovery-issue") {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = state.busy.isEmpty()) {
+                    state.openBrief(openRss)
+                }.padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Strong(BRIEF_FEED_TITLE, 18, Navy, lines = 2)
+                        if (document != null) Small(document.issueLine(rows.size), lines = 3)
                     }
-                }, shape = RoundedCornerShape(19.dp))
-        }
-        item {
-            Options(listOf("星标最多", "最近推送"), if (state.latest) 1 else 0) { state.latest = it == 1 }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("家庭影音" to "media server", "自托管" to "self-hosted", "阅读" to "epub reader",
-                    "音乐" to "music player", "效率" to "productivity").forEach { (topic, term) ->
-                    Box(Modifier.clip(CircleShape).background(SoftBlue).clickable { state.search = term }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)) { Strong(topic, 13, Lime) }
+                    Glyph(Mark.NEXT, Tide, 18.dp)
                 }
             }
-        }
-        item {
-            Button(onClick = state::discover, modifier = Modifier.fillMaxWidth(),
-                enabled = state.search.isNotBlank() && state.busy.isEmpty()) { Text("搜索 GitHub") }
-        }
-        if (results != null) {
-            item { Section(state.foundLabel) }
-            if (results.isEmpty()) item { Small("没有匹配的项目") }
-            items(results.distinctBy { it.key }, key = { it.key }) { item ->
-                val previous = index.find(item)
-                KeepsakeTile(item, listOfNotNull(item.language.takeIf(String::isNotEmpty), "${item.stars} Stars",
-                    if (previous != null) "已收藏" else "查看详情").joinToString("  ·  ")) {
-                    state.details(previous ?: item)
+            if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            else if (document == null) item {
+                TextButton({ state.openBrief(openRss) }, enabled = state.busy.isEmpty(),
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("打开 RSS 阅读") }
+            }
+            if (document != null) {
+                itemsIndexed(rows, key = { index, row -> "discovery-$index-${row.key}" }) { index, row ->
+                    BriefSectionTitle(rows, index, preview = true)
+                    PanelBox(Modifier.testTag("discovery-item-$index"), pad = 12, click = {
+                        state.openBrief(openRss, document, index)
+                    }) { BriefItemHeading(row, index, preview = true) }
                 }
             }
         }

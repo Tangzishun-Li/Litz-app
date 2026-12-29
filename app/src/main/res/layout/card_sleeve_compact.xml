@@ -1,36 +1,62 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/playback_panel" android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:paddingStart="10dp" android:paddingEnd="10dp"
-    android:background="@drawable/sleeve_paper">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:orientation="horizontal" android:gravity="center_vertical" android:baselineAligned="false">
-        <ImageView android:id="@+id/album_window" android:layout_width="0dp" android:layout_weight="0.34"
-            android:layout_height="match_parent" android:layout_marginVertical="2dp" android:scaleType="fitCenter"
-            android:importantForAccessibility="no" android:src="@drawable/player_disk" />
-        <LinearLayout android:layout_width="0dp" android:layout_weight="0.66" android:layout_height="match_parent"
-            android:gravity="center_vertical" android:paddingStart="10dp" android:paddingEnd="0dp"
-            android:orientation="vertical">
-            <TextView android:id="@+id/music_badge" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:letterSpacing="0.1" android:text="@string/card_caption" android:textSize="11sp"
-                android:textColor="#FFE1BF" android:ellipsize="end" android:maxLines="1" />
-            <TextView android:id="@+id/playback_title" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="@string/card_sleeve" android:textSize="18sp" android:textStyle="bold"
-                android:textColor="#FFFFFA" android:maxLines="1" android:ellipsize="end" />
-            <TextView android:id="@+id/playback_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="@string/card_waiting" android:textColor="#FFE6D8" android:textSize="12sp"
-                android:maxLines="1" android:ellipsize="end" />
-            <TextView android:id="@+id/record_extra" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:textSize="10sp" android:textColor="#FFE6D8" android:maxLines="1" android:ellipsize="end"
-                android:visibility="gone" />
+    android:id="@+id/playback_panel"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/sleeve_paper"
+    android:orientation="vertical"
+    android:paddingHorizontal="10dp"
+    android:paddingTop="5dp"
+    android:paddingBottom="1dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/album_window"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="0.38"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            android:src="@drawable/sleeve_art" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.62"
+            android:orientation="vertical"
+            android:paddingStart="6dp"
+            android:paddingEnd="0dp">
+
+            <include layout="@layout/sleeve_metadata" />
         </LinearLayout>
     </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical|end"
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
-        <ImageView android:id="@+id/playback_prev" android:layout_width="48dp" android:layout_height="48dp"
-            android:scaleType="center" android:contentDescription="@string/player_prev" android:src="@drawable/transport_prev"/>
-        <ImageView android:id="@+id/playback_toggle" android:layout_width="48dp" android:layout_height="48dp"
-            android:scaleType="center" android:contentDescription="@string/player_play" android:src="@drawable/transport_play"/>
-        <ImageView android:id="@+id/playback_next" android:layout_width="48dp" android:layout_height="48dp"
-            android:scaleType="center" android:contentDescription="@string/player_next" android:src="@drawable/transport_next"/>
+
+        <TextView
+            android:id="@+id/music_badge"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="@string/app_name"
+            android:textColor="#E6C79F"
+            android:textSize="11sp" />
+
+        <include layout="@layout/sleeve_transport" />
     </LinearLayout>
 </LinearLayout>

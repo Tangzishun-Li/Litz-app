@@ -20,20 +20,18 @@ internal fun ReaderMenu(
     name: String, unread: Int, actions: ReaderActions, close: () -> Unit,
     settings: () -> Unit, accounts: () -> Unit, history: () -> Unit, outbox: () -> Unit, mark: () -> Unit,
 ) {
-    LibrarySheet("阅读选项", close, "Read You · Litz") {
+    LibrarySheet("阅读选项", close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
-            Shortcut(Mark.SETTINGS, "阅读偏好", "排版、滑动手势、导入 Read You 设置", Tide, SoftSea, click = settings)
-            Shortcut(Mark.DEVICE, "阅读账号", name + " · 切换或直连 FreshRSS", click = accounts)
-            Shortcut(Mark.HEART, "偏好记录", "查看本机简报依据，随时移除", Plum, SoftPlum, click = history)
+            Shortcut(Mark.SETTINGS, "阅读偏好", tint = Tide, fill = SoftSea, click = settings)
+            Shortcut(Mark.DEVICE, "阅读账号", name, click = accounts)
+            Shortcut(Mark.HEART, "偏好记录", tint = Plum, fill = SoftPlum, click = history)
             if (actions.session.writable && !actions.session.localOnly) {
-                Shortcut(Mark.CLOCK, "待同步标记", "查看失败的操作，按文章重试", Copper, SoftOrange, click = outbox)
+                Shortcut(Mark.CLOCK, "待同步标记", tint = Copper, fill = SoftOrange, click = outbox)
             }
             if (actions.session.writable) {
-                if (unread > 0) Shortcut(Mark.DONE, "将当前列表标为已读", "仅这 " + unread + " 篇未读文章，需确认",
+                if (unread > 0) Shortcut(Mark.DONE, "将当前列表标为已读", unread.toString() + " 篇未读",
                     Tide, SoftSea, click = mark)
             }
-            Notice(if (actions.session.localOnly) "同步直接访问已选择的来源，所有标记只保存在本机。"
-                else "同步仅读取已收录的文章。手动修改的已读和星标会写回当前账号，颜色、分区和偏好默认只保存在本机。")
         }
     }
 }
@@ -46,7 +44,7 @@ internal fun ReaderSources(
     val rows = shelf.rows
     val counts = remember(rows) { rows.groupingBy { it.entry.feed }.eachCount() }
     val folders = remember(shelf.directory) { shelf.directory.feeds.groupBy { it.categoryId } }
-    LibrarySheet("订阅范围", close, "可查看单个分类或订阅源") {
+    LibrarySheet("订阅范围", close) {
         OutlinedTextField(term, { term = it.take(160) }, Modifier.fillMaxWidth(), singleLine = true,
             placeholder = { Text("查找分类和来源") }, leadingIcon = { Glyph(Mark.SEARCH, Quiet, 18.dp) },
             shape = RoundedCornerShape(18.dp))
@@ -58,7 +56,7 @@ internal fun ReaderSources(
             }
             for (category in shelf.directory.categories) {
                 val feeds = folders[category.id].orEmpty().filter {
-                    it.title.contains(term.trim(), true) || category.title.contains(term.trim(), true)
+                    it.matchesReaderTitle(term.trim()) || category.title.contains(term.trim(), true)
                 }
                 if (feeds.isEmpty()) continue
                 item(key = "folder-" + category.id) {
@@ -73,7 +71,7 @@ internal fun ReaderSources(
                     Row(Modifier.fillMaxWidth().clickable {
                         choose(filter.copy(source = source.id, folder = null, kind = null))
                     }.padding(horizontal = 18.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Strong(source.title, 15, if (source.id == filter.source) Tide else Print, Modifier.weight(1f))
+                        Strong(source.readerTitle, 15, if (source.id == filter.source) Tide else Print, Modifier.weight(1f))
                         Small((counts[source.id] ?: 0).toString() + " 篇")
                         Glyph(Mark.NEXT, Quiet, 16.dp)
                     }
@@ -90,10 +88,10 @@ internal fun StoryMenu(
     val entry = row.entry
     var feedback by remember { mutableStateOf<Boolean?>(null) }
     val vote = shelf.votes.find { it.articleId == entry.id }
-    LibrarySheet("文章操作", close, row.source) {
+    LibrarySheet("文章操作", close, row.sourceLabel) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Strong(entry.title, 19, lines = 3)
+            Strong(row.articleLabel, 19, lines = 3)
             if (actions.session.writable) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton({ actions.toggle(row, SwipeAction.Read); close() }, Modifier.weight(1f)) {
@@ -135,7 +133,6 @@ internal fun StoryMenu(
             }
             HorizontalDivider(color = Line)
             Section("来源分区", "查看此源") { source() }
-            Small(row.source + " · 单篇选择优先，来源设置只影响本机。", lines = 3)
             Options(listOf("自动") + Kind.entries.map { it.label }, (shelf.assigned[entry.feed]?.ordinal ?: -1) + 1) { i ->
                 actions.work { assign(entry.feed, Kind.entries.getOrNull(i - 1)) }
             }
@@ -147,7 +144,6 @@ internal fun StoryMenu(
         AlertDialog({ feedback = null }, title = { Text(if (positive) "多读这类文章" else "减少这类文章") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Small("说明保存在本机。留空按整篇文章判断，填写后只参考你写下的话题。服务器简报可按次选择是否使用评分。", lines = 4)
                     OutlinedTextField(note, { note = it.take(240) }, Modifier.fillMaxWidth(),
                         label = { Text("关注的话题（选填）") }, maxLines = 4)
                     Strong("保留时间", 14)
@@ -167,8 +163,8 @@ internal fun StoryMenu(
 @Composable
 internal fun ReaderVotes(votes: List<InterestEvent>, actions: ReaderActions, close: () -> Unit) {
     var clearing by remember { mutableStateOf(false) }
-    LibrarySheet("偏好记录", close, "仅保存在本机 · 到期停止推荐") {
-        if (votes.isEmpty()) Notice("还没有偏好记录。长按文章可以表达兴趣或减少这类推荐。")
+    LibrarySheet("偏好记录", close) {
+        if (votes.isEmpty()) Notice("还没有偏好记录。")
         else Section(votes.size.toString() + " 条记录", "清空记录") { clearing = true }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp)) {
             items(votes, key = { it.articleId }) { event ->
@@ -196,7 +192,7 @@ internal fun ReaderOutbox(rows: List<Story>, actions: ReaderActions, close: () -
     var discard by remember { mutableStateOf<Story?>(null) }
     val ids = rows.mapTo(linkedSetOf()) { it.entry.id }
     val chosen = selected.intersect(ids)
-    LibrarySheet("待同步标记", close, "只重试选中的文章") {
+    LibrarySheet("待同步标记", close) {
         if (rows.isEmpty()) Notice("当前账号没有待同步标记。")
         else {
             if (actions.failed) Notice(actions.message, true)
@@ -221,8 +217,8 @@ internal fun ReaderOutbox(rows: List<Story>, actions: ReaderActions, close: () -
                         verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(entry.id in chosen, { toggle() }, Modifier.semantics { contentDescription = "选择文章" })
                         Column(Modifier.weight(1f)) {
-                            Strong(entry.title, lines = 2)
-                            Small(row.source + (if (entry.unread) " · 未读" else " · 已读") +
+                            Strong(row.articleLabel, lines = 2)
+                            Small(row.sourceLabel + (if (entry.unread) " · 未读" else " · 已读") +
                                 if (entry.starred) " · 星标" else " · 无星标")
                         }
                         TextButton({ discard = row }, enabled = actions.updating == null) { Text("放弃") }

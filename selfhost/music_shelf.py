@@ -53,11 +53,16 @@ def install(conn):
 def forget_inventory(c):
     c.execute("DELETE FROM nas_songs")
     c.execute("DELETE FROM nas_progress")
-    c.execute("DELETE FROM options WHERE k='nas_scan_started'")
+    c.execute("DELETE FROM options WHERE k IN ('nas_scan_started','nas_mirror_scan')")
     c.execute("INSERT INTO nas_progress(id) VALUES (1)")
 
 
 def abort(c, issue=""):
+    c.execute("DELETE FROM options WHERE k='nas_mirror_scan'")
+    if issue:
+        # Keep the last library visible. Cancelling a later retry must not
+        # turn it back into valid proof of absence after an unreadable mount.
+        c.execute("DELETE FROM options WHERE k='nas_scan_started'")
     c.execute("DELETE FROM nas_songs WHERE version=(SELECT ticket FROM nas_progress)")
     c.execute("UPDATE nas_progress SET state=?,detail=?,ticket='',deadline=0,received=0",
               ("failed" if issue else "idle", issue))
@@ -77,6 +82,11 @@ def claim(c, client_id, scan_capable, now):
               ("inventory-v1" if scan_capable else None, client_id))
     r = progress(c, now)
     if scan_capable and r["state"] == "pending":
+        if c.execute("SELECT 1 FROM options WHERE k='nas_mirror_scan' AND value=? AND "
+                     "(EXISTS (SELECT 1 FROM options WHERE (k='paused' AND value='1') OR k='netease_changing') "
+                     "OR NOT EXISTS (SELECT 1 FROM options WHERE k='netease_bound' AND value='1'))",
+                     (r["ticket"],)).fetchone():
+            return None
         c.execute("UPDATE nas_progress SET state='scanning',deadline=?", (now + 1800,))
         return {"scan": r["ticket"], "limit": MAX_FILES, "markers": True}
     return None
@@ -110,6 +120,7 @@ def upload(c, data, now):
             abort(c, "empty")
             return {"ok": True}
         c.execute("DELETE FROM nas_songs WHERE version<>?", (r["ticket"],))
+        c.execute("DELETE FROM options WHERE k='nas_mirror_scan'")
         # A file delivered during a scan may not be visible until the next one.
         c.execute("INSERT OR REPLACE INTO options VALUES('nas_scan_started',?)", (str(r["deadline"] - 1800),))
         c.execute("UPDATE nas_progress SET state='idle',active=ticket,updated=?,ticket='',received=0,"
@@ -133,6 +144,18 @@ def upload(c, data, now):
     return {"next": offset + len(checked)}
 
 
+def request_scan(c, now, *, mirror=False):
+    """Queue one receiver inventory without loading a page of the old catalog."""
+    nas = c.execute("SELECT sample FROM clients WHERE kind='nas' AND token IS NOT NULL").fetchone()
+    check(nas is not None and nas["sample"] == "inventory-v1", 409, "receiver_needed")
+    check(not progress(c, now)["ticket"], 409, "scan_active")
+    ticket = secrets.token_hex(16)
+    c.execute("UPDATE nas_progress SET ticket=?,state='pending',detail='',deadline=?,received=0",
+              (ticket, now + 900))
+    if mirror:
+        c.execute("INSERT OR REPLACE INTO options VALUES('nas_mirror_scan',?)", (ticket,))
+
+
 def inventory(c, data):
     now = int(time.time())
     nas = c.execute("SELECT seen,sample FROM clients WHERE kind='nas' AND token IS NOT NULL").fetchone()
@@ -142,14 +165,13 @@ def inventory(c, data):
               "size": "bytes DESC", "album": "album COLLATE NOCASE,artist COLLATE NOCASE"}
     check(type(page) is int and 0 <= page < 1000 and isinstance(q, str) and len(q) <= 80)
     check(isinstance(mode, str) and mode in orders)
-    r = progress(c, now)
     if op == "scan":
-        check(nas is not None and nas["sample"] == "inventory-v1", 409, "receiver_needed")
-        check(not r["ticket"], 409, "scan_active")
-        c.execute("UPDATE nas_progress SET ticket=?,state='pending',detail='',deadline=?,received=0",
-                  (secrets.token_hex(16), now + 900))
+        request_scan(c, now)
     elif op == "cancel":
-        abort(c)
+        # Expiry invalidates the previous proof of absence. A late cancel
+        # must leave the timeout visible instead of restoring an idle scan.
+        if progress(c, now)["ticket"]:
+            abort(c)
     elif op == "clear":
         forget_inventory(c)
     else:

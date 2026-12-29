@@ -9,12 +9,20 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import site.litzs.pulse.MainActivity
+import site.litzs.pulse.data.Feed
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.interests.BriefDigest
 import site.litzs.pulse.interests.BriefItemKind
 import site.litzs.pulse.interests.BriefParser
 
-internal const val BRIEF_FEED_TITLE = "GitHub 项目雷达"
+internal const val BRIEF_FEED_TITLE = "GitHub 仓库发现"
+private const val LEGACY_BRIEF_FEED_TITLE = "GitHub 项目雷达"
+
+// Display aliases only. Editing, exporting and routing still use the original source and IDs.
+internal val Feed.readerTitle get() = BriefSource.displayTitle(title)
+internal fun Feed.matchesReaderTitle(term: String) = title.contains(term, true) || readerTitle.contains(term, true)
+internal val Story.sourceLabel get() = BriefSource.displayTitle(source)
+internal val Story.articleLabel get() = BriefSource.articleLabel(source, entry.title)
 
 internal data class BriefDocument(
     val account: String,
@@ -30,14 +38,29 @@ internal data class BriefDocument(
 
 /**
  * Read-only local cache and display-preference lookup for GitHub's daily illustrated briefing.
- * It only accepts the real feed title, an already cached article body for the current account
+ * It only accepts the current or legacy feed title, a cached article body for the current account
  * and a body that parses as a repository briefing; it never fetches a URL or stores the raw email.
  */
 internal object BriefSource {
     private val accountPattern = Regex("[0-9a-f]{64}")
     private val maxHtml = 2 * 1024 * 1024
 
-    fun isBriefFeed(title: String): Boolean = title.trim() == BRIEF_FEED_TITLE
+    fun isBriefFeed(title: String): Boolean = when (title.trim()) {
+        BRIEF_FEED_TITLE, LEGACY_BRIEF_FEED_TITLE -> true
+        else -> false
+    }
+
+    fun displayTitle(title: String): String = if (isBriefFeed(title)) BRIEF_FEED_TITLE else title
+
+    fun articleLabel(source: String, title: String) = if (isBriefFeed(source)) displayIssueTitle(title) else title
+
+    /** Only for a known briefing feed. Keep the publisher's edition and all other titles intact. */
+    fun displayIssueTitle(title: String): String {
+        if (!title.startsWith(LEGACY_BRIEF_FEED_TITLE)) return title
+        val suffix = title.removePrefix(LEGACY_BRIEF_FEED_TITLE)
+        return if (suffix.isEmpty() || suffix.first().isWhitespace() || suffix.first() in "·｜|:：-—（(")
+            BRIEF_FEED_TITLE + suffix else title
+    }
 
     fun isCurrentAccount(c: Context, account: String): Boolean =
         accountPattern.matches(account) && ReaderSchedule.owner(c.applicationContext) == account
@@ -74,8 +97,8 @@ internal object BriefSource {
             SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY)
         }.getOrNull() ?: return null
         return try {
-            val where = StringBuilder("s.subscribed=1 AND trim(s.name)=? AND a.html IS NOT NULL AND length(trim(a.html))>0")
-            val args = mutableListOf(BRIEF_FEED_TITLE)
+            val where = StringBuilder("s.subscribed=1 AND trim(s.name) IN (?,?) AND a.html IS NOT NULL AND length(trim(a.html))>0")
+            val args = mutableListOf(BRIEF_FEED_TITLE, LEGACY_BRIEF_FEED_TITLE)
             if (entryId != null) {
                 where.append(" AND a.id=?")
                 args.add(entryId)

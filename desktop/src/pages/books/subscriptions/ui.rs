@@ -42,7 +42,7 @@ impl Books {
                     });
                     ui.add_space(4.);
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.subs.name)
+                        crate::desktop_ui::field(&mut self.subs.name)
                             .hint_text("订阅名，可留空")
                             .desired_width(ui.available_width().min(450.))
                             .char_limit(80)
@@ -52,7 +52,7 @@ impl Books {
                         ui.add_space(3.);
                         runtime::confidential(
                             ui,
-                            egui::TextEdit::singleline(&mut self.subs.url)
+                            crate::desktop_ui::field(&mut self.subs.url)
                                 .desired_width((ui.available_width() - 20.).clamp(170., 780.))
                                 .margin(8.0_f32)
                                 .hint_text("HTTPS 书源清单或 legado 导入链接")
@@ -313,13 +313,13 @@ impl Books {
                         ui.checkbox(&mut opt.keep_name,"沿用本机名称");
                         ui.checkbox(&mut opt.keep_groups,"保留并追加分组");
                         ui.checkbox(&mut opt.keep_enabled,"保留启停");
-                        ui.add(egui::TextEdit::singleline(&mut opt.group).hint_text("另加分组").desired_width(138.).char_limit(120));
+                        ui.add(crate::desktop_ui::field(&mut opt.group).hint_text("另加分组").desired_width(138.).char_limit(120));
                     });
                     ui.checkbox(&mut opt.takeover,"将选中的已有书源改由这份订阅更新");
                     ui.weak("默认仅关联已有手动书源和其他订阅负责的书源。本机改过的条目默认不选，勾选后会更新规则。");
                 });
                 ui.horizontal_wrapped(|ui|{
-                    if ui.add(egui::TextEdit::singleline(&mut review.q).hint_text("名称、站点或分组").desired_width(186.).char_limit(120)).changed(){review.page=0;}
+                    if ui.add(crate::desktop_ui::field(&mut review.q).hint_text("名称、站点或分组").desired_width(186.).char_limit(120)).changed(){review.page=0;}
                     for(i,name) in ["全部","新增","可更新","本机已改","仅关联"].iter().enumerate(){
                         if ui.selectable_value(&mut review.category,i as u8,*name).changed(){review.page=0;}
                     }

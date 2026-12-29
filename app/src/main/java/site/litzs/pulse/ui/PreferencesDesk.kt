@@ -3,18 +3,26 @@ package site.litzs.pulse.ui
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.ui.theme.FontOption
 import site.litzs.pulse.widget.*
 
@@ -53,123 +61,143 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
     val showLibrary = Destination.LIBRARY !in LocalDock.current
     val updated by AppUpdate.state.collectAsState()
     val version=site.litzs.pulse.BuildConfig.VERSION_NAME
-    LazyColumn(Modifier.fillMaxSize().testTag("litz-settings-list"),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item {
-            PanelBox(color=Navy,pad=18,click={open(Destination.CONNECTION)}) {
-                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Badge(Mark.CLOUD,Navy,Foam,42.dp)
-                    Column(Modifier.weight(1f)) {
-                        Strong("连接设置",19,Ink)
-                        Small(when {
-                            settings.localOnly -> "仅本机使用"
-                            settings.servicesReady -> "手机已绑定"
-                            else -> "未绑定"
-                        },Cloud)
-                    }
-                    Glyph(Mark.NEXT,Foam,18.dp)
+    val c = LocalContext.current
+    var icon by remember(c) { mutableStateOf(LauncherIcons.current(c)) }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("litz-settings-list"),
+        contentPadding = screenPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item("account") { AccountHeader(settings, icon) { open(Destination.CONNECTION) } }
+        item("general") {
+            SettingGroup("常用") {
+                SettingRow(Mark.GRID, "模块与底部导航") { open(Destination.MODULES) }
+                SettingDivider()
+                SettingRow(Mark.WIDGET, "桌面小组件") { open(Destination.WIDGETS) }
+                SettingDivider()
+                SettingRow(Mark.CLOCK, "刷新与提醒") { open(Destination.SCHEDULE) }
+                if (showLibrary) {
+                    SettingDivider()
+                    SettingRow(Mark.LIBRARY, "工具组") { open(Destination.LIBRARY) }
                 }
             }
         }
-        item {
-            Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                if(Part.DEVICES in active) {
-                    PanelBox(Modifier.weight(1f),SoftSea,15,{open(Destination.DEVICES)}) {
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            Glyph(Mark.DEVICE,Tide,22.dp)
-                            Spacer(Modifier.weight(1f))
-                            Glyph(Mark.NEXT,Tide,15.dp)
-                        }
-                        Spacer(Modifier.height(13.dp))
-                        Strong("设备总览",17)
-                    }
+        if (Part.DEVICES in active) item("devices") {
+            SettingGroup("设备与巡检") {
+                SettingRow(Mark.DEVICE, "设备总览") { open(Destination.DEVICES) }
+                SettingDivider()
+                SettingRow(Mark.SERVER, "设备管理") { open(Destination.MANAGE) }
+                SettingDivider()
+                SettingRow(Mark.CHART, "巡检与备份") { open(Destination.OPS) }
+            }
+        }
+        item("appearance") {
+            SettingGroup("外观") {
+                FontOption()
+                SettingDivider()
+                AppIconOption(icon) { icon = it }
+            }
+        }
+        if (readingEnabled) item("reading") {
+            SettingGroup("阅读") {
+                SettingRow(Mark.READ, "阅读器设置") { showReadingSettings = true }
+                SettingDivider()
+                SettingRow(Mark.LIBRARY, "云端书库") { library = true }
+            }
+        }
+        if (Part.READ_YOU in active) item("rss-reader") {
+            SettingGroup("RSS 阅读") {
+                SettingRow(Mark.RSS, "阅读账号") { reader = ReaderStart.Accounts }
+                SettingDivider()
+                SettingRow(Mark.CLOCK, "同步与提醒") { reader = ReaderStart.Sync }
+                SettingDivider()
+                SettingRow(Mark.NOTE, "显示与排版") { reader = ReaderStart.Style }
+                SettingDivider()
+                SettingRow(Mark.SORT, "手势与操作") { reader = ReaderStart.Gestures }
+            }
+        }
+        item("data") {
+            SettingGroup("数据与版本") {
+                ArchiveEntry()
+                SettingDivider()
+                SettingRow(Mark.REFRESH, "应用更新", updated.release?.let { "新版本 " + it.name } ?: "当前版本  " + version) {
+                    open(Destination.UPDATES)
                 }
-                PanelBox(Modifier.weight(1f),SoftPlum,15,{open(Destination.WIDGETS)}) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Glyph(Mark.WIDGET,Plum,22.dp)
-                        Spacer(Modifier.weight(1f))
-                        Glyph(Mark.NEXT,Plum,15.dp)
-                    }
-                    Spacer(Modifier.height(13.dp))
-                    Strong("桌面小组件",17)
-                }
+                SettingDivider()
+                SettingRow(Mark.NOTE, "关于 Litz") { open(Destination.ABOUT) }
             }
         }
-        if (Part.DEVICES in active) {
-            item { Section("设备与巡检") }
-            item {
-                PanelBox(pad = 7) {
-                    SettingRow(Mark.SERVER, "设备管理") {
-                        open(Destination.MANAGE)
-                    }
-                    HorizontalDivider(color = Line)
-                    SettingRow(Mark.SERVER, "巡检与备份") {
-                        open(Destination.OPS_SETTINGS)
-                    }
-                }
-            }
-        }
-        item { Section("管理") }
-        if (showLibrary) item {
-            Shortcut(Mark.LIBRARY, "工具组", "", Tide, SoftSea) {
-                open(Destination.LIBRARY)
-            }
-        }
-        item {
-            PanelBox(pad=7) {
-                SettingRow(Mark.GRID,"模块与底部导航"){open(Destination.MODULES)}
-                HorizontalDivider(color=Line)
-                SettingRow(Mark.CLOCK,"刷新与提醒"){open(Destination.SCHEDULE)}
-            }
-        }
-        if (readingEnabled) {
-            item { Section("阅读") }
-            item {
-                PanelBox(pad = 0) {
-                    SettingRow(Mark.READ, "阅读器设置") {
-                        showReadingSettings = true
-                    }
-                }
-            }
-        }
-        if (Part.READ_YOU in active) {
-            item { Section("RSS 阅读") }
-            item {
-                PanelBox(pad = 7) {
-                    SettingRow(Mark.SERVER, "阅读账号") { reader = ReaderStart.Accounts }
-                    HorizontalDivider(color = Line)
-                    SettingRow(Mark.CLOCK, "同步与提醒") { reader = ReaderStart.Sync }
-                    HorizontalDivider(color = Line)
-                    SettingRow(Mark.NOTE, "显示与排版") { reader = ReaderStart.Style }
-                    HorizontalDivider(color = Line)
-                    SettingRow(Mark.SORT, "手势与操作") { reader = ReaderStart.Gestures }
-                }
-            }
-        }
-        item { Section("数据与版本") }
-        if (Part.READER in active) item {
-            Shortcut(Mark.LIBRARY,"云端书库","",Tide,SoftSea) { library=true }
-        }
-        item { ArchiveEntry() }
-        item {
-            Shortcut(Mark.REFRESH,"应用更新",updated.release?.let { "新版本  "+it.name } ?: "当前版本  "+version,
-                Tide,SoftSea,"查看") { open(Destination.UPDATES) }
-        }
-        item { Section("外观与说明") }
-        item { FontOption() }
-        item { AppIconOption() }
-        item { Shortcut(Mark.NOTE,"关于 Litz","",Tide,SoftSea) {open(Destination.ABOUT)} }
     }
 }
 
 @Composable
-private fun SettingRow(icon:Mark,title:String,action:()->Unit) {
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action).heightIn(min = 52.dp).padding(11.dp),
-        horizontalArrangement=Arrangement.spacedBy(13.dp),verticalAlignment=Alignment.CenterVertically) {
-        Glyph(icon,Tide,22.dp)
-        Column(Modifier.weight(1f)) {
-            Strong(title, 16, modifier = Modifier.fillMaxWidth(), lines = 2)
+private fun AccountHeader(settings: SettingsState, icon: AppIcon, open: () -> Unit) {
+    val paired = settings.pairing != null && settings.servicesReady
+    val status = when {
+        settings.localOnly -> "仅本机使用"
+        paired -> "手机已绑定"
+        settings.pairing != null -> "待恢复连接"
+        else -> "未绑定"
+    }
+    Row(
+        Modifier.fillMaxWidth().testTag("settings-account").clip(Corners)
+            .background(Brush.linearGradient(listOf(Panel, SoftSea)))
+            .clickable(role = Role.Button, onClickLabel = "账号设置", onClick = open)
+            .padding(horizontal = 16.dp, vertical = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+    ) {
+        Box(Modifier.size(62.dp).background(Panel, CircleShape).padding(3.dp)) {
+            Image(painterResource(icon.art), null, Modifier.fillMaxSize().clip(CircleShape))
         }
-        Glyph(Mark.NEXT,Quiet,17.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Strong("账号设置", 21, Navy, lines = 2)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Dot(if (paired && !settings.localOnly) Tide else Quiet)
+                Strong(status, 14, Quiet, lines = 2)
+            }
+        }
+        Glyph(Mark.NEXT, Tide, 18.dp)
+    }
+}
+
+@Composable
+private fun SettingGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Section(title)
+        PanelBox(pad = 4, content = content)
+    }
+}
+
+@Composable
+private fun SettingDivider() {
+    HorizontalDivider(Modifier.padding(start = 58.dp, end = 12.dp), color = Line)
+}
+
+@Composable
+internal fun SettingRow(icon: Mark, title: String, value: String = "", action: () -> Unit) {
+    val (tint, surface) = when (icon) {
+        Mark.READ, Mark.LIBRARY, Mark.EDIT, Mark.WIDGET -> Plum to SoftPlum
+        Mark.CLOCK, Mark.RSS -> Copper to SoftOrange
+        Mark.DEVICE, Mark.CHART, Mark.SERVER, Mark.GRID -> Lime to SoftBlue
+        else -> Tide to SoftSea
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp))
+        .clickable(role = Role.Button, onClick = action).heightIn(min = 56.dp)
+        .padding(horizontal = 10.dp, vertical = 9.dp)) {
+        val valueWidth = maxWidth * .42f
+        val stacked = maxWidth / androidx.compose.ui.platform.LocalDensity.current.fontScale < 259.dp
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Badge(icon, tint, surface, 34.dp)
+            Column(Modifier.weight(1f)) {
+                Strong(title, 16, lines = Int.MAX_VALUE)
+                if (stacked && value.isNotBlank()) Strong(value, 14, Quiet, lines = 2)
+            }
+            if (!stacked && value.isNotBlank())
+                Strong(value, 14, Quiet, Modifier.widthIn(max = valueWidth), lines = 2)
+            Glyph(Mark.NEXT, Quiet, 16.dp)
+        }
     }
 }
 
@@ -218,22 +246,43 @@ internal fun ModulePreferences(open:(Destination)->Unit) {
 }
 
 @Composable
-internal fun SchedulePreferences() {
-    val active=LocalParts.current
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item { Heading("刷新与提醒","手机上的自动更新与监控通知") }
-        if (active.any { it in listOf(Part.AI, Part.RSS, Part.MUSIC, Part.DEVICES, Part.TRAFFIC) })
-            item { RefreshSettings() }
-        else item { Notice("没有启用需要定时刷新的模块。可以在模块与底部导航中打开。") }
-        if (Part.AI in active) item { QuotaAlertEntry() }
+internal fun SchedulePreferences(profile: Pairing? = null) {
+    val active = LocalParts.current
+    val c = LocalContext.current
+    var quotaPlan by rememberSaveable { mutableStateOf(false) }
+    var readerPlan by rememberSaveable { mutableStateOf(false) }
+    val hasReader = Part.READ_YOU in active
+    val hasPlans = RefreshPlan.entries.any { it.part in active }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = screenPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Heading("刷新与提醒") }
+        if (hasPlans || hasReader) item { RefreshSettings() }
+        else item { Notice("暂无可刷新的模块") }
+        if (Part.AI in active || Part.RSS in active || hasReader) item { Section("提醒") }
+        if (Part.AI in active) item { QuotaAlertEntry(onPlan = { quotaPlan = true }) }
         if (Part.RSS in active) item { SourcePlanList() }
+        if (hasReader) item {
+            val accounts by ReaderSchedule.accountsChanged.collectAsState()
+            val revision by RefreshPlan.changed.collectAsState()
+            val status by produceState("", accounts, revision, readerPlan) {
+                value = withContext(Dispatchers.IO) {
+                    val owner = ReaderSchedule.owner(c) ?: return@withContext "未连接"
+                    val current = ReaderSchedule.plan(c, owner).minutes
+                    if (RefreshPlan.globalMinutes(c) == current && ReaderSchedule.followsGlobal(c, owner))
+                        "跟随全局" else readerInterval(current)
+                }
+            }
+            PanelBox(pad = 4) {
+                SettingRow(Mark.NOTE, "RSS 阅读同步与提醒", status) { readerPlan = true }
+            }
+        }
         if (Part.DEVICES in active) {
             item { Section("设备监控") }
             item { MonitoringOptions() }
         }
-        if (Part.READER in active)
-            item { Small("连载和书源的更新可在书房的「书源」和「订阅」中分别设置。",lines=3) }
     }
+    if (quotaPlan && Part.AI in active) PlanEditor(RefreshPlan.QUOTA) { quotaPlan = false }
+    if (readerPlan && hasReader) RssReaderHost(profile, null, start = ReaderStart.Sync) { readerPlan = false }
 }
 
 @Composable

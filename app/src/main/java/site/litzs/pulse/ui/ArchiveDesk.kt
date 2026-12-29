@@ -24,7 +24,7 @@ import site.litzs.pulse.data.*
 @Composable
 internal fun ArchiveEntry(){
     var open by remember {mutableStateOf(false)}
-    Shortcut(Mark.CLOUD,"本机资料与备份","加密 ZIP、服务器备份与设置恢复点",Iris,SoftSea){open=true}
+    SettingRow(Mark.CLOUD, "本机资料与备份") { open = true }
     if(open)ArchiveDesk{open=false}
 }
 

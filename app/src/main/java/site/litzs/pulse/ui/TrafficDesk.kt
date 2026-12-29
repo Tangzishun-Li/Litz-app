@@ -397,7 +397,7 @@ private fun EditTraffic(
                     when (route) {
                         TrafficRoute.AUTO -> if(hasServer)"手机优先，必要时将链接发给已配对的服务器代查。" else "本机查询。配对自己的服务器后可使用代查。"
                         TrafficRoute.PHONE -> "手机直接读取服务商的流量信息，链接不发往服务器。"
-                        TrafficRoute.SEOUL -> if(hasServer)"每次将链接发给服务器代查，只返回套餐数字和到期时间。" else "请先在连接设置中配对服务器，或选择手机查询。"
+                        TrafficRoute.SEOUL -> if(hasServer)"每次将链接发给服务器代查，只返回套餐数字和到期时间。" else "请先在账号设置中配对服务器，或选择手机查询。"
                     },
                     lines = 4,
                 )

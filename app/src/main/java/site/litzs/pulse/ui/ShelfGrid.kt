@@ -291,6 +291,10 @@ internal fun ColumnScope.ShelfGrid(
                                     Small("当前书组内没有匹配项")
                                     TextButton({show(ShelfPanel.FILTER)}){Text("调整筛选")}
                                 } else if(all.isEmpty() && category=="全部") EmptyLibrary {show(ShelfPanel.ADD)}
+                                else if (category == "追更") {
+                                    Strong("暂无新章", 16)
+                                    TextButton({ categoryChange("全部") }) { Text("查看书架") }
+                                }
                                 else {
                                     Small(if(category=="更新失败")"没有查更失败的书" else "这里还没有符合条件的书")
                                     TextButton({show(if(category.startsWith(FOLDER))ShelfPanel.FOLDERS else ShelfPanel.ADD)}) {

@@ -6,7 +6,7 @@ import java.util.Locale
 /** The picker can seed a validated repository and an explicit local score. Never copy captions, saved notes or feed URLs. */
 internal enum class TopicSource(val key: String, val label: String) {
     STARS("stars", "星标收藏"),
-    RADAR("radar", "项目雷达"),
+    RADAR("radar", "GitHub 仓库发现"),
     MANUAL("manual", "手动添加"),
 }
 

@@ -88,7 +88,7 @@ internal fun ColumnScope.TopicEditor(state: TopicDeskState, edit: TopicEdit) {
         RatingScale(fields.score, enabled) { update(fields.copy(score = it)) }
         edit.radarScore?.takeIf { it != fields.score }?.let { score ->
             OutlinedButton({ update(fields.copy(score = score)) }, enabled = enabled) {
-                Text("采用雷达里的本机评分  ·  $score 分")
+                Text("采用本机项目评分  ·  $score 分")
             }
         }
         TopicField("私人笔记", fields.note, 2000, enabled, "topic-note", lines = 4) {

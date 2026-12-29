@@ -62,7 +62,7 @@ class InteractionRegressionTest {
 
     private fun setting(label: String) {
         ui.onNodeWithTag("dock-SETTINGS").performClick()
-        see("连接设置")
+        see("账号设置")
         reveal(label)
         tap(label)
     }
@@ -177,7 +177,7 @@ class InteractionRegressionTest {
 
     @Test fun offlineResumeAndBackCancellationKeepTheCurrentPage() {
         val key = PhoneIdentity.fingerprint()
-        setting("连接设置")
+        setting("账号设置")
         see("已绑定这台手机")
         val scenario = ui.activityRule.scenario
         repeat(3) {
@@ -231,7 +231,7 @@ class InteractionRegressionTest {
         gesture(right = true, cancel = true)
         see("已绑定这台手机")
         gesture(right = false, cancel = false)
-        see("连接设置")
+        see("账号设置")
         ui.onNodeWithTag("dock-SETTINGS").assertIsSelected()
         ui.onNodeWithText("已绑定这台手机").assertDoesNotExist()
         check(PhoneIdentity.fingerprint() == key)

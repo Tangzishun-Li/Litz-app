@@ -92,9 +92,11 @@ private fun ReaderRoute(
     val inboxProfile = profile?.takeIf {
         !locked && saved.selected == null && (start == ReaderStart.Inbox || start == ReaderStart.Resume)
     }
+    val docked = embedded && start == ReaderStart.Inbox && Destination.READ_YOU in LocalDock.current
+    val inboxBack = if (docked) null else close
     if (!accounts && remote == null && inboxProfile != null) {
         val first: @Composable () -> Unit = {
-            ReaderWelcome(c, inboxProfile, ticket, close, { accounts = true }) {
+            ReaderWelcome(c, inboxProfile, ticket, inboxBack, { accounts = true }) {
                 syncFirst = true
                 connected = it
             }
@@ -104,7 +106,6 @@ private fun ReaderRoute(
     }
     // Swiping to an unconfigured tab must not put a modal over the whole rail.
     // The credential form itself still belongs to a separate secure window.
-    val docked = embedded && start == ReaderStart.Inbox && Destination.READ_YOU in LocalDock.current
     if (docked && !accounts && (remote == null || locked)) {
         Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -144,7 +145,7 @@ private fun ReaderRoute(
         }
         if (start == ReaderStart.Inbox || start == ReaderStart.Resume) {
             val inbox: @Composable () -> Unit = {
-                ReaderInbox(session, login?.user ?: "网关", close, embedded, start == ReaderStart.Resume,
+                ReaderInbox(session, login?.user ?: "网关", inboxBack, embedded, start == ReaderStart.Resume,
                     syncFirst, { syncFirst = false }, { accounts = true }, initialBrief, onBriefOpen,
                     initialArticle, onArticleOpen, homeArticle, onHomeArticleOpen)
             }
@@ -173,7 +174,7 @@ private fun ReaderRoute(
 /** No account switch or network request just because a paired phone opened the inbox. */
 @Composable
 private fun ReaderWelcome(
-    c: Context, profile: Pairing, ticket: Long, back: () -> Unit, accounts: () -> Unit,
+    c: Context, profile: Pairing, ticket: Long, back: (() -> Unit)?, accounts: () -> Unit,
     ready: (FeedIndex) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -183,16 +184,14 @@ private fun ReaderWelcome(
         Column(Modifier.widthIn(max = 660.dp).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Tool(Mark.BACK, "返回上页", Navy, Paper, back)
-                Strong("最新文章", 25, Navy, Modifier.weight(1f))
+                if (back != null) Tool(Mark.BACK, "返回上页", Navy, Paper, back)
+                Strong("最新文章", 24, Navy, Modifier.weight(1f), lines = 2)
                 Tool(Mark.SETTINGS, "阅读账号", Tide, SoftSea) { request?.cancel(); accounts() }
             }
             PanelBox(color = SoftSea, pad = 20) {
                 Badge(Mark.NOTE, Foam, Navy, 46.dp)
                 Spacer(Modifier.height(16.dp))
                 Strong("读一读最近的订阅", 21, Navy)
-                Spacer(Modifier.height(6.dp))
-                Small("使用这台手机已绑定的网关，读取 FreshRSS 已收录的文章。不会抓取来源；打开正文默认标为已读，可在阅读偏好中关闭。", Tide, lines = 5)
                 Spacer(Modifier.height(16.dp))
                 if (request != null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -215,7 +214,7 @@ private fun ReaderWelcome(
                 }, Modifier.fillMaxWidth()) { Text(if (error.isEmpty()) "同步最近文章" else "重新同步") }
             }
             if (error.isNotBlank()) Notice(error, true)
-            Shortcut(Mark.SERVER, "选择其他阅读账号", "本地订阅、FreshRSS、Google Reader 或 Fever") {
+            Shortcut(Mark.SERVER, "选择其他阅读账号") {
                 request?.cancel()
                 accounts()
             }
@@ -281,27 +280,20 @@ private fun ReaderAccountScreen(
         .padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tool(Mark.BACK, "返回订阅", click = back)
-            Column {
-                Strong("阅读账号", 24, Navy)
-                Small("Read You · Litz", Tide)
-            }
+            Strong("阅读账号", 24, Navy)
         }
         if (locked) Notice("无法解锁本机阅读凭据，原记录已保留。请解锁设备后重新打开。", true)
         if (gateway) {
             PanelBox(click = if (enabled && !locked) ({ save { vault.copy(selected = null) } }) else null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Badge(Mark.SERVER, Tide, SoftSea)
-                    Column(Modifier.weight(1f)) {
-                        Strong("使用网关订阅")
-                        Small("沿用当前设备绑定和 FreshRSS 账号")
-                    }
+                    Strong("使用网关订阅", modifier = Modifier.weight(1f))
                     Glyph(if (vault.selected == null) Mark.DONE else Mark.NEXT, Tide)
                 }
             }
         } else if (profile != null && !locked) {
             PanelBox(pad = 15) {
                 Strong("沿用手机绑定的 FreshRSS")
-                Small("读取账号和订阅目录，不抓取来源，也不会开启订阅维护。", lines = 3)
                 OutlinedButton({
                     message = ""
                     busy = jobs.launch {
@@ -319,7 +311,7 @@ private fun ReaderAccountScreen(
                     }
                 }, Modifier.fillMaxWidth(), enabled = enabled) { Text("读取网关订阅") }
             }
-        } else if (!locked) Notice("没有绑定网关也能阅读。可用本地订阅，或直接登录原来的阅读服务。")
+        }
         for (entry in vault.direct) {
             PanelBox(pad = 14) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -362,13 +354,6 @@ private fun ReaderAccountScreen(
                     message = ""
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            Small(when (service) {
-                ReaderService.Local -> "无需绑定服务器。自行添加或导入订阅，手机直接访问所选来源，阅读状态只保存在本机。"
-                ReaderService.Fresh -> "使用同一个 FreshRSS 账号，即可接续原阅读器的订阅、已读和星标。两款应用仍可分别使用。"
-                ReaderService.Google -> "填写兼容 Google Reader 的 API 根地址，需支持 ClientLogin、文章列表和标签操作。"
-                ReaderService.Fever -> "填写完整的 Fever API 地址。Fever 支持同步文章与标记，订阅管理需在原服务完成。"
-            }, lines = 4)
             Spacer(Modifier.height(12.dp))
             if (!local) OutlinedTextField(address, { address = it.take(2048) }, Modifier.fillMaxWidth(),
                 enabled = enabled, label = { Text(if (service == ReaderService.Fresh) "HTTPS 站点或 API 地址" else "HTTPS API 地址") }, singleLine = true,
@@ -381,7 +366,7 @@ private fun ReaderAccountScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
             Spacer(Modifier.height(12.dp))
             Small(when {
-                local -> "同名账号会打开已有的本机资料。"
+                local -> "手机直接访问所选来源。同名账号会打开已有的本机资料。"
                 service == ReaderService.Fresh -> "在 FreshRSS 的个人设置里设置 API 密码并开启 API 访问。验证后仅加密保存登录授权，不保存密码。"
                 else -> "验证后仅加密保存 API 授权，不保存明文密码。"
             }, lines = 4)
@@ -401,7 +386,6 @@ private fun ReaderAccountScreen(
             TextButton({ busy?.cancel() }) { Text("取消连接") }
         }
         if (message.isNotEmpty()) Notice(message, true)
-        Small("各账号独立保存离线文章、排版和本机简报。切换阅读账号不会更改订阅维护的绑定或抓取计划。", lines = 4)
     }
     removing?.let { login ->
         AlertDialog({ removing = null }, title = { Text("移除这份登录？") },

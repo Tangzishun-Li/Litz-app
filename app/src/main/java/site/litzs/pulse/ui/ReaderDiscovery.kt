@@ -61,7 +61,7 @@ internal fun ReaderDiscovery(
                 }
                 item { Section("换个领域看看") }
                 for (source in suggestions) item {
-                    Shortcut(Mark.ADD, source.title, source.folder + " · 预览后添加", Tide, SoftSea) {
+                    Shortcut(Mark.ADD, source.title, source.folder, Tide, SoftSea) {
                         preset = source
                         platform = Platform.Feed
                     }
@@ -69,22 +69,18 @@ internal fun ReaderDiscovery(
             } else {
                 item {
                     PanelBox {
-                        Strong(if (session.gateway) "当前使用设备网关" else "当前服务不支持编辑订阅", 18)
-                        Spacer(Modifier.height(8.dp))
-                        Small(if (session.gateway) "可返回维护页添加视频。要添加网址或导入 OPML，请直连同一 FreshRSS 账号，或创建本地账号。"
-                            else "Fever 订阅由来源服务管理。添加其他来源可使用本地账号或 FreshRSS。", lines = 5)
+                        Strong("当前连接不支持编辑订阅", 18, lines = 2)
                         TextButton(accounts) { Text("切换或添加账号") }
                     }
                 }
             }
-            item { Shortcut(Mark.HEART, "我的简报", "根据本机喜好从最近七天挑选文章", Plum, SoftPlum, click = brief) }
+            item { Shortcut(Mark.HEART, "我的简报", tint = Plum, fill = SoftPlum, click = brief) }
         } else {
-            item { Shortcut(Mark.HEART, "本机简报", "已记录 " + shelf.votes.size + " 条喜好 · 离线选文", Plum, SoftPlum, click = brief) }
+            item { Shortcut(Mark.HEART, "本机简报", "已记录 " + shelf.votes.size + " 条喜好", Plum, SoftPlum, click = brief) }
             if (session.hasCompanion) item { RemoteBrief(shelf, session) }
             else item {
                 PanelBox {
-                    Strong("阅读助手", 18)
-                    Small("原版的服务器简报和主题设置需要直连已启用阅读助手的 FreshRSS。本机简报可独立使用。", lines = 4)
+                    Strong("阅读助手未连接", 18)
                     TextButton(accounts) { Text("阅读账号") }
                 }
             }
@@ -317,8 +313,8 @@ private fun RemoteBrief(shelf: ReaderShelf, session: ReaderSession) {
             if (result.items.isEmpty()) Notice("助手暂时没有可展示的内容。")
             for (story in result.items) {
                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
-                Small((if (story.outside) "订阅之外 · " else "") + story.source, Tide)
-                Strong(story.title, 17, lines = 3)
+                Small((if (story.outside) "订阅之外 · " else "") + BriefSource.displayTitle(story.source), Tide)
+                Strong(BriefSource.articleLabel(story.source, story.title), 17, lines = 3)
                 Small(story.summary, Print, lines = 8)
                 TextButton({
                     try { c.startActivity(Intent(Intent.ACTION_VIEW, story.link.toUri())) }

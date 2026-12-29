@@ -132,7 +132,7 @@ impl Music {
             ui.horizontal_wrapped(|ui| {
                 search_box(
                     ui,
-                    ("related", group, name),
+                    ("related", self.view.value(), group, name),
                     &mut self.related_search,
                     if group == Group::Version {
                         "搜索其他歌名或版本"
@@ -397,7 +397,7 @@ impl Music {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui|{
                 let (art,_)=ui.allocate_exact_size(egui::Vec2::splat(80.),egui::Sense::hover());
-                landing::paper_sleeve(&ui.painter_at(art),art,landing::art_palette(&song.album));
+                landing::playlist_cover(ui, art, &song.album, landing::ArtKind::Playlist);
                 ui.vertical(|ui|{
                     ui.add(Label::new(RichText::new(&song.title).strong().size(20.)).wrap());
                     ui.add(Label::new(format!("{} · {}",song.artist,song.album)).wrap());

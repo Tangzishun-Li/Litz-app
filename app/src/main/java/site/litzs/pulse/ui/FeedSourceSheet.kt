@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.readerTitle
 import site.litzs.pulse.widget.SourceRule
 import site.litzs.pulse.widget.caption
 
@@ -43,7 +44,7 @@ internal fun FeedSourceSheet(
     val category = index.categories.firstOrNull { it.id == feed.categoryId }?.title ?: "未分类"
     val groups = index.categories.filter { it.id > 0 }
     fun back() { if (editing.isEmpty()) close() else editing = "" }
-    LibrarySheet(feed.title, ::back, feed.platform() + "  ·  " + category) {
+    LibrarySheet(feed.readerTitle, ::back, feed.platform() + "  ·  " + category) {
         if (editing == "move") {
             var search by remember { mutableStateOf("") }
             TextButton({ back() }) { Text("返回订阅详情") }
