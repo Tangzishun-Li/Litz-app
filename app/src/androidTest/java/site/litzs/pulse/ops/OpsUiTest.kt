@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.*
@@ -189,6 +190,9 @@ class OpsUiTest {
         reveal(hasTestTag("ops-host-ca"))
         ui.onNodeWithTag("ops-host-ca").assertIsDisplayed()
         ui.onNodeWithText("CPU 28.5%").assertIsDisplayed()
+        // The warning adds a line. Equal-height neighbors must not clip the disk indicator.
+        ui.onNodeWithTag("ops-disk-bar-ca", useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed().assertHeightIsEqualTo(4.dp)
         reveal(hasTestTag("ops-host-tw"))
         ui.onNodeWithTag("ops-host-tw").assertIsDisplayed()
         val inTw = hasAnyAncestor(hasTestTag("ops-host-tw"))
