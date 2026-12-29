@@ -393,6 +393,13 @@ class GalleryTest {
             }
             error("Blank capture or unreadable status bar on $name")
         }
+        fun waitForFrame(label: String, ready: () -> Boolean) {
+            try {
+                ui.waitUntil(12_000L) { ready() }
+            } catch (timeout: ComposeTimeoutException) {
+                throw AssertionError("Preview timeout: " + label, timeout)
+            }
+        }
         fun readerShot() {
             rssSession = runBlocking {
                 ReaderSession(c, GalleryRssRemote(rssAccount)).also {
@@ -401,9 +408,9 @@ class GalleryTest {
                 }
             }
             ui.runOnIdle { extra = 7 }
-            ui.waitUntil(12_000) { ui.onAllNodesWithTag("b5-rss-list-page").fetchSemanticsNodes().isNotEmpty() }
-            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-inbox").fetchSemanticsNodes().isNotEmpty() }
-            ui.waitUntil(12_000) { ui.onAllNodesWithText(GalleryRssRemote.TITLE).fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("rss-page") { ui.onAllNodesWithTag("b5-rss-list-page").fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("rss-inbox") { ui.onAllNodesWithTag("rss-inbox").fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("rss-article") { ui.onAllNodesWithText(GalleryRssRemote.TITLE).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("b5-rss-list-page").assertIsDisplayed()
             ui.onNodeWithTag("rss-inbox").assertIsDisplayed()
             ui.onNodeWithTag("rss-list-count").assertIsDisplayed().assertTextContains("1 未读 · 1 篇")
@@ -415,6 +422,7 @@ class GalleryTest {
             ui.onNodeWithText("最新文章").assertIsDisplayed()
             ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
             ui.onNodeWithContentDescription("搜索文章").assertIsDisplayed()
+            waitForFrame("rss-alerts") { ui.onAllNodesWithTag("rss-refresh-alerts").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("rss-refresh-alerts").assertIsDisplayed()
             capture("b5-rss-list")
             ui.runOnIdle { extra = 0 }
@@ -432,7 +440,7 @@ class GalleryTest {
                 capture(name)
             }
             ui.runOnIdle { target = Destination.LIBRARY }
-            ui.waitUntil(12_000L) { ui.activity.hasWindowFocus() &&
+            waitForFrame("library") { ui.activity.hasWindowFocus() &&
                 ui.onAllNodesWithTag("library-list").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("library-service-health").assertIsDisplayed()
             ui.onNodeWithTag("library-video-subscriptions").assertIsDisplayed()
@@ -454,38 +462,48 @@ class GalleryTest {
             ui.onNodeWithText("唱片封面").assertIsDisplayed()
             frame("widgets-live")
             scene(-5)
-            ui.waitUntil(12_000) { ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("discovery") { ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("brief-name").assertTextContains("GitHub 仓库发现").assertIsDisplayed()
             ui.onNodeWithTag("brief-all-head").assertTextContains("全部原刊 17 项", substring = true).assertIsDisplayed()
             ui.onNodeWithTag("brief-title-0").assertTextContains("paperkite/LeafPress", substring = true).assertIsDisplayed()
             frame("discovery")
             scene(-6)
-            ui.waitUntil(12_000) { ui.onAllNodesWithTag("cloud-heart").fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("heart") { ui.onAllNodesWithTag("cloud-heart").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("cloud-heart").assertTextContains("网易云收藏").performClick()
-            ui.waitUntil(12_000) { ui.onAllNodesWithText("银色电台").fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("favorite-first-row") { ui.onAllNodesWithText("银色电台").fetchSemanticsNodes().isNotEmpty() }
             ui.onNode(hasText("网易云收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed()
             ui.onNodeWithTag("cloud-tracks").assertIsDisplayed()
             frame("music-favorites")
             scene(0)
+            // The phone picker only lists local documents or complete offline copies.
+            // Use disposable FileProvider entries for metadata lookup, with no audio playback.
+            fun document(n: Int): String {
+                val entry = File(c.cacheDir, "install/preview-$n.txt").apply {
+                    parentFile!!.mkdirs()
+                    writeText("Offline preview metadata $n")
+                }
+                return androidx.core.content.FileProvider.getUriForFile(c, c.packageName + ".install", entry).toString()
+            }
             val demo = Track("123456789012345678901234", "潮汐信笺", "十二月的回声", "海边三重奏",
-                "本机", 245, "song", "", "", 0L, "")
+                "本机", 245, "song", "", "", 0L, "", document(1))
             runBlocking {
                 ListeningLibrary.register(c, listOf(demo,
-                    demo.copy(key = "8".repeat(24), source = "本机副本", duration = 244),
-                    demo.copy(key = "9".repeat(24), artist = "海边乐队")))
+                    demo.copy(key = "8".repeat(24), source = "本机副本", duration = 244, document = document(2)),
+                    demo.copy(key = "9".repeat(24), artist = "海边乐队", document = document(3))))
+                check(ListeningLibrary.entries(c, MusicView.ALL, demo.name).count { it.track.phoneAudio } == 3)
             }
             ui.runOnIdle {
                 LitzPlayer.publish(c, Deck(songs = listOf(demo), position = 91_000L, duration = 245_000L))
             }
             scene(-7)
             ui.onNodeWithTag("player-song-details").assertTextContains(demo.name).performClick()
-            ui.waitUntil(12_000) { ui.onAllNodesWithText("歌曲详情").fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("music-details") { ui.onAllNodesWithText("歌曲详情").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("写入位置", substring = true).assertDoesNotExist()
             frame("music-details")
             scene(0)
             scene(-7)
             ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
-            ui.waitUntil(12_000) { ui.onAllNodesWithText("可选版本  2").fetchSemanticsNodes().isNotEmpty() }
+            waitForFrame("music-candidates") { ui.onAllNodesWithText("可选版本  2").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("续播").assertIsDisplayed()
             ui.onNodeWithText("核对版本").assertIsDisplayed()
             frame("music-candidates")
