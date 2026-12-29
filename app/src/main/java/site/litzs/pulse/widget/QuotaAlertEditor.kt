@@ -26,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -34,18 +35,31 @@ import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 
+// Daily usage needs a first same-day sample and at least one later observation.
+private val Schedule.sparseForDaily get() = manual || fixed || minutes > 12 * 60
+private const val DAILY_HINT = "每天至少需两次读数"
+
 @Composable
 internal fun QuotaAlertEntry(onPlan: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val revision by QuotaAlerts.revision.collectAsStateWithLifecycle()
     val plans by RefreshPlan.changed.collectAsStateWithLifecycle()
-    val resumed = rememberAlertRevision()
+    var granted by remember { mutableIntStateOf(0) }
+    val resumed = rememberAlertRevision() + granted
     val rule = remember(app, plans) { RefreshPlan.QUOTA.clock(app) }
     val enabled = remember(app, revision, resumed) { QuotaAlerts.enabled(app) }
+    val dailyWarning by produceState<Boolean?>(false, enabled, rule, revision, resumed) {
+        value = if (!enabled || !rule.sparseForDaily) false else withContext(Dispatchers.IO) {
+            runCatching { QuotaAlerts.hasDaily(app) }.getOrNull()
+        }
+    }
     val status = when {
         !enabled -> "未开启"
+        rule.sparseForDaily && dailyWarning == true -> DAILY_HINT
+        rule.sparseForDaily && dailyWarning == null -> "读取失败"
         rule.manual -> "仅手动"
         QuotaAlerts.notificationBlock(app) != null -> "通知已关"
+        rule.sparseForDaily -> rule.caption()
         else -> "已开启"
     }
     var open by rememberSaveable { mutableStateOf(false) }
@@ -56,7 +70,7 @@ internal fun QuotaAlertEntry(onPlan: () -> Unit) {
     val binding by ServiceProfile.bindingRevision.collectAsStateWithLifecycle()
     val modules by Part.revision.collectAsStateWithLifecycle()
     key(binding, modules) {
-        QuotaAlertSheet(app, rule, onPlan, revision, resumed) { open = false }
+        QuotaAlertSheet(app, rule, onPlan, revision, resumed, onEnabled = { granted++ }) { open = false }
     }
 }
 
@@ -64,6 +78,8 @@ private data class QuotaEditorScope(
     val epoch: Long,
     val paired: Boolean,
     val document: String?,
+    val documentEpoch: Long,
+    val documentRows: Set<String>?,
     val generations: Map<String, Long>,
     val visible: Set<String>,
 )
@@ -77,6 +93,7 @@ private data class QuotaEdit(
     val account: QuotaAlertAccount,
     val restartTask: Boolean,
     val captureBaseline: Boolean,
+    val evaluateExisting: Boolean,
 )
 
 // Finish scheduling an explicit save even if the activity rotates during the write.
@@ -84,17 +101,24 @@ private suspend fun QuotaEdit.applyAndSchedule(app: Context) = withContext(NonCa
     val binding = ServiceProfile.bindingRevision.value
     val version = QuotaAlerts.saveAccount(app, account, restartTask)
     if (ServiceProfile.bindingRevision.value != binding || !Part.AI.enabled(app)) return@withContext false
-    try {
-        RefreshPlan.QUOTA.schedule(app, true)
-        if (QuotaAlerts.enabled(app)) {
-            // A pre-existing refresh may have sampled before the user started this meter.
-            if (captureBaseline) QuotaRefreshWorker.enqueueBaseline(app, account.key, version)
-            else if (!RefreshPlan.QUOTA.clock(app).manual) QuotaRefreshWorker.enqueue(app)
-        }
+    suspend fun attempt(action: suspend () -> Unit): Boolean = try {
+        action()
         true
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Exception) {
         false
     }
+    // The immediate read can still run even if WorkManager rejects its fallback.
+    val started = attempt {
+        if (QuotaAlerts.enabled(app)) {
+            if (captureBaseline) QuotaRefreshWorker.startBaseline(app, account.key, version)
+            else if (evaluateExisting) QuotaAlerts.evaluate(app)
+        }
+    }
+    // Always try to keep the next scheduled check for the other accounts on this phone.
+    val scheduled = attempt { RefreshPlan.QUOTA.schedule(app) }
+    started && scheduled
 }
 
 @Composable
@@ -104,6 +128,7 @@ private fun QuotaAlertSheet(
     onPlan: () -> Unit,
     revision: Int,
     resumed: Int,
+    onEnabled: () -> Unit,
     close: () -> Unit,
 ) {
     // Retire old accounts immediately on identity changes, but keep the draft on ordinary meter updates.
@@ -114,6 +139,7 @@ private fun QuotaAlertSheet(
                 QuotaEditorScope(
                     settings.fleetAuthEpoch, !settings.localOnly && settings.pairing != null,
                     settings.quotaDocument.takeIf(String::isNotBlank)?.let(::quotaDigest),
+                    settings.quotaDocumentEpoch, settings.quotaDocumentRows,
                     settings.quotaAlertGenerations, visible.map { it.id }.toSet(),
                 ),
                 visible, settings.quotaFailures,
@@ -132,6 +158,19 @@ private fun QuotaAlertSheet(
     var error by remember(owner) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
+    val blocked = remember(app, resumed) { QuotaAlerts.notificationBlock(app) != null }
+    // Retrying can change the persisted meter revision. Only entering, resuming or
+    // explicitly granting notifications should trigger this local-only operation.
+    LaunchedEffect(owner, resumed) {
+        if (owner?.paired != true || blocked || resumed == 0) return@LaunchedEffect
+        try {
+            QuotaAlerts.retryPending(app)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = "未能重试待发送的提醒"
+        }
+    }
     LaunchedEffect(source, sampleClock, today, revision, resumed, retry) {
         if (owner == null) return@LaunchedEffect
         failed = false
@@ -156,11 +195,21 @@ private fun QuotaAlertSheet(
         }
     }
     val snapshot = data
+    // A deferred worker may not run before the local timeout. Re-read once at the
+    // earliest deadline so an open sheet can offer a retry even without a new sample.
+    val deadline = snapshot?.accounts?.asSequence()
+        ?.filter { it.captureExpiresAt > 0L && it.needsBaseline }
+        ?.minOfOrNull { it.captureExpiresAt }
+    LaunchedEffect(owner, deadline) {
+        if (deadline == null) return@LaunchedEffect
+        delay(deadline * 1000L - System.currentTimeMillis())
+        retry++
+    }
     val account = snapshot?.accounts?.find { it.key == selected }
     LibrarySheet("AI 额度提醒", ::back, initiallyFull = true) {
         if (account != null) {
             key(account.key) {
-                QuotaAccountEditor(account, rule, onPlan, saving, error, ::back) { edit ->
+                QuotaAccountEditor(account, rule, onPlan, blocked, onEnabled, saving, error, ::back) { edit ->
                     if (saving) return@QuotaAccountEditor
                     saving = true
                     error = ""
@@ -190,7 +239,10 @@ private fun QuotaAlertSheet(
                 state = list, verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
-                item { QuotaDelivery(rule, onPlan) }
+                item {
+                    QuotaDelivery(rule, onPlan, onEnabled,
+                        daily = snapshot?.accounts?.any { it.daily != null } == true)
+                }
                 if (error.isNotEmpty()) item { Notice(error, true) }
                 if (failed) item {
                     OutlinedButton({ retry++ }, Modifier.fillMaxWidth()) { Text("读取失败，点按重试") }
@@ -218,24 +270,28 @@ private fun QuotaAlertSheet(
 }
 
 @Composable
-private fun QuotaDelivery(rule: Schedule, onPlan: () -> Unit) {
+private fun QuotaDelivery(rule: Schedule, onPlan: () -> Unit, onEnabled: () -> Unit, daily: Boolean) {
+    val warning = daily && rule.sparseForDaily
     PanelBox(color = Paper, pad = 12) {
         Row(
             Modifier.fillMaxWidth().testTag("quota-alert-plan")
-                .clickable(role = Role.Button, onClick = onPlan).heightIn(min = 50.dp),
+                .clickable(role = Role.Button, onClickLabel = "调整检查频率", onClick = onPlan)
+                .heightIn(min = 50.dp).padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Glyph(Mark.CLOCK, Tide, 20.dp)
             Column(Modifier.weight(1f)) {
-                Strong("自动检查")
+                Strong(if (warning) "调整检查频率" else "自动检查", lines = 2)
                 Strong(if (rule.manual) "已暂停 · 仅手动" else rule.caption(),
                     15, if (rule.manual) Copper else Tide, lines = 3)
+                if (warning) Strong(DAILY_HINT, 15, Copper,
+                    Modifier.testTag("quota-alert-daily-frequency"), lines = Int.MAX_VALUE)
             }
             Glyph(Mark.NEXT, Quiet, 16.dp)
         }
         HorizontalDivider(color = Line)
-        SystemNotificationRow(QUOTA_ALERT_CHANNEL, "AI 额度提醒")
+        SystemNotificationRow(QUOTA_ALERT_CHANNEL, "AI 额度提醒", onEnabled = onEnabled)
     }
 }
 
@@ -244,11 +300,12 @@ private fun QuotaAccountRow(account: QuotaAlertAccount, index: Int, edit: () -> 
     val configured = account.task != null || account.daily != null || account.low != null
     val editable = configured || account.windows.isNotEmpty()
     val detail = when {
-        !editable -> "暂无百分比额度"
+        account.windows.isEmpty() -> "暂无百分比额度"
+        !account.canMonitor -> "仅支持低余量提醒"
         !configured -> "设置提醒"
         (account.task != null || account.daily != null) && account.window !in account.windows ->
             "原额度周期不可用"
-        !account.fresh -> "等待读数更新"
+        !account.fresh && !account.needsBaseline -> "等待读数更新"
         account.task != null || account.daily != null -> quotaPeriod(account.window)
         else -> ""
     }
@@ -264,8 +321,9 @@ private fun QuotaAccountRow(account: QuotaAlertAccount, index: Int, edit: () -> 
             }
             if (editable) Glyph(Mark.NEXT, Tide, 18.dp)
         }
-        account.task?.let { QuotaProgress(it, account.taskUsed, account.taskDone) }
-        account.daily?.let { QuotaProgress(it, account.dailyUsed, account.dailyDone, daily = true) }
+        QuotaProgress(account, daily = false)
+        QuotaProgress(account, daily = true)
+        RetryBaseline(account)
         account.low?.let {
             Spacer(Modifier.height(8.dp))
             Strong("剩余 ≤ $it% 时提醒", 15, lines = 2)
@@ -273,18 +331,70 @@ private fun QuotaAccountRow(account: QuotaAlertAccount, index: Int, edit: () -> 
     }
 }
 
+private val QuotaAlertAccount.needsBaseline get() =
+    (task != null && !taskDone && taskUsed == null) ||
+        (daily != null && !dailyDone && dailyUsed == null)
+
 @Composable
-private fun QuotaProgress(goal: Int, used: Double?, done: Boolean, daily: Boolean = false) {
+private fun RetryBaseline(account: QuotaAlertAccount) {
+    if (!account.canMonitor || account.window !in account.windows ||
+        !account.needsBaseline || account.capturing ||
+        !account.captureFailed || account.captureVersion.isBlank()) return
+    val app = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var starting by remember(account.key, account.captureVersion) { mutableStateOf(false) }
+    var failed by remember(account.key, account.captureVersion) { mutableStateOf(false) }
+    TextButton(
+        onClick = {
+            if (!starting) {
+                starting = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            QuotaRefreshWorker.startBaseline(app, account.key, account.captureVersion)
+                        }
+                        failed = false
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                    } finally {
+                        starting = false
+                    }
+                }
+            }
+        },
+        enabled = !starting,
+        modifier = Modifier.testTag("quota-alert-baseline-retry"),
+    ) {
+        Glyph(Mark.REFRESH, Tide, 18.dp)
+        Spacer(Modifier.width(6.dp))
+        Text(if (failed) "读取失败，重试" else "重试获取起始读数")
+    }
+}
+
+@Composable
+private fun QuotaProgress(account: QuotaAlertAccount, daily: Boolean) {
+    val goal = (if (daily) account.daily else account.task) ?: return
+    val done = if (daily) account.dailyDone else account.taskDone
+    val used = if (daily) account.dailyUsed else account.taskUsed
     val label = if (daily) "今日" else "本次"
     val actual = used?.takeIf { it.isFinite() && it >= 0.0 }
     val text = if (actual == null) {
-        label + "目标 $goal%" + if (done) " · 已提醒" else " · 待获取起始读数"
+        label + "目标 $goal% · " + when {
+            done -> "已提醒"
+            !account.canMonitor -> "无法自动读取"
+            account.capturing -> "正在获取起始读数"
+            account.captureFailed -> "读取失败，待重试"
+            else -> "等待读数"
+        }
     } else {
         val reached = actual + 1e-9 >= goal
         val amount = quotaPercent(actual).let { if (!reached && it == "$goal%") "< $it" else it }
         label + "已用 $amount / $goal%" + when {
             done -> " · 已提醒"
             reached -> " · 达标待通知"
+            actual == 0.0 && account.fresh && account.canMonitor -> " · 已就绪"
             else -> ""
         }
     }
@@ -304,6 +414,8 @@ private fun ColumnScope.QuotaAccountEditor(
     account: QuotaAlertAccount,
     rule: Schedule,
     onPlan: () -> Unit,
+    blocked: Boolean,
+    onEnabled: () -> Unit,
     saving: Boolean,
     error: String,
     cancel: () -> Unit,
@@ -325,18 +437,17 @@ private fun ColumnScope.QuotaAccountEditor(
     val newTask = task != null && (restart || changedWindow || account.task != next.task)
     val newDay = daily != null && (changedWindow || account.daily == null)
     val available = account.windows.isNotEmpty()
+    val monitor = available && account.canMonitor
     val problem = when {
         originalVersion != account.editVersion -> "设置已更改，请重新打开账号"
         !valid -> "请输入 1 至 100 的百分比"
+        (newTask || newDay) && !account.canMonitor -> "当前账号仅支持低余量提醒"
         (newTask || newDay) && window !in account.windows -> "请选择可用的额度周期"
         low != null && account.low != next.low && !available -> "当前账号没有百分比额度"
         else -> ""
     }
     val changed = newTask || newDay || account.task != next.task ||
         account.daily != next.daily || account.low != next.low
-    val app = LocalContext.current.applicationContext
-    val resumed = rememberAlertRevision()
-    val blocked = remember(app, resumed) { QuotaAlerts.notificationBlock(app) != null }
     if (saving) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         return
@@ -347,9 +458,10 @@ private fun ColumnScope.QuotaAccountEditor(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Strong(account.name, 21, Navy, lines = 4)
-        if (rule.manual || blocked) QuotaDelivery(rule, onPlan)
+        if (rule.manual || blocked || (daily != null && rule.sparseForDaily))
+            QuotaDelivery(rule, onPlan, onEnabled, daily != null)
         if (!available) Strong("暂无百分比额度", 15, Copper)
-        if (usesWindow && available) {
+        if (usesWindow && monitor) {
             if (account.windows.size == 1 && window in account.windows) {
                 Strong(quotaPeriod(window), 16, Tide, lines = 3)
             } else {
@@ -359,15 +471,15 @@ private fun ColumnScope.QuotaAccountEditor(
                 }
             }
         }
-        if (available || account.task != null) {
+        if (monitor || account.task != null) {
             QuotaThreshold("本次用量 · 提醒一次", "用掉", "quota-alert-task", task,
-                account.task ?: 5, available) {
+                account.task ?: 5, monitor) {
                 task = it
                 if (it == null) restart = false
             }
             if (account.task != null && account.task == next.task && !changedWindow) {
-                QuotaProgress(account.task, account.taskUsed, account.taskDone)
-                if (window in account.windows) {
+                QuotaProgress(account, daily = false)
+                if (monitor && window in account.windows) {
                     FilterChip(
                         selected = restart, onClick = { restart = !restart },
                         label = { Text(if (restart) "取消重新计量" else "从现在重新开始") },
@@ -376,15 +488,16 @@ private fun ColumnScope.QuotaAccountEditor(
                 }
             }
         }
-        if (available || account.daily != null) {
+        if (monitor || account.daily != null) {
             HorizontalDivider(color = Line)
             QuotaThreshold("每日用量 · 每天一次", "每天用掉", "quota-alert-daily", daily,
-                account.daily ?: 5, available) { daily = it }
+                account.daily ?: 5, monitor) { daily = it }
             if (account.daily != null && account.daily == next.daily && !changedWindow)
-                QuotaProgress(account.daily, account.dailyUsed, account.dailyDone, daily = true)
+                QuotaProgress(account, daily = true)
         }
+        if (!changed) RetryBaseline(account)
         if (available || account.low != null) {
-            HorizontalDivider(color = Line)
+            if (monitor || usesWindow) HorizontalDivider(color = Line)
             QuotaThreshold("低余量 · 任一周期", "剩余 ≤", "quota-alert-threshold", low,
                 account.low ?: QUOTA_ALERT_DEFAULT_THRESHOLD, available) { low = it }
         }
@@ -396,7 +509,14 @@ private fun ColumnScope.QuotaAccountEditor(
     ) {
         OutlinedButton(cancel, Modifier.heightIn(min = 48.dp)) { Text("取消") }
         Button(
-            { save(QuotaEdit(next, restartTask = restart && next.task != null, captureBaseline = newTask || newDay)) },
+            {
+                save(QuotaEdit(
+                    account = next, restartTask = restart && next.task != null,
+                    captureBaseline = newTask || newDay,
+                    evaluateExisting = (next.low != null && next.low != account.low) ||
+                        (next.daily != null && next.daily != account.daily),
+                ))
+            },
             Modifier.weight(1f).heightIn(min = 48.dp).testTag("quota-alert-save"),
             enabled = changed && problem.isBlank(),
         ) {
