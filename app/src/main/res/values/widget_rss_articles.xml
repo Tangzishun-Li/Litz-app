@@ -1,3 +1,5 @@
 <resources>
-    <string name="widget_reader_card_description">最新文章统计和可选标题，点按打开当前账号的 RSS 阅读</string>
+    <string name="widget_reader_card_title">最新文章</string>
+    <string name="widget_reader_card_description">查看 RSS 文章，按需显示标题和摘要</string>
+    <string name="widget_reader_card_refresh">刷新文章</string>
 </resources>

@@ -1809,13 +1809,15 @@ class RssWorkflowTest {
                 .apply(compactCtx, android.widget.FrameLayout(compactCtx)) as android.view.ViewGroup
             val compactTitle = compactRoot.findViewById<android.widget.TextView>(
                 site.litzs.pulse.R.id.inbox_title)
-            assertEquals(ReaderCards.content(c, 150).first, compactTitle.text.toString())
+            assertEquals(source.story.title, compactTitle.text.toString())
             assertEquals(1, compactTitle.maxLines)
             assertEquals(android.view.View.VISIBLE, compactTitle.visibility)
+            assertTrue(compactRoot.hasOnClickListeners())
             val compactLines = compactRoot.findViewById<android.widget.TextView>(
                 site.litzs.pulse.R.id.inbox_lines)
-            assertEquals(android.view.View.VISIBLE, compactLines.visibility)
-            assertTrue(compactLines.text.contains(source.story.title))
+            assertEquals(android.view.View.GONE, compactLines.visibility)
+            assertTrue(compactLines.text.isEmpty())
+            assertTrue(compactRoot.contentDescription?.contains(source.story.title) == true)
             val prefs = c.getSharedPreferences("rss-reader-clock", 0)
             ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30))
             assertEquals(30, prefs.getInt("minutes." + source.account, -1))
@@ -4989,7 +4991,35 @@ class RssWorkflowTest {
             val fiveTokens = five.map { it.token }
             publish(rows)
             assertEquals(fiveTokens, ReaderCards.currentLines(c).map { it.token })
+            assertTrue("old title-only grants cannot reveal the body", five.all { it.excerpt.isEmpty() })
+            assertFalse(glance.getString("display_v2", "")!!.contains("合成摘要"))
 
+            glance.edit().putBoolean("excerpts.$who", true).apply()
+            publish(rows)
+            val withBody = ReaderCards.currentLines(c)
+            assertTrue(withBody.all { it.excerpt == "合成摘要" })
+            val first = withBody.first()
+            val preview = ReaderCards.preview(c, 320, 140).apply(c, android.widget.FrameLayout(c))
+            val body = preview.findViewById<TextView>(R.id.inbox_row_excerpt)
+            assertEquals(View.VISIBLE, body.visibility)
+            assertEquals("合成摘要", body.text.toString())
+            assertTrue(preview.findViewById<View>(R.id.inbox_row).hasOnClickListeners())
+            assertTrue(preview.findViewById<View>(R.id.inbox_refresh).hasOnClickListeners())
+            publish(rows, directory.fetchedAt + 60)
+            assertEquals(first.token, ReaderCards.currentLines(c).first().token)
+
+            val changed = rows[0].copy(entry = rows[0].entry.copy(
+                summary = rows[0].entry.title + " Community Unconfirmed 新的合成节选",
+            ))
+            publish(listOf(changed) + rows.drop(1))
+            assertEquals("新的合成节选", ReaderCards.currentLines(c).first().excerpt)
+            assertNull(ReaderCards.claimTarget(c, first.token))
+            glance.edit().putBoolean("excerpts.$who", false).apply()
+            publish(rows)
+            assertTrue(ReaderCards.currentLines(c).all { it.excerpt.isEmpty() })
+            assertFalse(glance.getString("display_v2", "")!!.contains("合成摘要"))
+            assertFalse(glance.getString("display_v2", "")!!.contains("新的合成节选"))
+            glance.edit().putBoolean("excerpts.$who", true).apply()
             glance.edit().putInt("limit.$who", 15).apply()
             publish(rows)
             val fifteen = ReaderCards.currentLines(c)
@@ -5015,6 +5045,7 @@ class RssWorkflowTest {
             val rendered = intent.toUri(Intent.URI_INTENT_SCHEME)
             assertFalse(rendered.contains("new-" + rows[0].entry.id))
             assertFalse(rendered.contains(rows[0].entry.title))
+            assertFalse(rendered.contains(rows[0].entry.summary))
             assertFalse(rendered.contains(who))
             assertEquals(after[0].token, ReaderCards.consumeArticle(intent))
             assertNull(ReaderCards.consumeArticle(intent))
@@ -5024,8 +5055,10 @@ class RssWorkflowTest {
             assertTrue(ReaderCards.currentLines(c).isEmpty())
             assertEquals("打开最新文章", ReaderCards.sample(c).message)
             assertNull(ReaderCards.claimTarget(c, after[0].token))
+            assertFalse(glance.getString("display_v2", "")!!.contains("合成摘要"))
             val privacyView = ReaderCards.preview(c, 320, 140)
                 .apply(c, android.widget.FrameLayout(c)) as android.view.ViewGroup
+            assertNull(privacyView.findViewById<View>(R.id.inbox_row_excerpt))
             assertEquals("打开最新文章",
                 privacyView.findViewById<android.widget.TextView>(R.id.inbox_message).text.toString())
 

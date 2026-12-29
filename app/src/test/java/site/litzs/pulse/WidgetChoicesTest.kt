@@ -8,6 +8,7 @@ import site.litzs.pulse.data.Track
 import site.litzs.pulse.rss.ReaderCardLine
 import site.litzs.pulse.rss.readerRowMeta
 import site.litzs.pulse.rss.readerCardPlan
+import site.litzs.pulse.rss.readerCardExcerpt
 import site.litzs.pulse.widget.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,60 +58,89 @@ class WidgetChoicesTest {
     }
 
     @Test
-    fun readerCardKeepsCountAtMinimumAndDropsLinesForLargeText() {
-        val compact = readerCardPlan(132, 72, 1f)
-        assertTrue(compact.compact)
-        assertEquals(14f, compact.titleSizeSp, 0f)
-        assertEquals(1, compact.titleMaxLines)
-        assertEquals(1, compact.bodyMaxLines)
-        assertTrue(compact.showBody)
-        assertFalse(compact.showMeta)
-
+    fun articleCardReservesRoomForBodyAndWrapsHeadlinesWithoutShrinkingText() {
+        for (compact in listOf(readerCardPlan(110, 60, 1f), readerCardPlan(132, 72, 1f))) {
+            assertTrue(compact.compact)
+            assertEquals(16f, compact.titleSizeSp, 0f)
+            assertEquals(14f, compact.bodySizeSp, 0f)
+            assertEquals(1, compact.titleMaxLines)
+            assertEquals(1, compact.bodyMaxLines)
+            assertEquals(1, compact.visibleRows)
+            assertFalse(compact.showMeta)
+            assertFalse(compact.showCount)
+        }
         val normal = readerCardPlan(320, 140, 1f)
         assertFalse(normal.compact)
-        assertEquals(17f, normal.titleSizeSp, 0f)
-        assertEquals(3, normal.bodyMaxLines)
+        assertEquals(18f, normal.titleSizeSp, 0f)
+        assertEquals(15f, normal.bodySizeSp, 0f)
+        assertEquals(2, normal.titleMaxLines)
+        assertEquals(2, normal.bodyMaxLines)
+        assertEquals(3, normal.excerptLines("灯塔重新点亮"))
+        assertEquals(2, normal.excerptLines("一座百年灯塔在潮水退去的清晨重新点亮"))
+        assertEquals(1, normal.visibleRows)
         assertTrue(normal.showMeta)
+        assertTrue(normal.showCount)
 
         val large = readerCardPlan(132, 72, 1.7f)
         assertTrue(large.compact)
-        assertEquals(1, large.bodyMaxLines)
-        assertTrue(large.showBody)
-        assertEquals(10.5f, large.bodySizeSp, 0f)
+        assertEquals(1, large.titleMaxLines)
+        assertEquals(0, large.bodyMaxLines)
+        assertEquals(16f, large.titleSizeSp, 0f)
         assertFalse(large.showMeta)
 
         val tallNarrow = readerCardPlan(132, 140, 1f)
         assertTrue(tallNarrow.compact)
+        assertEquals(3, tallNarrow.titleMaxLines)
         assertEquals(2, tallNarrow.bodyMaxLines)
         assertTrue(tallNarrow.showMeta)
 
         val largeCard = readerCardPlan(365, 180, 1f, hasMeta = true)
         assertFalse(largeCard.compact)
-        assertTrue("large normal card must fit at least four single-line rows",
-            largeCard.bodyMaxLines >= 4)
+        assertEquals(3, largeCard.titleMaxLines)
+        assertEquals(2, largeCard.bodyMaxLines)
         assertTrue(largeCard.showMeta)
+        assertEquals(2, readerCardPlan(320, 280, 1f).visibleRows)
 
         val normalLargeFont = readerCardPlan(320, 140, 1.7f, hasMeta = true)
         assertFalse(normalLargeFont.compact)
-        assertTrue("large font keeps at least one complete readable row",
-            normalLargeFont.bodyMaxLines >= 1)
-        assertFalse("large font prioritizes title width over right-side meta",
-            normalLargeFont.showMeta)
-        assertTrue(normalLargeFont.rowTitleSizeSp > 14f)
+        assertEquals(1, normalLargeFont.titleMaxLines)
+        assertEquals(1, normalLargeFont.bodyMaxLines)
+        assertTrue(normalLargeFont.showMeta)
+        assertFalse(normalLargeFont.showCount)
+        assertEquals(normal.titleSizeSp, normalLargeFont.titleSizeSp, 0f)
 
-        val wideMeta = readerCardPlan(320, 140, 1f, hasMeta = true)
-        assertTrue(wideMeta.showMeta)
-        assertEquals(3, wideMeta.bodyMaxLines)
-        assertTrue(readerCardPlan(240, 110, 1f, hasMeta = true).showMeta)
-        assertFalse(readerCardPlan(230, 110, 1f, hasMeta = true).showMeta)
-        assertEquals(
-            "河岸观察 · 时间未知",
-            readerRowMeta(ReaderCardLine("标题 A", "河岸观察", true)),
-        )
-        assertEquals(
-            "山海摄影 · 时间未知",
-            readerRowMeta(ReaderCardLine("标题 B", "山海摄影", false)),
-        )
+        val titleOnly = readerCardPlan(320, 140, 1f, hasExcerpt = false)
+        assertEquals(3, titleOnly.titleMaxLines)
+        assertEquals(0, titleOnly.bodyMaxLines)
+        val narrow = readerCardPlan(240, 110, 1f, hasMeta = true)
+        assertTrue(narrow.showMeta)
+        assertEquals(2, narrow.titleMaxLines)
+        assertEquals(1, narrow.bodyMaxLines)
+        assertTrue(readerCardPlan(230, 110, 1f, hasMeta = true).showMeta)
+        assertFalse(readerCardPlan(320, 140, 1f, hasMeta = false).showMeta)
+        assertEquals("河岸观察", readerRowMeta(ReaderCardLine("标题 A", "河岸观察", true)))
+        assertEquals("山海摄影", readerRowMeta(ReaderCardLine("标题 B", "山海摄影", false)))
+        assertEquals("", readerRowMeta(ReaderCardLine("旧文章")))
+    }
+
+    @Test
+    fun articleExcerptRemovesRepeatedHeadingsAndKeepsTheFirstRealParagraph() {
+        val body = "潮汐观测站在清晨记录到新的变化。"
+        val source = "海岸周刊"
+        val title = "观测速报"
+        assertEquals(body, readerCardExcerpt(
+            "$title  $source · Community / Unconfirmed · 摘要：$body", title, source,
+        ))
+        assertEquals(body, readerCardExcerpt(
+            "<h2>$title</h2><p>Community</p><p>Unconfirmed</p><p>$body</p>", title, source,
+        ))
+        assertEquals("", readerCardExcerpt("$source · $title · Community Unconfirmed", title, source))
+        assertEquals("Community gardens", readerCardExcerpt("Community gardens", title, source))
+        assertEquals("Unconfirmed reports", readerCardExcerpt("Unconfirmed reports", title, source))
+        assertEquals("Summary of findings", readerCardExcerpt("Summary of findings", title, source))
+        assertEquals(body, readerCardExcerpt("[Community][Unconfirmed] $body", title, source))
+        assertEquals("$body $title", readerCardExcerpt("$body $title", title, source))
+        assertEquals("甲".repeat(239), readerCardExcerpt("甲".repeat(239) + "🌿", title, source))
     }
 
     @Test

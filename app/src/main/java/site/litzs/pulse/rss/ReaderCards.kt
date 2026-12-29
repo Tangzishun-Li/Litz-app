@@ -31,7 +31,7 @@ import site.litzs.pulse.widget.WidgetListChanges
 internal data class ReaderFace(
     val enabled: Boolean = false, val mode: ViewMode = ViewMode.Unread,
     val source: Long? = null, val kind: Kind? = null, val titles: Boolean = false,
-    val folder: Long? = null, val limit: Int = 5,
+    val folder: Long? = null, val limit: Int = 5, val excerpts: Boolean = false,
 ) {
     val rowLimit: Int get() = if (limit >= 15) 15 else 5
     fun visible(shelf: ReaderShelf): List<Story> =
@@ -42,71 +42,73 @@ internal data class ReaderCardPlan(
     val compact: Boolean,
     val titleSizeSp: Float,
     val bodySizeSp: Float,
+    val metaSizeSp: Float,
     val titleMaxLines: Int,
     val bodyMaxLines: Int,
     val showMeta: Boolean,
-    val rowTitleSizeSp: Float = bodySizeSp,
-    val rowMetaSizeSp: Float = (bodySizeSp - 2.5f).coerceAtLeast(9f),
-    val syncSizeSp: Float = 10f,
+    val visibleRows: Int,
+    val showCount: Boolean,
+    val shortTitleLength: Int,
 ) {
-    val showBody: Boolean get() = bodyMaxLines > 0
+    // A short title can give all its unused lines to the excerpt. Reserve extra width for bold faces.
+    fun excerptLines(title: String): Int =
+        if (bodyMaxLines > 0 && title.length <= shortTitleLength)
+            (bodyMaxLines + titleMaxLines - 1).coerceAtMost(8)
+        else bodyMaxLines
 }
 
-/** Count stays legible first; standard/large cards scroll rows, compact keeps count + title. */
+/** Budget whole lines for each static article. The live list uses the same typography. */
 internal fun readerCardPlan(
     widthDp: Int,
     heightDp: Int,
     fontScale: Float,
-    hasMeta: Boolean = false,
+    hasMeta: Boolean = true,
+    hasExcerpt: Boolean = true,
 ): ReaderCardPlan {
     val scale = fontScale.coerceIn(1f, 2f)
     val compact = widthDp < 190 || heightDp < 86
-    if (compact) {
-        val count = if (scale >= 1.6f) 12.5f else 14f
-        val title = if (scale >= 1.6f) 10.5f else 12.5f
-        val titleLines = if (scale >= 1.6f) 1 else if (heightDp >= 96) 2 else 1
-        return ReaderCardPlan(
-            compact = true,
-            titleSizeSp = count,
-            bodySizeSp = title,
-            titleMaxLines = 1,
-            bodyMaxLines = titleLines,
-            showMeta = heightDp >= 92 && scale < 1.5f,
-            rowTitleSizeSp = title,
-            rowMetaSizeSp = (title - 2f).coerceAtLeast(8.5f),
-            syncSizeSp = (title - 1.5f).coerceAtLeast(8.5f),
-        )
+    val large = !compact && widthDp >= 350 && heightDp >= 160
+    val title = when {
+        compact -> 16f
+        large -> 19f
+        widthDp < 260 -> 17f
+        else -> 18f
     }
-    val count = if (widthDp >= 280 && heightDp >= 150) 19f else 17f
-    val row = if (scale >= 1.45f) 15f else 14f
-    val sync = if (scale >= 1.45f) 10.5f else 10f
-    // Each row is one compact horizontal line: title keeps the primary width and
-    // source/time shares the right side. Size from measured CJK line boxes plus
-    // the 1dp top/bottom row padding, keeping a 2dp safety gap so static previews
-    // never leave a half-clipped last row.
-    val headerDp = 23f + (count + sync) * 1.46f * scale
-    val firstRowDp = (row + 1f) * 1.46f * scale + 2f
-    val otherRowDp = row * 1.46f * scale + 2f
-    val usableDp = heightDp - headerDp - 2f
-    var fitted = 0
-    var used = 0f
-    while (fitted < 5) {
-        val next = if (fitted == 0) firstRowDp else otherRowDp
-        if (used + next > usableDp) break
-        used += next
-        fitted++
+    val body = when {
+        compact -> 14f
+        large -> 16f
+        else -> 15f
     }
-    val previewRows = fitted.coerceAtLeast(1)
+    val meta = if (compact) 12f else 13f
+    // Leave room for CJK glyphs, outer insets, row padding and the two inter-line gaps.
+    fun line(sp: Float) = kotlin.math.ceil(sp * scale * 1.4f).toInt()
+    val minRow = if (hasExcerpt) 132 else 94
+    val rows = if (compact) 1 else ((heightDp - 8) / (minRow * scale)).toInt().coerceIn(1, 5)
+    val height = if (compact) heightDp - 14 else (heightDp - 8) / rows - 14
+    val contentWidth = (widthDp - if (compact) 18 else 69).coerceAtLeast(0)
+    var left = height - line(title)
+    var titleLines = 1
+    var bodyLines = if (hasExcerpt && left >= line(body)) 1 else 0
+    left -= bodyLines * line(body)
+    val showMeta = hasMeta && left >= line(meta) && (!compact || heightDp >= 96)
+    if (showMeta) left -= line(meta)
+    if (left >= line(title)) {
+        titleLines++
+        left -= line(title)
+    }
+    if (bodyLines == 1 && left >= line(body)) {
+        bodyLines++
+        left -= line(body)
+    }
+    if (left >= line(title)) {
+        titleLines++
+        left -= line(title)
+    }
+    if (hasExcerpt) bodyLines = (bodyLines + left.coerceAtLeast(0) / line(body)).coerceAtMost(8)
     return ReaderCardPlan(
-        compact = false,
-        titleSizeSp = count,
-        bodySizeSp = row,
-        titleMaxLines = 1,
-        bodyMaxLines = previewRows,
-        showMeta = scale < 1.45f && widthDp >= 240,
-        rowTitleSizeSp = row,
-        rowMetaSizeSp = (row - 2.5f).coerceAtLeast(9f),
-        syncSizeSp = sync,
+        compact, title, body, meta, titleLines, bodyLines, showMeta, rows,
+        showCount = !compact && heightDp >= 104 && scale < 1.45f,
+        shortTitleLength = (contentWidth / (title * scale * 1.15f)).toInt(),
     )
 }
 
@@ -117,7 +119,10 @@ internal data class ReaderCardLine(
     val published: Long = 0L,
     val token: String = "",
     val id: String = "",
-)
+    val excerpt: String = "",
+) {
+    override fun toString() = "ReaderCardLine(private)"
+}
 
 internal data class ReaderSample(
     val title: String,
@@ -138,9 +143,9 @@ internal data class ReaderScrollRow(
 )
 
 internal fun readerRowMeta(line: ReaderCardLine): String {
-    val source = line.source.replace(Regex("\\s+"), " ").trim().take(24)
-    val time = if (line.published > 0L) minuteTime(line.published) else "时间未知"
-    return if (source.isBlank()) time else source + " · " + time
+    val source = line.source.replace(Regex("\\s+"), " ").trim()
+    val time = if (line.published > 0L) minuteTime(line.published) else ""
+    return listOf(source, time).filter { it.isNotBlank() }.joinToString(" · ")
 }
 
 internal object ReaderCards {
@@ -222,7 +227,8 @@ internal object ReaderCards {
             ViewMode.entries.find { it.name == p.getString("mode." + account, null) } ?: ViewMode.Unread,
             p.getLong("feed." + account, 0).takeIf { it > 0 }, Kind.parse(p.getString("kind." + account, null)),
             p.getBoolean("titles." + account, false), p.getLong("folder." + account, -1).takeIf { it >= 0 },
-            p.getInt("limit." + account, 5).takeIf { it == 15 } ?: 5)
+            p.getInt("limit." + account, 5).takeIf { it == 15 } ?: 5,
+            p.getBoolean("excerpts." + account, false))
     }
 
     fun save(c: Context, session: ReaderSession, face: ReaderFace) = synchronized(RssRequests) {
@@ -232,6 +238,7 @@ internal object ReaderCards {
             .putString("mode." + who, face.mode.name).putLong("feed." + who, face.source ?: 0)
             .putLong("folder." + who, face.folder ?: -1)
             .putString("kind." + who, face.kind?.code).putBoolean("titles." + who, face.titles)
+            .putBoolean("excerpts." + who, face.titles && face.excerpts)
             .putInt("limit." + who, face.rowLimit).apply()
         if (face.enabled) publish(c, who, session.shelf.value) else clear(c)
     }
@@ -267,6 +274,7 @@ internal object ReaderCards {
             val items = choice.visible(shelf)
             val shown = if (choice.titles) items.take(choice.rowLimit) else emptyList()
             val scope = when {
+                !choice.titles -> ""
                 choice.source != null -> shelf.directory.feeds.find { it.id == choice.source }?.title?.take(28) ?: "单源"
                 choice.folder != null -> shelf.directory.categories.find { it.id == choice.folder }?.title?.take(28) ?: "分类"
                 choice.kind != null -> choice.kind.label
@@ -278,17 +286,18 @@ internal object ReaderCards {
             val title = modeTitle + " " + items.size
             val syncedAt = if (authoritativeSync) shelf.directory.fetchedAt.coerceAtLeast(0L)
                 else shelf.directory.fetchedAt.takeIf { it > 0L } ?: p.getLong("syncedAt", 0L)
-            val sigRows = shown.joinToString("\u001f") {
+            val lines = shown.map { it.readerCardLine(choice.excerpts) }
+            val sigRows = shown.zip(lines).joinToString("\u001f") { (story, line) ->
                 listOf(
-                    it.entry.id, it.entry.title, it.source, it.entry.published,
-                    it.entry.unread, it.entry.starred, it.section?.code, it.marker?.name,
+                    story.entry.id, story.entry.title, story.source, story.entry.published,
+                    story.entry.unread, story.entry.starred, story.section?.code, story.marker?.name, line.excerpt,
                 ).joinToString("\u001e")
             }
             // Freshness time is intentionally outside the content signature. A successful
             // sync with identical rows must keep its targets and list scroll position.
             val signature = digest(
                 listOf(who, title, scope, choice.enabled, choice.titles, choice.mode,
-                    choice.source, choice.folder, choice.kind, choice.rowLimit, sigRows).joinToString("\u001d"),
+                    choice.source, choice.folder, choice.kind, choice.rowLimit, choice.excerpts, sigRows).joinToString("\u001d"),
             )
             if (who == p.getString("account", null) && signature == p.getString("signature", null) &&
                 p.contains("display_v2") && p.contains("targets")) {
@@ -301,19 +310,19 @@ internal object ReaderCards {
             val display = JSONArray()
             val details = JSONArray()
             val targets = JSONObject()
-            for (row in shown) {
-                val name = row.entry.title.replace(Regex("\\s+"), " ").take(80)
+            for (line in lines) {
                 val token = UUID.randomUUID().toString().replace("-", "").take(24)
-                display.put(name)
+                display.put(line.title)
                 details.put(
-                    JSONObject().put("title", name)
-                        .put("source", row.source.replace(Regex("\\s+"), " ").trim().take(32))
-                        .put("published", row.entry.published)
-                        .put("unread", row.entry.unread)
-                        .put("id", row.entry.id)
-                        .put("token", token),
+                    JSONObject().put("title", line.title)
+                        .put("source", line.source)
+                        .put("published", line.published)
+                        .put("unread", line.unread)
+                        .put("id", line.id)
+                        .put("token", token)
+                        .apply { if (line.excerpt.isNotBlank()) put("excerpt", line.excerpt) },
                 )
-                targets.put(token, JSONObject().put("account", who).put("id", row.entry.id))
+                targets.put(token, JSONObject().put("account", who).put("id", line.id))
             }
             p.edit().putString("account", who).putInt("count", items.size)
                 .putString("display", display.toString())
@@ -348,8 +357,9 @@ internal object ReaderCards {
         target.optString("id").takeIf { it.isNotBlank() }
     }
 
-    private fun linesFrom(p: SharedPreferences, limit: Int, titles: Boolean): List<ReaderCardLine> {
-        if (!titles) return emptyList()
+    private fun linesFrom(p: SharedPreferences, choice: ReaderFace): List<ReaderCardLine> {
+        if (!choice.titles) return emptyList()
+        val limit = choice.rowLimit
         val detailed = p.getString("display_v2", "").orEmpty().let { raw ->
             raw.takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
         }
@@ -364,6 +374,7 @@ internal object ReaderCards {
                     row.optLong("published", 0L),
                     row.optString("token"),
                     row.optString("id"),
+                    if (choice.excerpts) row.optString("excerpt") else "",
                 )
             }
         }
@@ -373,7 +384,9 @@ internal object ReaderCards {
         return List(minOf(legacy.length(), limit)) { ReaderCardLine(legacy.optString(it)) }
     }
 
-    internal fun sample(c: Context): ReaderSample {
+    internal fun sample(c: Context): ReaderSample = synchronized(RssRequests) { snapshot(c) }
+
+    private fun snapshot(c: Context): ReaderSample {
         if (!Part.READ_YOU.enabled(c)) {
             return ReaderSample("RSS 已停用", "", "", "资料已保留", emptyList(), 0L, false, false, false)
         }
@@ -390,7 +403,7 @@ internal object ReaderCards {
         val title = p.getString("title", null) ?: (when (choice.mode) {
             ViewMode.Unread -> "未读"; ViewMode.All -> "全部"; ViewMode.Stars -> "星标"; ViewMode.Marked -> "标记"
         } + " " + count)
-        val rawScope = p.getString("scope", "").orEmpty()
+        val rawScope = if (choice.titles) p.getString("scope", "").orEmpty() else ""
         val scope = if (choice.source == null) rawScope else BriefSource.displayTitle(rawScope)
         val syncedAt = p.getLong("syncedAt", 0L)
         val plan = ReaderSchedule.plan(c, who)
@@ -401,7 +414,7 @@ internal object ReaderCards {
         }
         val syncLabel = syncMode + " · " +
             (if (syncedAt > 0L) "上次同步 " + minuteTime(syncedAt) else "尚未同步")
-        val lines = linesFrom(p, choice.rowLimit, choice.titles)
+        val lines = linesFrom(p, choice)
         val message = when {
             count == 0 -> "暂时没有匹配的文章"
             !choice.titles -> "打开最新文章"
@@ -419,57 +432,69 @@ internal object ReaderCards {
 
     internal fun currentLines(c: Context): List<ReaderCardLine> = sample(c).lines
 
+    private fun ReaderSample.plan(c: Context, width: Int, height: Int) =
+        readerCardPlan(width, height, c.resources.configuration.fontScale,
+            hasMeta = lines.any { it.source.isNotBlank() || it.published > 0L },
+            hasExcerpt = lines.any { it.excerpt.isNotBlank() })
+
     internal fun scrollable(c: Context, width: Int, height: Int): Boolean {
         val status = sample(c)
-        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale, status.lines.any { it.unread != null })
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !plan.compact && status.lines.isNotEmpty()
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && status.lines.isNotEmpty() &&
+            !status.plan(c, width, height).compact
     }
 
     /** Test hook for scrolling the same independent rows used by the API 31 collection. */
     internal fun scrollRowsForTest(c: Context, width: Int, height: Int): List<ReaderScrollRow>? {
-        if (!scrollable(c, width, height)) return null
         val status = sample(c)
-        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale,
-            status.lines.any { it.unread != null })
+        val plan = status.plan(c, width, height)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || plan.compact || status.lines.isEmpty()) return null
         return status.lines.mapIndexed { i, line ->
-            val id = ((line.id.ifBlank { line.title }).hashCode().toLong() * 31L + i) and 0x7fffffffL
-            ReaderScrollRow(id, line, rowView(c, line, i == 0, plan, collection = true))
+            ReaderScrollRow(line.stableId(i), line, rowView(c, line, plan, collection = true))
         }
     }
+
+    private fun ReaderCardLine.stableId(index: Int): Long =
+        ((id.ifBlank { title }).hashCode().toLong() * 31L + index) and 0x7fffffffL
+
+    private fun RemoteViews.textBlock(id: Int, text: String, sizeSp: Float, lines: Int) {
+        setTextViewText(id, text)
+        setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        setInt(id, "setMaxLines", lines.coerceAtLeast(1))
+        setViewVisibility(id, if (text.isNotBlank() && lines > 0) View.VISIBLE else View.GONE)
+    }
+
+    private fun RemoteViews.article(line: ReaderCardLine, plan: ReaderCardPlan) {
+        val meta = readerRowMeta(line)
+        val titleId = if (plan.compact) R.id.inbox_title else R.id.inbox_row_title
+        val bodyId = if (plan.compact) R.id.inbox_lines else R.id.inbox_row_excerpt
+        val sourceId = if (plan.compact) R.id.inbox_meta else R.id.inbox_row_meta
+        val extra = if (line.excerpt.isBlank()) (plan.bodyMaxLines * plan.bodySizeSp / plan.titleSizeSp).toInt() else 0
+        textBlock(titleId, line.title, plan.titleSizeSp, (plan.titleMaxLines + extra).coerceAtMost(5))
+        textBlock(bodyId, line.excerpt, plan.bodySizeSp, plan.excerptLines(line.title))
+        textBlock(sourceId, meta, plan.metaSizeSp, if (plan.showMeta) 1 else 0)
+        val label = listOf(line.title, line.excerpt, meta, "打开文章").filter { it.isNotBlank() }.joinToString("，")
+        setContentDescription(if (plan.compact) R.id.inbox_card else R.id.inbox_row, label)
+    }
+
+    private fun ReaderCardLine.openArticle(c: Context) =
+        if (tokenPattern.matches(token)) articleOpen(c, token) else open(c)
 
     private fun rowView(
         c: Context,
         line: ReaderCardLine,
-        first: Boolean,
         plan: ReaderCardPlan,
         collection: Boolean,
     ): RemoteViews =
         RemoteViews(c.packageName, R.layout.widget_rss_articles_row).apply {
-            setTextViewText(R.id.inbox_row_title, line.title)
-            setTextViewTextSize(R.id.inbox_row_title, TypedValue.COMPLEX_UNIT_SP,
-                if (first) plan.rowTitleSizeSp + 1f else plan.rowTitleSizeSp)
-            setTextColor(R.id.inbox_row_title, if (first) 0xFF8FE5D6.toInt() else 0xFFF2FAFD.toInt())
-            val meta = readerRowMeta(line)
-            setTextViewText(R.id.inbox_row_meta, meta)
-            setTextViewTextSize(R.id.inbox_row_meta, TypedValue.COMPLEX_UNIT_SP, plan.rowMetaSizeSp)
-            setViewVisibility(R.id.inbox_row_meta, if (plan.showMeta && meta.isNotBlank()) View.VISIBLE else View.GONE)
-            if (collection) {
-                setOnClickFillInIntent(R.id.inbox_row, articleFillInIntent(line.token))
-            } else {
-                setOnClickPendingIntent(
-                    R.id.inbox_row,
-                    if (tokenPattern.matches(line.token)) articleOpen(c, line.token) else open(c),
-                )
-            }
-            setContentDescription(
-                R.id.inbox_row,
-                line.title + (if (meta.isNotBlank()) "，" + meta else "") + "，打开文章",
-            )
+            article(line, plan)
+            if (collection) setOnClickFillInIntent(R.id.inbox_row, articleFillInIntent(line.token))
+            else setOnClickPendingIntent(R.id.inbox_row, line.openArticle(c))
         }
 
-    private fun syncText(status: ReaderSample): String {
-        val scope = if (status.titles && status.scope.isNotBlank()) status.scope + " · " else ""
-        return scope + status.sync
+    private fun layout(plan: ReaderCardPlan, status: ReaderSample): Int = when {
+        plan.compact -> R.layout.widget_rss_articles_compact
+        status.lines.isEmpty() -> R.layout.widget_rss_articles
+        else -> R.layout.widget_rss_articles_list
     }
 
     /** Kept in a separate API-31 class so older runtimes never verify the collection API. */
@@ -487,86 +512,55 @@ internal object ReaderCards {
 
     private fun build(c: Context, width: Int, height: Int, preview: Boolean): RemoteViews {
         val status = sample(c)
-        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale, status.lines.any { it.unread != null })
-        val layout = if (plan.compact) R.layout.widget_rss_articles_compact else R.layout.widget_rss_articles
-        return RemoteViews(c.packageName, layout).apply {
-            setTextViewText(R.id.inbox_title, status.title.take(if (plan.compact) 42 else 80))
-            setTextViewTextSize(R.id.inbox_title, TypedValue.COMPLEX_UNIT_SP, plan.titleSizeSp)
-            setInt(R.id.inbox_title, "setMaxLines", 1)
-            setOnClickPendingIntent(R.id.inbox_card, open(c))
+        val plan = status.plan(c, width, height)
+        val first = status.lines.firstOrNull()
+        return RemoteViews(c.packageName, layout(plan, status)).apply {
+            setOnClickPendingIntent(R.id.inbox_card, if (plan.compact && first != null) first.openArticle(c) else open(c))
+            if (!plan.compact) {
+                val refresh = status.enabled && status.configured
+                setViewVisibility(R.id.inbox_refresh, if (refresh) View.VISIBLE else View.GONE)
+                if (refresh) {
+                    setContentDescription(R.id.inbox_refresh, "刷新文章，" + status.sync)
+                    setOnClickPendingIntent(R.id.inbox_refresh, refreshIntent(c))
+                }
+            }
+            if (first == null) {
+                // A separate empty layout drops old list children, including cached private text.
+                textBlock(R.id.inbox_title, status.title, plan.titleSizeSp, 1)
+                val message = status.message.orEmpty()
+                if (plan.compact) {
+                    textBlock(R.id.inbox_lines, message, plan.bodySizeSp, if (plan.titleMaxLines > 1) 1 else 0)
+                    textBlock(R.id.inbox_meta, "", plan.metaSizeSp, 0)
+                } else {
+                    textBlock(R.id.inbox_message, message, plan.bodySizeSp, plan.titleMaxLines - 1)
+                }
+                setContentDescription(R.id.inbox_card, status.title + "，" + message)
+                return@apply
+            }
+            if (plan.compact) {
+                article(first, plan)
+                return@apply
+            }
+            // The small control column leaves the full height for each article.
+            val count = status.title.substringAfterLast(' ')
+            val label = status.title.substringBeforeLast(' ') + "\n" + if (count.length > 3) "999+" else count
+            textBlock(R.id.inbox_title, label, 13f, if (plan.showCount) 2 else 0)
             setOnClickPendingIntent(R.id.inbox_title, open(c))
             setContentDescription(R.id.inbox_title, status.title + "，打开最新文章")
-            if (plan.compact) {
-                val first = status.lines.firstOrNull()?.takeIf { status.message == null }
-                val message = status.message
-                val showTitle = first != null && plan.showBody
-                val showMessage = message != null && plan.showBody &&
-                    (status.enabled && status.configured || c.resources.configuration.fontScale < 1.6f)
-                val body = if (showTitle) first!!.title else if (showMessage) message.orEmpty() else ""
-                setTextViewTextSize(R.id.inbox_lines, TypedValue.COMPLEX_UNIT_SP, plan.bodySizeSp)
-                setInt(R.id.inbox_lines, "setMaxLines", if (showTitle) plan.bodyMaxLines else 1)
-                setTextViewText(R.id.inbox_lines, body)
-                setViewVisibility(R.id.inbox_lines, if (body.isNotEmpty()) View.VISIBLE else View.GONE)
-                if (showTitle && tokenPattern.matches(first!!.token)) {
-                    setOnClickPendingIntent(R.id.inbox_lines, articleOpen(c, first.token))
-                } else {
-                    setOnClickPendingIntent(R.id.inbox_lines, open(c))
-                }
-                val meta = if (showTitle && plan.showMeta) readerRowMeta(first!!) else ""
-                setTextViewTextSize(R.id.inbox_meta, TypedValue.COMPLEX_UNIT_SP, plan.rowMetaSizeSp)
-                setTextViewText(R.id.inbox_meta, meta)
-                setViewVisibility(R.id.inbox_meta, if (meta.isNotEmpty()) View.VISIBLE else View.GONE)
-                setOnClickPendingIntent(R.id.inbox_meta, open(c))
-                setContentDescription(R.id.inbox_card,
-                    listOfNotNull(status.title, body.takeIf { it.isNotEmpty() }).joinToString("，") + "，点按打开")
-                return@apply
-            }
-            setTextViewTextSize(R.id.inbox_sync, TypedValue.COMPLEX_UNIT_SP, plan.syncSizeSp)
-            setTextViewText(R.id.inbox_sync, syncText(status))
-            setOnClickPendingIntent(R.id.inbox_sync, open(c))
-            if (status.enabled && status.configured) {
-                setViewVisibility(R.id.inbox_refresh, View.VISIBLE)
-                setTextViewText(R.id.inbox_refresh, "刷新")
-                setContentDescription(R.id.inbox_refresh, "刷新文章")
-                setOnClickPendingIntent(R.id.inbox_refresh, refreshIntent(c))
-            } else {
-                setViewVisibility(R.id.inbox_refresh, View.GONE)
-            }
-            val message = status.message
-            if (message != null || status.lines.isEmpty()) {
-                setViewVisibility(R.id.inbox_list, View.GONE)
-                setViewVisibility(R.id.inbox_rows, View.GONE)
-                setViewVisibility(R.id.inbox_message, View.VISIBLE)
-                setTextViewTextSize(R.id.inbox_message, TypedValue.COMPLEX_UNIT_SP, plan.bodySizeSp)
-                setTextViewText(R.id.inbox_message, message ?: "打开最新文章")
-                setOnClickPendingIntent(R.id.inbox_message, open(c))
-                setContentDescription(R.id.inbox_card, status.title + "，" + (message ?: "打开最新文章"))
-                return@apply
-            }
-            setViewVisibility(R.id.inbox_message, View.GONE)
             val liveCollection = !preview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-            val rows = status.lines.mapIndexed { i, line ->
-                val id = ((line.id.ifBlank { line.title }).hashCode().toLong() * 31L + i) and 0x7fffffffL
-                id to rowView(c, line, i == 0, plan, collection = liveCollection)
-            }
+            setViewVisibility(R.id.inbox_rows, if (liveCollection) View.GONE else View.VISIBLE)
+            setViewVisibility(R.id.inbox_list, if (liveCollection) View.VISIBLE else View.GONE)
+            removeAllViews(R.id.inbox_rows)
             if (liveCollection) {
-                setViewVisibility(R.id.inbox_rows, View.GONE)
-                setViewVisibility(R.id.inbox_list, View.VISIBLE)
+                val rows = status.lines.mapIndexed { index, line ->
+                    line.stableId(index) to rowView(c, line, plan, collection = true)
+                }
                 ScrollApi.attach(this, rows, collectionOpen(c))
             } else {
-                setViewVisibility(R.id.inbox_list, View.GONE)
-                setViewVisibility(R.id.inbox_rows, View.VISIBLE)
-                removeAllViews(R.id.inbox_rows)
-                rows.take(if (preview) plan.bodyMaxLines else plan.bodyMaxLines).forEach { (_, row) ->
-                    addView(R.id.inbox_rows, row)
+                status.lines.take(plan.visibleRows).forEach { line ->
+                    addView(R.id.inbox_rows, rowView(c, line, plan, collection = false))
                 }
             }
-            setContentDescription(
-                R.id.inbox_card,
-                status.title + "，" + status.lines.take(plan.bodyMaxLines).joinToString("，") {
-                    it.title + "，" + readerRowMeta(it)
-                } + "，点按打开最新文章",
-            )
         }
     }
 
@@ -578,7 +572,7 @@ internal object ReaderCards {
         val manager = AppWidgetManager.getInstance(c)
         if (!Part.READ_YOU.enabled(c) || !manager.isRequestPinAppWidgetSupported) return false
         return manager.requestPinAppWidget(component(c),
-            Bundle().apply { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, preview(c, 132, 72)) }, null)
+            Bundle().apply { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, preview(c, 320, 140)) }, null)
     }
 
     fun redraw(c: Context) {
@@ -598,7 +592,7 @@ internal object ReaderCards {
     }
 
     /**
-     * Refresh only the visible sync/cadence header through a partial RemoteViews update.
+     * Refresh the accessible sync time without rebuilding the list.
      * The row collection, targets and scroll position are left untouched.
      */
     internal fun updateSync(c: Context) {
@@ -608,18 +602,15 @@ internal object ReaderCards {
             val ids = manager.getAppWidgetIds(component(c))
             if (ids.isEmpty()) return@synchronized
             val status = sample(c)
-            val label = syncText(status)
+            if (!status.configured) return@synchronized
             val updates = ids.toList().mapNotNull { id ->
                 runCatching {
                     id to sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, _ ->
                         val width = size.width.roundToInt().coerceAtLeast(1)
                         val height = size.height.roundToInt().coerceAtLeast(1)
-                        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale,
-                            status.lines.any { it.unread != null })
-                        val layout = if (plan.compact) R.layout.widget_rss_articles_compact
-                        else R.layout.widget_rss_articles
-                        RemoteViews(c.packageName, layout).apply {
-                            if (!plan.compact) setTextViewText(R.id.inbox_sync, label)
+                        val plan = status.plan(c, width, height)
+                        RemoteViews(c.packageName, layout(plan, status)).apply {
+                            if (!plan.compact) setContentDescription(R.id.inbox_refresh, "刷新文章，" + status.sync)
                         }
                     }
                 }.getOrNull()
