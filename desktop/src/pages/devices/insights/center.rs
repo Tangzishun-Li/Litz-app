@@ -22,6 +22,68 @@ pub(super) fn capacity(m: &Machine) -> String {
 pub(super) fn count(v: Option<u64>) -> String {
     v.map_or_else(|| "未记录".into(), |n| n.to_string())
 }
+pub(super) fn backup_time(value: Option<i64>, checked: i64, collected: Option<i64>) -> String {
+    let Some(at) = value else {
+        return "未记录".into();
+    };
+    if at > checked {
+        return "晚于巡检".into();
+    }
+    if valid_time(at) && collected.is_some_and(|t| at < t && t <= checked) {
+        return format!("{} · 早于采集", stamp(at));
+    }
+    time(value)
+}
+
+pub(super) fn backup_status(b: &Backup) -> String {
+    if b.failed {
+        "失败".into()
+    } else if b.pending > 0 {
+        format!("待传 {}", b.pending)
+    } else if b.empty && b.mode == "book" {
+        "尚无归档".into()
+    } else if b.empty {
+        "暂无新增".into()
+    } else if b.versions > 0 {
+        format!("{} 个版本", b.versions)
+    } else {
+        "未记录".into()
+    }
+}
+
+pub(super) fn backup_notes(b: &Backup, s: &Summary, elapsed: i64, cached: bool) -> Vec<&'static str> {
+    let mut notes = Vec::new();
+    // v1 alerts belong to a host and group, not to a particular job or archive.
+    let active = |code: &str, group: Option<&str>| {
+        s.events.iter().any(|e| {
+            e.active() && e.host == b.host && e.code == code && e.group.as_deref() == group
+        })
+    };
+    if active("backup_late", Some(&b.group)) {
+        notes.push("组内逾期");
+    }
+    if !b.failed && active("backup_failed", Some(&b.group)) {
+        notes.push("组内失败");
+    }
+    let source = s
+        .latest
+        .as_ref()
+        .and_then(|r| r.hosts.iter().find(|m| m.id == b.host));
+    if active("offline", None)
+        || source.is_some_and(|m| !m.reachable || m.issues.iter().any(|i| i == "offline"))
+    {
+        notes.push("来源离线");
+    } else if source.is_none() {
+        notes.push("来源未记录");
+    }
+    if s.stale(elapsed) {
+        notes.push("巡检过期");
+    } else if cached {
+        notes.push("缓存记录");
+    }
+    notes
+}
+
 fn nas_card(ui: &mut Ui, check: &Check) -> bool {
     let mut open = false;
     if let Some(m) = check.hosts.iter().find(|m| m.id == "nas") {
@@ -52,10 +114,9 @@ fn nas_card(ui: &mut Ui, check: &Check) -> bool {
             quiet(
                 ui,
                 format!(
-                    "完整校验 {}  ·  空书库 {}  ·  最近备份 {}",
+                    "完整校验 {}  ·  空书库 {}",
                     count(m.verified),
-                    count(m.empty_books),
-                    time(check.backup_at)
+                    count(m.empty_books)
                 ),
             );
         });
@@ -587,7 +648,11 @@ impl Insights {
         }
     }
     fn backups(&mut self, ui: &mut Ui) {
-        let Some(r) = self.cache.summary.as_ref().and_then(|s| s.latest.as_ref()) else {
+        let Some((s, elapsed)) = self.cache.summary_at(now()) else {
+            quiet(ui, "尚无备份记录");
+            return;
+        };
+        let Some(r) = s.latest.as_ref() else {
             quiet(ui, "尚无备份记录");
             return;
         };
@@ -598,14 +663,18 @@ impl Insights {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.by_service, false, "按服务器");
             ui.selectable_value(&mut self.by_service, true, "按业务");
-            quiet(
-                ui,
-                format!(
-                    "演练 {}  ·  PostgreSQL 演练 {}",
-                    time(r.drill_at),
-                    time(r.pg_drill_at)
-                ),
-            );
+            if s.events.iter().any(|e| {
+                e.active() && e.host == "fleet" && e.group.is_none() && e.code == "backup_late"
+            }) {
+                ui.colored_label(warn(ui), "备份检查逾期");
+            }
+            for (label, at) in [
+                ("备份检查", r.backup_at),
+                ("恢复演练", r.drill_at),
+                ("数据库演练", r.pg_drill_at),
+            ] {
+                quiet(ui, format!("{label} {}", backup_time(at, r.checked, None)));
+            }
         });
         if r.backups.is_empty() {
             quiet(ui, "尚无归档记录")
@@ -632,17 +701,6 @@ impl Insights {
             );
             for b in items {
                 tile(ui, |ui| {
-                    let status = if b.failed {
-                        "失败"
-                    } else if b.pending > 0 {
-                        "待传"
-                    } else if b.empty && b.mode == "book" {
-                        "尚无归档"
-                    } else if b.empty {
-                        "暂无新增"
-                    } else {
-                        "正常"
-                    };
                     ui.horizontal_wrapped(|ui| {
                         let key = if self.by_service {
                             host(&b.host)
@@ -658,14 +716,31 @@ impl Insights {
                                 format!("{key} · {mode}")
                             },
                         );
-                        ui.colored_label(
-                            if b.failed || b.pending > 0 {
-                                warn(ui)
-                            } else {
-                                accent(ui)
-                            },
-                            status,
-                        );
+                        let problem = b.failed || b.pending > 0;
+                        if problem {
+                            ui.colored_label(warn(ui), backup_status(b));
+                        } else {
+                            quiet(ui, backup_status(b));
+                        }
+                        for note in backup_notes(b, s, elapsed, self.cached) {
+                            ui.colored_label(warn(ui), note);
+                        }
+                        if problem || b.empty || b.versions == 0 {
+                            quiet(ui, format!("{} 个版本", b.versions));
+                        }
+                        if b.failed && b.pending > 0 {
+                            quiet(ui, format!("待传 {}", b.pending));
+                        }
+                        if problem && b.empty {
+                            quiet(
+                                ui,
+                                if b.mode == "book" {
+                                    "尚无归档"
+                                } else {
+                                    "暂无新增"
+                                },
+                            );
+                        }
                         let parts: Vec<_> = [(b.days, "天"), (b.months, "月"), (b.keep, "版")]
                             .into_iter()
                             .filter_map(|(v, u)| v.map(|n| format!("{n} {u}")))
@@ -675,13 +750,7 @@ impl Insights {
                         } else {
                             parts.join(" · ")
                         };
-                        quiet(
-                            ui,
-                            format!(
-                                "{} 个版本  ·  {} 项待传  ·  留存 {retention}",
-                                b.versions, b.pending
-                            ),
-                        );
+                        quiet(ui, format!("留存 {retention}"));
                     });
                     ui.separator();
                     let steps = [
@@ -697,14 +766,15 @@ impl Insights {
                         ui.columns(columns, |cols| {
                             for (col, &(k, v)) in cols.iter_mut().zip(chunk) {
                                 col.colored_label(
-                                    if v.is_some() {
-                                        accent(col)
+                                    if v.is_some_and(|t| t > r.checked) {
+                                        warn(col)
                                     } else {
                                         monitor::secondary(col)
                                     },
                                     k,
                                 );
-                                col.label(RichText::new(time(v)).size(14.));
+                                let text = backup_time(v, r.checked, b.collected_at);
+                                col.label(RichText::new(text).size(14.));
                             }
                         });
                     }
