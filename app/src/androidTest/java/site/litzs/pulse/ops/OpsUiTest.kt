@@ -179,10 +179,10 @@ class OpsUiTest {
         reveal(hasText("巡检与备份"))
         ui.onNodeWithText("巡检与备份").assertIsDisplayed()
         ready(hasTestTag("ops-summary-card"))
-        assertTrue(
-            "cached summary marker missing",
-            ui.onAllNodesWithText("当前显示本机缓存摘要", substring = true).fetchSemanticsNodes().isNotEmpty(),
-        )
+        ui.onNode(
+            hasText("本机缓存 · 采样 " + opsTime(report.checked)) and hasAnyAncestor(hasTestTag("ops-summary-card")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
         galleryShot("ops-overview.png")
         reveal(hasText("主机健康"))
         ui.onNodeWithText("主机健康").assertIsDisplayed()
