@@ -289,15 +289,21 @@ impl Edit {
             });
         }
         ui.strong("到期提醒");
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                crate::desktop_ui::field(&mut self.plan.until)
-                    .desired_width(215.)
-                    .char_limit(10)
-                    .hint_text("到期日 · YYYY-MM-DD"),
-            );
-            ui.add(egui::Slider::new(&mut self.plan.lead, 0..=30).text("提前提醒天数"));
-        });
+        let date = crate::desktop_ui::field(&mut self.plan.until)
+            .desired_width(215.)
+            .char_limit(10)
+            .hint_text("到期日 · YYYY-MM-DD");
+        let lead = egui::Slider::new(&mut self.plan.lead, 0..=30).text("提前提醒天数");
+        // The slider creates its own horizontal row, which cannot wrap after the date.
+        if ui.available_width() >= 520. {
+            ui.horizontal(|ui| {
+                ui.add(date);
+                ui.add(lead);
+            });
+        } else {
+            ui.add(date);
+            ui.add(lead);
+        }
         muted(
             ui,
             "手动日期优先于服务商，提醒在 Litz 运行时显示。保存后不立即查询。",
@@ -1039,7 +1045,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        for width in [330., 680., 1120.] {
+        for width in [330., 500., 580., 680., 1120.] {
             layout(&ctx, width, |ui| page.ui(ui, &mut cx));
             page.edit = Some(Edit::new(Some(0), &page.data.plans));
             layout(&ctx, width, |ui| page.ui(ui, &mut cx));
