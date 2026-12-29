@@ -280,6 +280,25 @@ internal object PhoneAudio {
         }
     }
 
+    // A privacy change may reuse a cover already on disk. Do not open a document
+    // provider, extract embedded data, or fall through to a download on a miss.
+    internal fun cachedArtwork(c: Context, t: Track): File? {
+        if (!Part.MUSIC.enabled(c) || !t.song || t.key.isBlank()) return null
+        if (t.onNas && (t.key != "nas-" + digest(t.document) ||
+                !attached(c, owner(t), NasAccess.changes.value))) return null
+        if (t.phoneAudio && t.key != digest(t.document)) return null
+        if (t.pressing.art.isNotEmpty()) {
+            ReleaseLookup.coverFile(c, t.pressing.art).takeIf { it.isFile }?.let { return it }
+        }
+        embedded(c, t).takeIf { it.isFile }?.let { return it }
+        if (t.routeOnlineAudio) return safeOnlineCover(t.cover)?.let { onlineFile(c, it) }?.takeIf(::usable)
+        if (!t.onNas) return null
+        return ids(t).firstNotNullOfOrNull { id ->
+            remoteFile(c, owner(t), id, 560).takeIf(::usable)
+                ?: remoteFile(c, owner(t), id, 164).takeIf(::usable)
+        }
+    }
+
     // Local-only readers (notably an inactive widget) must never wake a NAS.
     suspend fun artwork(c:Context,t:Track,small:Boolean=false):File? =
         songArt(c,t,small,network=false)

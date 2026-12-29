@@ -137,7 +137,16 @@ internal object RecordCards {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private var watcher:Job?=null
     private val generation=java.util.concurrent.atomic.AtomicLong()
-    private data class Cache(val trackKey:String?,val art:Bitmap?,val lines:List<LyricLine>)
+    private val albumVisible = MutableStateFlow(false)
+    private class CoverIdentity(val track: Track) {
+        private val profile = NasAccess.changes.value
+        private val binding = ServiceProfile.bindingRevision.value
+        private val version = PhoneAudio.cacheVersion.value
+        fun current() = track == LitzPlayer.state.value.track && profile == NasAccess.changes.value &&
+            binding == ServiceProfile.bindingRevision.value && version == PhoneAudio.cacheVersion.value
+    }
+    private class Cover(val identity: CoverIdentity, val bitmap: Bitmap)
+    private data class Cache(val track:Track?,val art:Cover?,val lines:List<LyricLine>)
     private val cacheLock=Any()
     @Volatile private var cache=Cache(null,null,emptyList())
     private fun cacheSnapshot():Cache=synchronized(cacheLock){cache}
@@ -146,9 +155,9 @@ internal object RecordCards {
     private data class Line(
         val id: Long?, val playing: Boolean, val loading: Boolean, val status: String,
         val position: Int, val count: Int, val next: String?,
-        val index: Int, val art: Bitmap?, val words: List<LyricLine>,
+        val index: Int, val art: Cover?, val words: List<LyricLine>,
     )
-    private data class Frame(val deck:Deck,val art:Bitmap?,val lines:List<LyricLine>)
+    private data class Frame(val deck:Deck,val art:Cover?,val lines:List<LyricLine>,val visible:Boolean=true)
     fun hidden(c:Context,id:Int)=MusicRoutes.prefs(c).getBoolean("hide-song",false) ||
         MusicRoutes.prefs(c).getBoolean("hide-record-$id",false)
 
@@ -163,31 +172,60 @@ internal object RecordCards {
     }
     internal fun refreshCount():Long=generation.get()
 
+    @Synchronized private fun updateVisibility(
+        app: Context, widgets: List<Pair<Int, RecordStyle>>, token: Long,
+    ): Boolean {
+        if (token != generation.get()) return false
+        albumVisible.value = Part.MUSIC.enabled(app) &&
+            widgets.any { it.second == RecordStyle.ALBUM && !hidden(app, it.first) }
+        return albumVisible.value
+    }
+
+    private suspend fun loadCover(track: Track, app: Context, file: suspend () -> File?): Cover? {
+        val identity = CoverIdentity(track)
+        fun current() = albumVisible.value && Part.MUSIC.enabled(app) && identity.current()
+        return try {
+            if (!current()) return null
+            val cached = file() ?: return null
+            currentCoroutineContext().ensureActive()
+            if (!current()) return null
+            val image = thumbnail(cached)?.let { albumSleeve(app, it) } ?: return null
+            currentCoroutineContext().ensureActive()
+            if (current()) Cover(identity, image) else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // Serialize publishing with privacy redraws. A background frame composed before a
     // hide action must never replace the redacted frame after that action returns.
     @Synchronized private fun updateCard(
         app: Context, manager: AppWidgetManager, id: Int, style: RecordStyle,
         frame: Frame, index: Int, token: Long,
     ) {
-        if (token != generation.get()) return
+        if (token != generation.get() ||
+            Part.MUSIC.enabled(app) && frame.deck.track != LitzPlayer.state.value.track) return
         val view = sizedLayouts(app, manager.getAppWidgetOptions(id)) { size, _ ->
             panel(
                 app, style, id, size.width.roundToInt().coerceAtLeast(1),
                 frame.deck, frame.lines, index, size.height.roundToInt().coerceAtLeast(1),
-            ) { frame.art }
+            ) { frame.art?.takeIf { it.identity.current() && it.identity.track == frame.deck.track }?.bitmap }
         }
         manager.updateAppWidget(id, view)
     }
 
-    /** Resize/privacy/transport redraws only reuse the last rendered session cache; no network path. */
+    /** Unhiding can request a disk cache lookup from the current session. No network or new watcher. */
     @Synchronized fun redrawCached(c:Context) {
         val app=c.applicationContext
         val manager=AppWidgetManager.getInstance(app)
         val widgets=runCatching {RecordStyle.entries.flatMap {style->style.ids(app).map {it to style} }}.getOrNull().orEmpty()
+        updateVisibility(app, widgets, generation.get())
         if(widgets.isEmpty())return
         val enabled=Part.MUSIC.enabled(app)
         val deck=if(enabled)LitzPlayer.state.value else Deck()
-        val saved=cacheSnapshot().takeIf {enabled && it.trackKey==deck.track?.key}
+        val saved=cacheSnapshot().takeIf {enabled && it.track==deck.track}
         val lines=saved?.lines.orEmpty()
         val art=saved?.art
         val index=if(lines.isEmpty())-1 else {
@@ -209,7 +247,7 @@ internal object RecordCards {
             val manager=AppWidgetManager.getInstance(app)
             val widgets=runCatching {RecordStyle.entries.flatMap {style->style.ids(app).map {it to style} }}.getOrNull().orEmpty()
             if(widgets.isEmpty())return@launch
-            fun render(d:Deck,lines:List<LyricLine>,i:Int,art:Bitmap?,lyricsOnly:Boolean=false) {
+            fun render(d:Deck,lines:List<LyricLine>,i:Int,art:Cover?,lyricsOnly:Boolean=false) {
                 val frame = Frame(d, art, lines)
                 for ((id,style) in widgets) {
                     if(token!=generation.get())return
@@ -234,18 +272,13 @@ internal object RecordCards {
                     return@collectLatest
                 }
                 coroutineScope {
-                    val art=MutableStateFlow<Bitmap?>(null)
+                    val art=MutableStateFlow<Cover?>(null)
                     val words=MutableStateFlow(emptyList<LyricLine>())
-                    val needsAlbum = Part.MUSIC.enabled(app) &&
-                        widgets.any { it.second == RecordStyle.ALBUM && !hidden(app, it.first) }
+                    val needsAlbum = updateVisibility(app, widgets, token)
                     if(needsAlbum)launch {
-                        try {
-                            val file=if(source.active)PhoneAudio.playingArt(app,track) else PhoneAudio.artwork(app,track)
-                            ensureActive()
-                            // Frame the thumbnail once on the existing worker. Resizes, lyric
-                            // changes and all size variants reuse the same image.
-                            art.value=file?.let(::thumbnail)?.let { albumSleeve(app, it) }
-                        } catch(e:CancellationException){throw e} catch(_:Exception){ }
+                        loadCover(track, app) {
+                            if(source.active)PhoneAudio.playingArt(app,track) else PhoneAudio.artwork(app,track)
+                        }?.let { art.value = it }
                     }
                     if(needsWords)launch {
                         try {
@@ -255,8 +288,21 @@ internal object RecordCards {
                         } catch(e:CancellationException){throw e} catch(_:Exception){ }
                     }
                     var last:Line?=null
-                    combine(LitzPlayer.state,art,words,::Frame).collect { (deck,cover,lines)->
-                        if(deck.track!=track)return@collect
+                    var wasVisible = needsAlbum
+                    combine(LitzPlayer.state,art,words,albumVisible,::Frame).collect { (deck,cover,lines,visible)->
+                        if(deck.track!=track || source.profile != NasAccess.changes.value)return@collect
+                        val revealed = visible && !wasVisible
+                        wasVisible = visible
+                        // Keep this inside the existing IO collector. A visibility change
+                        // must not restart the normal artwork or lyrics fetch paths above.
+                        if (revealed && cover?.identity?.current() != true) {
+                            val saved = loadCover(track, app) { PhoneAudio.cachedArtwork(app, track) }
+                            if (LitzPlayer.state.value.track != track || token != generation.get()) return@collect
+                            if (saved != null) {
+                                art.compareAndSet(cover, saved)
+                                return@collect
+                            }
+                        }
                         val offset=SongLyrics.prefs(app).getInt(track.key,0)
                         val current=LyricTimeline.index(lines,(deck.position+offset).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt())
                         val updated = Line(
@@ -266,7 +312,7 @@ internal object RecordCards {
                         )
                         val old=last
                         if(old!=updated) {
-                            cacheUpdate(Cache(track.key,cover,lines))
+                            cacheUpdate(Cache(track,cover,lines))
                             render(deck,lines,current,cover,old!=null && old.copy(index=current,words=lines)==updated)
                             last=updated
                         }
@@ -277,6 +323,7 @@ internal object RecordCards {
     }
 
     private fun thumbnail(f:File):Bitmap? {
+        if (f.length() !in 1L..(6L shl 20)) return null
         val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeFile(f.path,opts)
         val edge=maxOf(opts.outWidth,opts.outHeight)
