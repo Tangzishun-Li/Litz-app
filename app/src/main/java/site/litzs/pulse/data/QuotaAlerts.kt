@@ -116,7 +116,7 @@ internal object QuotaAlerts {
         if (target !is QuotaBaseline.Read) return target
         val needed: suspend () -> Boolean = { status() is QuotaBaseline.Read }
         if (target.provider == null) QuotaDocument(app).refresh(needed)
-        else QuotaService(app, Seoul::readQuotaBaseline).refreshForAlert(target.provider, needed)
+        else QuotaService(app, Seoul::readQuotaBaseline).refreshSelected(target.provider, needed)
         return when (val after = status()) {
             is QuotaBaseline.Read -> QuotaBaseline.Retry
             else -> after

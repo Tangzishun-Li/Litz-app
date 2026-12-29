@@ -985,7 +985,8 @@ class SettingsRepository(context: Context) {
         reconnect: Boolean,
     ) {
         store.edit { prefs ->
-            if (!reconnect && (!Part.AI.enabled(app) || prefs[keyQuotaDocument] != document)) return@edit
+            if (reconnect) check(Part.AI.enabled(app)) { "AI 订阅已关闭" }
+            else if (!Part.AI.enabled(app) || prefs[keyQuotaDocument] != document) return@edit
             val merged =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
             val hidden = if (reconnect) emptySet() else prefs[keyHiddenQuotaIds].orEmpty()
@@ -1000,16 +1001,23 @@ class SettingsRepository(context: Context) {
             val members = mutableSetOf<String>()
             for (s in records) {
                 if (s.id in hidden) continue
-                // Never compare timestamps or copy private notes across unrelated imports.
+                val existing = merged[s.id]
+                // An explicit import may replace an older provider sample. A routine file
+                // refresh must never reclaim an ID subsequently switched to a provider.
+                if (!reconnect && existing != null && existing.source != QUOTA_DOCUMENT_SOURCE) continue
                 val hash = quotaDigest(s.id)
                 val unrelated = replacing || previousMembers?.contains(hash) == false
-                val old = merged[s.id]?.takeUnless { unrelated && it.source == QUOTA_DOCUMENT_SOURCE }
+                val old = existing?.takeUnless { unrelated && it.source == QUOTA_DOCUMENT_SOURCE }
+                val sameFile = old?.takeIf { it.source == QUOTA_DOCUMENT_SOURCE }
+                if (old?.measuredAt != null && (s.measuredAt ?: 0) < old.measuredAt) {
+                    if (sameFile != null) members.add(hash)
+                    continue
+                }
                 if (s.source == QUOTA_DOCUMENT_SOURCE) members.add(hash)
-                if (old?.measuredAt != null && (s.measuredAt ?: 0) < old.measuredAt) continue
                 merged[s.id] =
                     s.copy(
-                        expireDate = s.expireDate.ifBlank { old?.expireDate.orEmpty() },
-                        note = s.note.ifBlank { old?.note.orEmpty() },
+                        expireDate = s.expireDate.ifBlank { sameFile?.expireDate.orEmpty() },
+                        note = s.note.ifBlank { sameFile?.note.orEmpty() },
                     )
                 failures = failures - s.id
             }
@@ -1049,17 +1057,50 @@ class SettingsRepository(context: Context) {
         saveProviderReading(record, null)
     }
 
+    // An imported row can share an official provider ID. Routine refreshes must use its file.
+    private fun Preferences.visibleProvider(row: Subscription?): Boolean =
+        row != null && row.source != QUOTA_DOCUMENT_SOURCE && row.id !in this[keyInvisible].orEmpty()
+
+    internal suspend fun visibleQuotaProviders(scope: QuotaScope): Map<String, Long> {
+        val prefs = safeData.first()
+        val current = quotaScopeOf(prefs)
+        if (!Part.AI.enabled(app) || current.pairing == null || current.binding.isBlank() ||
+            current.moduleRevision != scope.moduleRevision ||
+            !scope.sameAccount(current.pairing, current.binding, current.authEpoch)) return emptyMap()
+        return decodeSubscriptions(prefs[keySubscriptions]).filter { prefs.visibleProvider(it) }
+            .associate { it.id to (prefs[alertGeneration(it.id)] ?: 0L) }
+    }
+
+    /** Captured only for an explicit add/connect. Never overwrite a file imported during the call. */
+    internal suspend fun quotaFileEpochForReplacement(id: String): Long? {
+        val prefs = safeData.first()
+        return (prefs[keyQuotaDocumentEpoch] ?: 0L).takeIf {
+            decodeSubscriptions(prefs[keySubscriptions]).any { it.id == id && it.source == QUOTA_DOCUMENT_SOURCE }
+        }
+    }
+
     internal suspend fun saveProviderReading(
         record: Subscription, scope: QuotaScope?, newCredential: Boolean = false,
+        requireVisible: Boolean = false,
+        replaceFileEpoch: Long? = null,
     ): Boolean {
         var accepted = false
         store.edit { prefs ->
             if (scope != null) {
                 val current = quotaScopeOf(prefs)
-                if (!Part.AI.enabled(app) || !scope.sameAccount(current.pairing, current.binding, current.authEpoch)) {
+                if (!Part.AI.enabled(app) ||
+                    (scope.moduleRevision != null && scope.moduleRevision != current.moduleRevision) ||
+                    !scope.sameAccount(current.pairing, current.binding, current.authEpoch)) {
                     return@edit
                 }
             }
+            val rows =
+                decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
+            val existing = rows[record.id]
+            if (requireVisible && !prefs.visibleProvider(existing)) return@edit
+            if (existing?.source == QUOTA_DOCUMENT_SOURCE && scope != null &&
+                replaceFileEpoch != (prefs[keyQuotaDocumentEpoch] ?: 0L)) return@edit
+            val old = existing?.takeUnless { it.source == QUOTA_DOCUMENT_SOURCE }
             accepted = true
             if (newCredential) {
                 val generation = alertGeneration(record.id)
@@ -1068,9 +1109,6 @@ class SettingsRepository(context: Context) {
             if (record.id in prefs[keyQuotaProviderFailures].orEmpty()) {
                 clearProviderFailure(prefs, record.id)
             }
-            val rows =
-                decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
-            val old = rows[record.id]
             if (!newCredential && (old?.measuredAt ?: 0) > (record.measuredAt ?: 0)) return@edit
             rows[record.id] =
                 record.copy(expireDate = old?.expireDate.orEmpty(), note = old?.note.orEmpty())
@@ -1079,12 +1117,16 @@ class SettingsRepository(context: Context) {
         return accepted
     }
 
-    internal suspend fun markQuotaProviderFailed(id: String, scope: QuotaScope, reason: String = "") {
+    internal suspend fun markQuotaProviderFailed(
+        id: String, scope: QuotaScope, reason: String = "", requireVisible: Boolean = false,
+    ) {
         store.edit { prefs ->
             if (!Part.AI.enabled(app)) return@edit
             val current = quotaScopeOf(prefs)
+            if (scope.moduleRevision != null && scope.moduleRevision != current.moduleRevision) return@edit
             if (!scope.sameAccount(current.pairing, current.binding, current.authEpoch)) return@edit
-            if (decodeSubscriptions(prefs[keySubscriptions]).none { it.id == id }) return@edit
+            val row = decodeSubscriptions(prefs[keySubscriptions]).firstOrNull { it.id == id } ?: return@edit
+            if (row.source == QUOTA_DOCUMENT_SOURCE || requireVisible && !prefs.visibleProvider(row)) return@edit
             setProviderFailed(prefs, id, reason)
         }
     }

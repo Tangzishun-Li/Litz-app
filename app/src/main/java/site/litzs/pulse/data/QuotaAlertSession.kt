@@ -55,18 +55,18 @@ internal class QuotaAlertSession(
             watches.putAll(store.migrate(account, meters.values))
             QuotaNotice.cancelLegacy(app)
         }
-        for ((key, watch) in watches.toMap()) {
+        for ((key, saved) in watches.toMap()) {
+            val watch = saved.onDay(dayStart)
             val meter = meters[key]
-            if (meter == null) {
+            if (meter == null || watch.empty) {
                 cancel(key)
                 watches.remove(key)
             } else if (!meter.visible || (!meter.canMonitor && (watch.task != null || watch.daily != null))) {
                 if (!watch.paused) cancel(key)
                 watches[key] = watch.pause(now)
             } else {
-                val today = watch.daily?.onDay(dayStart)
-                if (today != watch.daily) QuotaNotice.cancel(app, key, QuotaNoticeKind.DAILY)
-                watches[key] = watch.copy(daily = today, paused = false)
+                if (saved.daily != watch.daily) QuotaNotice.cancel(app, key, QuotaNoticeKind.DAILY)
+                watches[key] = watch.copy(paused = false)
             }
         }
     }
@@ -117,11 +117,14 @@ internal class QuotaAlertSession(
             if (!current()) return
             if (only != null && only != key) continue
             val meter = meters[key]?.takeIf { it.visible && watch.active && !watch.paused } ?: continue
-            val sample = meter.sample(watch)
-            val captured = !pendingOnly && watch.captureSince > 0L && (sample?.at ?: 0L) >= watch.captureSince
+            // A permission retry never advances usage. The stored goal already belongs to
+            // this grant, account and window, with yesterday's daily counter retired above.
+            val sample = if (pendingOnly) null else meter.sample(watch)
+            val captured = watch.captureSince > 0L && (sample?.at ?: 0L) >= watch.captureSince
             fun advance(tracker: QuotaUsage?, kind: QuotaNoticeKind): QuotaUsage? {
-                if (tracker == null || (pendingOnly && (tracker.done || tracker.used + 1e-9 < tracker.target))) return tracker
-                return usage(meter, tracker, sample, kind)
+                if (tracker == null || (tracker.done && kind == QuotaNoticeKind.TASK)) return tracker
+                val next = tracker.observe(sample)
+                return if (next.pending) deliverUsage(meter, next, kind) else next
             }
             watches[key] = watch.copy(
                 task = advance(watch.task, QuotaNoticeKind.TASK),
@@ -134,19 +137,14 @@ internal class QuotaAlertSession(
         }
     }
 
-    private fun usage(
+    private fun deliverUsage(
         meter: QuotaMeter,
-        previous: QuotaUsage,
-        sample: QuotaSample?,
+        next: QuotaUsage,
         kind: QuotaNoticeKind,
     ): QuotaUsage {
-        if ((previous.done && kind == QuotaNoticeKind.TASK) || sample == null || sample.at < previous.since ||
-            sample.at < (previous.previous?.at ?: 0L)) return previous
-        val next = previous.observe(sample)
-        if (next.done || next.used + 1e-9 < next.target) return next
         val period = if (kind == QuotaNoticeKind.TASK) "本次" else "今天"
         val text = "设定 ${next.target}%，${period}已用 ${quotaPercent(next.used)}"
-        val delivered = notify(meter, kind, kind.label, text)
+        val delivered = notify(meter, kind, kind.label, text, next.previous?.at ?: 0L)
         return next.copy(done = delivered)
     }
 
@@ -185,22 +183,28 @@ internal class QuotaAlertSession(
         }
     }
 
-    private fun notify(meter: QuotaMeter, kind: QuotaNoticeKind, title: String, text: String): Boolean {
+    private fun notify(
+        meter: QuotaMeter, kind: QuotaNoticeKind, title: String, text: String,
+        dataTime: Long = meter.subscription.measuredAt ?: 0L,
+    ): Boolean {
         if (!current()) return false
         val blocked = QuotaNotice.post(app, meter.key, kind, "${meter.name} · $title", text)
         if (!current()) {
             QuotaNotice.cancel(app, meter.key, kind)
             return false
         }
-        record(meter, title, blocked?.outcome ?: AlertOutcome.SUBMITTED, blocked?.detail ?: text)
+        record(meter, title, blocked?.outcome ?: AlertOutcome.SUBMITTED, blocked?.detail ?: text, dataTime)
         return blocked == null
     }
 
     /** Store the opaque key, resolving the label only while the same subscription is visible. */
-    private fun record(meter: QuotaMeter, title: String, outcome: AlertOutcome, detail: String) {
+    private fun record(
+        meter: QuotaMeter, title: String, outcome: AlertOutcome, detail: String,
+        dataTime: Long = meter.subscription.measuredAt ?: 0L,
+    ) {
         AlertRecordStore.append(
             app, AlertKind.QUOTA, account, "${meter.key}/$title", outcome, detail,
-            dataTime = meter.subscription.measuredAt ?: 0L, attemptTime = now,
+            dataTime = dataTime, attemptTime = now,
             active = { current() && watches[meter.key]?.active == true },
         )
     }

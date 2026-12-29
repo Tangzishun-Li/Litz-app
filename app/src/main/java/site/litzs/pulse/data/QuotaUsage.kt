@@ -41,9 +41,11 @@ internal data class QuotaUsage(
     val done: Boolean = false,
 ) {
     val progress: Double? get() = used.takeIf { previous != null || it > 0.0 }
+    val pending: Boolean get() = !done && used + 1e-9 >= target
 
-    fun observe(sample: QuotaSample): QuotaUsage {
-        if (sample.at < since || sample.at <= (previous?.at ?: 0L) || sample.remaining !in 0.0..100.0 ||
+    fun observe(sample: QuotaSample?): QuotaUsage {
+        if (sample == null || sample.at < since || sample.at <= (previous?.at ?: 0L) ||
+            sample.remaining !in 0.0..100.0 ||
             (sample.reset != null && sample.reset <= sample.at)) return this
         val drop = when {
             previous == null -> 0.0
@@ -73,9 +75,16 @@ internal data class QuotaWatch(
     val captureVersion: String = "",
     val captureSince: Long = 0L,
     val captureFailed: Boolean = false,
+    // An explicit stop discards the goal and samples, but must not grant another notice today.
+    val disabledDailySentOn: Long? = null,
 ) {
-    val empty: Boolean get() = task == null && daily == null && low == null
+    val empty: Boolean get() = task == null && daily == null && low == null && disabledDailySentOn == null
     val active: Boolean get() = task?.done == false || daily != null || low != null
+
+    fun onDay(dayStart: Long) = copy(
+        daily = daily?.onDay(dayStart),
+        disabledDailySentOn = disabledDailySentOn?.takeIf { it == dayStart },
+    )
 
     fun pause(now: Long) = if (paused) this else copy(
         task = task?.let { if (it.done) it else it.rebase(now) },
@@ -171,13 +180,14 @@ internal class QuotaMeter(
         val reading = chosen?.let { sample(it) }
         val task = next.task?.let { target ->
             if (!startTask) prior.task
-            else QuotaUsage(target, now).let { usage -> reading?.let(usage::observe) ?: usage }
+            else QuotaUsage(target, now).observe(reading)
         }
+        val today = prior.daily?.onDay(dayStart)
+        val deliveredToday = today?.done == true || prior.disabledDailySentOn == dayStart
         val daily = next.daily?.let { target ->
-            val today = prior.daily?.onDay(dayStart)
-            val usage = if (startDaily) QuotaUsage(target, dayStart, done = today?.done == true)
+            val usage = if (startDaily) QuotaUsage(target, dayStart, done = deliveredToday)
                 else checkNotNull(today).copy(target = target)
-            reading?.let(usage::observe) ?: usage
+            usage.observe(reading)
         }
         return QuotaWatch(
             version, hash, task, daily, next.low,
@@ -193,6 +203,7 @@ internal class QuotaMeter(
                 else -> prior.captureSince
             },
             captureFailed = usesWindow && !capture && prior.captureFailed,
+            disabledDailySentOn = dayStart.takeIf { daily == null && deliveredToday },
         )
     }
 }

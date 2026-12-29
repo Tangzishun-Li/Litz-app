@@ -139,7 +139,8 @@ class QuotaStorageTest {
         )
         try {
             val scope = repo.quotaScope()
-            repo.saveSubscriptions(listOf(unrelated))
+            val direct = original.copy(source = "合成服务读数", note = "合成服务备注", expireDate = "2031-01-01")
+            repo.saveSubscriptions(listOf(unrelated, direct))
             repo.markQuotaProviderFailed(id, scope)
             repo.markQuotaProviderFailed("fixture-glm", scope)
             repo.importSubscriptions(listOf(fresh), doc, true)
@@ -148,6 +149,18 @@ class QuotaStorageTest {
             assertFalse(id in imported.quotaFailures)
             assertTrue("fixture-glm" in imported.quotaProviderFailures)
             assertEquals(fresh, imported.visibleSubscriptions.single { it.id == id })
+
+            // A request started before the import may finish after the file owns this ID.
+            assertFalse(id in repo.visibleQuotaProviders(scope))
+            val guarded = QuotaService(context) { _, _, _ -> throw AssertionError("文件行不能请求服务商") }
+            assertFalse(guarded.refreshVisibleCodex())
+            val late = fresh.copy(measuredAt = fresh.measuredAt!! + 120L, source = "合成服务读数")
+            assertFalse(repo.saveProviderReading(late, scope, requireVisible = true))
+            assertFalse(repo.saveProviderReading(late, scope))
+            repo.markQuotaProviderFailed(id, scope, requireVisible = true)
+            val retained = repo.current()
+            assertFalse(id in retained.quotaFailures)
+            assertEquals(fresh, retained.visibleSubscriptions.single { it.id == id })
 
             repo.markQuotaDocumentFailed(doc)
             val failedDoc = SettingsRepository(context).current()
@@ -164,6 +177,19 @@ class QuotaStorageTest {
             assertFalse(id in refreshed.quotaFailures)
             assertTrue("fixture-glm" in refreshed.quotaProviderFailures)
             assertEquals(newer, refreshed.visibleSubscriptions.single { it.id == id })
+
+            val annotated = newer.copy(note = "合成文件备注", expireDate = "2031-02-01")
+            repo.saveSubscriptions(listOf(annotated))
+            repo.importSubscriptions(listOf(newer), doc, false)
+            assertEquals(annotated, repo.current().visibleSubscriptions.single { it.id == id })
+            val fileEpoch = checkNotNull(repo.quotaFileEpochForReplacement(id))
+            assertTrue(repo.saveProviderReading(late, scope, replaceFileEpoch = fileEpoch))
+            assertEquals(late, repo.current().visibleSubscriptions.single { it.id == id })
+            repo.markQuotaProviderFailed(id, scope)
+            repo.importSubscriptions(listOf(annotated.copy(measuredAt = late.measuredAt!! + 60L)), doc, false)
+            val retainedProvider = repo.current()
+            assertEquals(late, retainedProvider.visibleSubscriptions.single { it.id == id })
+            assertTrue(id in retainedProvider.quotaProviderFailures)
         } finally {
             repo.saveSubscriptions(listOf(original))
             repo.saveProviderReading(original)
