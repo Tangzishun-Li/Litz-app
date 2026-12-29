@@ -79,6 +79,20 @@ class ReleaseManifest(unittest.TestCase):
     def test_patch_upgrade_uses_the_new_base_version_on_all_three_platforms(self):
         self.check_stable_and_desktop_upgrade("5.4.1", 56, "5.4.0", 55, "5.4.0-preview.1")
 
+    def test_android_542_upgrades_without_a_desktop_preview(self):
+        tag = "v5.4.2"
+        name = "Litz-5.4.2.apk"
+        body = b"fixture-android"
+        entry = release.package_entry(tag, "android", "5.4.2", 57, len(body), hashlib.sha256(body).hexdigest())
+        raw = release.index_bytes(tag, [entry])
+        assets = [asset(name, body, tag), asset(release.INDEX, raw, tag)]
+        packages = release.verify_index(dict(tag_name=tag, draft=False, prerelease=False, assets=assets), raw)
+        self.assertEqual([entry], packages)
+        for previous, code in (("5.4.1", 56), ("5.4.0", 55)):
+            self.assertEqual(entry, publisher.select(packages, "android", "universal", previous, os_major=26, code=code))
+        with self.assertRaises(ValueError):
+            publisher.select(packages, "android", "universal", "5.4.2", os_major=26, code=57)
+
     def check_stable_and_desktop_upgrade(self, target, target_code, previous, previous_code, current):
         tag = "v" + target
         preview = target + "-preview.1"
