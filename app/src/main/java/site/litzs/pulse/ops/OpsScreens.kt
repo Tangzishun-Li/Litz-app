@@ -221,7 +221,7 @@ internal fun OpsDeskContent(
                                 ) { Text("飞牛 NAS 与线路") }
                             }
                         }
-                        item { OpsBackupSummary(latest) { showSection(OPS_TAB_BACKUP) } }
+                        item { OpsBackupSummary(latest, healthContext) { showSection(OPS_TAB_BACKUP) } }
                         if (active.isEmpty()) {
                             item { OpsEventLink(active) { showSection(OPS_TAB_EVENTS) } }
                         }
@@ -287,7 +287,7 @@ internal fun OpsDeskContent(
                 if (!enabled || latest == null) {
                     item { Notice(if (!enabled) "巡检已关闭" else "尚未收到备份记录") }
                 } else {
-                    item { OpsBackupSummary(latest) }
+                    item { OpsBackupSummary(latest, healthContext) }
                     if (latest.backups.isNotEmpty()) {
                         item {
                             Options(listOf("按服务器", "按业务"), if (byBusiness) 1 else 0) { byBusiness = it == 1 }
@@ -304,7 +304,10 @@ internal fun OpsDeskContent(
                             itemsIndexed(
                                 rows.sortedWith(compareBy({ opsHostOrder(it.host) }, { it.group }, { it.mode })),
                                 key = { index, row -> "ops-backup-$byBusiness-${row.host}-${row.group}-${row.mode}-$index" },
-                            ) { _, backup -> OpsBackupCard(backup, byBusiness, healthContext) }
+                            ) { _, backup ->
+                                val source = latest.hosts.firstOrNull { it.id == backup.host }
+                                OpsBackupCard(backup, byBusiness, healthContext, source)
+                            }
                         }
                     }
                 }

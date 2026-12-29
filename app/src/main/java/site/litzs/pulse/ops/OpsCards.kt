@@ -170,9 +170,11 @@ internal fun OpsLine(label: String, value: String) {
 }
 
 @Composable
-internal fun OpsBackupSummary(report: OpsReport, onOpen: (() -> Unit)? = null) {
+internal fun OpsBackupSummary(report: OpsReport, context: OpsHealthContext, onOpen: (() -> Unit)? = null) {
     val rows = report.backups
     val (failed, pending, empty) = opsBackupCounts(rows)
+    val overdue = context.openEvents.filter { it.code == "backup_late" }
+    val overdueGroups = overdue.filter { it.group != null }.distinctBy { it.host to it.group }.size
     PanelBox(
         modifier = if (onOpen != null) Modifier.testTag("ops-open-backups") else Modifier,
         pad = 14, click = onOpen,
@@ -185,49 +187,45 @@ internal fun OpsBackupSummary(report: OpsReport, onOpen: (() -> Unit)? = null) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Tag(if (rows.isEmpty()) "暂无备份记录" else "${rows.size} 项备份", Print, Paper)
             if (failed > 0) Tag("失败 $failed", Copper, SoftOrange)
+            if (overdue.any { it.host == "fleet" && it.group == null }) Tag("备份检查逾期", Copper, SoftOrange)
+            if (overdueGroups > 0) Tag("逾期 $overdueGroups 组", Copper, SoftOrange)
             if (pending > 0) Tag("待传 $pending", Copper, SoftOrange)
             if (empty > 0) Tag("尚无归档 $empty", Quiet, Paper)
+            if (!context.realtime) Tag(if (context.stale) "巡检过期" else "上次记录", Quiet, Paper)
         }
         if (onOpen == null) {
             val nas = report.hosts.firstOrNull { it.id == "nas" }
             OpsLine("飞牛 NAS", opsNasLabel(nas))
         }
-        if (onOpen == null || report.backupAt != null) OpsLine("最近备份检查", opsTime(report.backupAt))
-        if (onOpen == null || report.drillAt != null) OpsLine("最近恢复演练", opsTime(report.drillAt))
-        if (onOpen == null) OpsLine("数据库演练", opsTime(report.pgDrillAt))
+        if (onOpen == null || report.backupAt != null) OpsLine("最近备份检查", opsBackupTime(report.backupAt, report.checked))
+        if (onOpen == null || report.drillAt != null) OpsLine("最近恢复演练", opsBackupTime(report.drillAt, report.checked))
+        if (onOpen == null) OpsLine("数据库演练", opsBackupTime(report.pgDrillAt, report.checked))
     }
 }
 
 @Composable
-internal fun OpsBackupCard(backup: OpsBackup, byBusiness: Boolean, context: OpsHealthContext) {
-    val label = opsBackupUpperLabel(backup)
-    val status = when {
-        label != "正常" || context.realtime -> label
-        context.stale -> "待更新"
-        else -> "上次正常"
-    }
+internal fun OpsBackupCard(backup: OpsBackup, byBusiness: Boolean, context: OpsHealthContext, source: OpsHost?) {
+    val notes = opsBackupNotes(backup, source, context)
     val problem = backup.failed || backup.pending > 0
-    val tint = when {
-        problem -> Copper
-        backup.empty || !context.realtime -> Quiet
-        else -> Tide
-    }
     PanelBox(pad = 14, modifier = Modifier.testTag("ops-backup-${backup.host}-${backup.group}-${backup.mode}")) {
         val title = if (byBusiness) opsHostLabel(backup.host) else opsBackupGroupLabel(backup.group)
         val mode = opsBackupModeLabel(backup.mode)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Strong(if (title == mode) title else "$title · $mode", 17, modifier = Modifier.padding(end = 8.dp), lines = 3)
-            Tag(status, tint, if (problem) SoftOrange else if (tint == Tide) SoftSea else Paper)
+            Tag(opsBackupUpperLabel(backup), if (problem) Copper else Quiet, if (problem) SoftOrange else Paper)
+        }
+        if (notes.isNotEmpty()) {
+            Text(notes.joinToString(" · "), color = Copper, fontSize = 14.sp, lineHeight = 21.sp)
         }
         val metadata = buildList {
-            add(opsCount(backup.versions) + " 个版本")
+            if (problem || backup.empty || backup.versions == 0) add(opsCount(backup.versions) + " 个版本")
             if (backup.failed && backup.pending > 0) add("待传 " + opsCount(backup.pending))
             if (backup.empty && problem) add(if (backup.mode == "book") "尚无归档" else "暂无新增")
             add(opsRetentionLabel(backup))
         }
         Text(metadata.joinToString(" · "), color = Quiet, fontSize = 14.sp, lineHeight = 21.sp)
         HorizontalDivider(Modifier.padding(top = 9.dp), color = Line)
-        opsBackupTimeline(backup).forEach { (name, value) -> OpsLine(name, value) }
+        opsBackupTimeline(backup, context.checked).forEach { (name, value) -> OpsLine(name, value) }
     }
 }
 
