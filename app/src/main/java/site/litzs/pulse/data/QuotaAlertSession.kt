@@ -23,25 +23,18 @@ internal class QuotaAlertSession(
     private val current: () -> Boolean,
 ) {
     private val dayStart = quotaDayStart(now)
-    private val names = settings.visibleSubscriptions.groupingBy { it.name }.eachCount()
+    private val failures = settings.quotaFailures
     private val disconnected = AiProvider.entries.filter { it.requiresKey && it !in connected }.map { it.id }
-    private val meters = settings.subscriptions.mapIndexed { index, sub ->
+    private val meters = settings.subscriptions.map { sub ->
         val generation = settings.quotaAlertGenerations[sub.id] ?: 0L
-        val document = sub.source == QUOTA_DOCUMENT_SOURCE
-        val refreshable = if (document) {
-            settings.quotaDocument.isNotBlank() && settings.quotaDocumentRows?.contains(quotaDigest(sub.id)) != false
-        } else sub.id == AiProvider.CODEX.id || connected.any { it.id == sub.id }
-        val key = quotaWatchKey(
-            account, sub.id, generation, settings.quotaDocument.takeIf { document }, settings.quotaDocumentEpoch,
-        )
-        val label = sub.name.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }
-            .trim().take(48).ifBlank { "AI 账号" }
-        val name = if ((names[sub.name] ?: 0) > 1) "$label · ${index + 1}" else label
+        val document = settings.quotaWatchSource(sub)
+        val refreshable = if (document != null) document.isNotBlank()
+            else sub.id == AiProvider.CODEX.id || connected.any { it.id == sub.id }
+        val key = quotaWatchKey(account, sub.id, generation, document, settings.quotaDocumentEpoch)
         QuotaMeter(
-            sub, key, name, generation,
-            visible = sub.id !in settings.hiddenSubscriptions &&
-                (sub.id !in disconnected || sub.source == QUOTA_DOCUMENT_SOURCE),
-            failed = sub.id in settings.quotaFailures,
+            sub, key, settings.quotaAccountName(sub), generation,
+            visible = sub.id !in settings.hiddenSubscriptions && (sub.id !in disconnected || document != null),
+            failed = sub.id in failures,
             now = now,
             minimum = store.minimum,
             canMonitor = refreshable,
