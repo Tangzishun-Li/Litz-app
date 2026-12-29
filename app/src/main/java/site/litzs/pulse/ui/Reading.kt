@@ -27,6 +27,10 @@ import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
+import site.litzs.pulse.widget.BookWidgets
+import site.litzs.pulse.widget.FOLLOW_TAB
+import site.litzs.pulse.widget.READING_FOLLOW
+import site.litzs.pulse.widget.ShelfCards
 
 internal enum class ShelfPanel {
     SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE, JOURNAL, FILTER,
@@ -59,7 +63,12 @@ private class ShelfInventory(c:android.content.Context,val books:List<Volume>) {
 }
 
 @Composable
-internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
+internal fun Bookshelf(
+    active: Boolean = true,
+    followWidget: Int = 0,
+    consumeFollow: () -> Unit = {},
+    read: () -> Unit,
+) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val p = remember { c.getSharedPreferences("library_edition", 0) }
@@ -108,7 +117,7 @@ internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
     val parts by Part.revision.collectAsState()
     val audioOn=remember(parts){AudioBooks.enabled(c)}
     val hasBooks=remember(audioRevision,audioOn){audioOn && AudioBooks.ids(c).isNotEmpty()}
-    val tabs=remember(snapshot,controls.folders,controls.hideEmpty,hasBooks) {
+    val tabs=remember(snapshot,controls.folders,controls.hideEmpty,hasBooks,filter == FOLLOW_TAB) {
         buildList {
             if (controls.folders) add("文件夹")
             val defaults=if(controls.hideEmpty)snapshot?.nonempty ?: listOf("全部") else ShelfLogic.builtin
@@ -117,6 +126,7 @@ internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
             if(snapshot?.series==true)add("系列")
             if(hasBooks)add("有声书")
             addAll(defaults.filterNot { it=="全部" || it=="在读" })
+            if (filter == FOLLOW_TAB && FOLLOW_TAB !in defaults) add(FOLLOW_TAB)
         }
     }
     val category=filter.takeIf {it in tabs || it.startsWith(FOLDER) || it.startsWith(SERIES) ||
@@ -188,6 +198,20 @@ internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
     fun close() {
         focused = null
         panel = null
+    }
+    LaunchedEffect(active, followWidget) {
+        if (!active || followWidget <= 0) return@LaunchedEffect
+        if (Part.READER.enabled(c) && BookWidgets.owns(c, followWidget) &&
+            BookWidgets.face(c, followWidget).kind == READING_FOLLOW) {
+            close()
+            exitManagement()
+            pendingUnlock = null
+            keywords = false
+            query = ""
+            refinement = ShelfFilter()
+            changeCategory(FOLLOW_TAB)
+        }
+        consumeFollow()
     }
     fun work(label: String, task: suspend () -> String) {
         if (job?.isActive == true) return
@@ -464,7 +488,9 @@ internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
             Shortcut(Mark.ALERT,"重试失败项","共 "+failed.size+" 本"){check(failed)}
             TextButton({
                 ReaderStore.prefs(c).edit().apply { show.forEach {putInt(it.id+"new",0)} }.apply()
-                ReaderStore.rev.value++;close()
+                ReaderStore.rev.value++
+                ShelfCards.redrawReadingUpdates(c)
+                close()
             }){Text("清除当前组新增标记")}
             var monitor by remember { mutableStateOf(Serials.monitoring(c)) }
             BookSwitch("自动检查",monitor,"约每 8 小时，跳过私密、已读完、暂停查更和停用分组的书"){monitor=it;Serials.schedule(c,it)}

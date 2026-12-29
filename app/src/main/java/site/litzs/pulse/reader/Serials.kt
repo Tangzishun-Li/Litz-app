@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.*
 import site.litzs.pulse.data.*
+import site.litzs.pulse.widget.ShelfCards
 
 internal object Serials {
     private val locks = ConcurrentHashMap<String, Mutex>()
@@ -289,6 +290,9 @@ internal object Serials {
         ReaderStore.prefs(c).edit().putBoolean(id+"updateFailed",true).apply()
         ReaderStore.rev.value++
         throw e
+    } finally {
+        if (ReaderStore.prefs(c).getInt(id + "new", 0) > 0)
+            ShelfCards.redrawReadingUpdates(c)
     }
 
     private suspend fun refresh(c: Context, id: String): Int =
