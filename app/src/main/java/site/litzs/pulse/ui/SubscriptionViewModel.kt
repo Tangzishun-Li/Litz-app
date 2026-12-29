@@ -131,7 +131,7 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fileCount() = repo.current().let { state ->
-        state.subscriptions.count { state.linkedQuotaRow(it) }
+        state.subscriptions.count { state.linkedQuotaRow(it) && quotaDigest(it.id) !in state.quotaDocumentMissing }
     }
 
     fun connect(uri: Uri, epoch: Long) = run {

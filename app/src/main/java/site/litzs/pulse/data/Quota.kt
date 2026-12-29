@@ -52,8 +52,10 @@ internal fun SettingsState.quotaWatchSource(row: Subscription): String? = when {
 }
 
 internal val SettingsState.quotaFailures: Set<String>
-    get() = if (quotaDocumentFailed) {
-        quotaProviderFailures + subscriptions.filter { linkedQuotaRow(it) }.map { it.id }
+    get() = if (quotaDocumentFailed || quotaDocumentMissing.isNotEmpty()) {
+        quotaProviderFailures + subscriptions.filter {
+            linkedQuotaRow(it) && (quotaDocumentFailed || quotaDigest(it.id) in quotaDocumentMissing)
+        }.map { it.id }
     } else quotaProviderFailures
 
 private fun String.quotaLabel(): String = buildString {

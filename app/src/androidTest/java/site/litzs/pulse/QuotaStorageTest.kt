@@ -178,6 +178,13 @@ class QuotaStorageTest {
             assertTrue("fixture-glm" in refreshed.quotaProviderFailures)
             assertEquals(newer, refreshed.visibleSubscriptions.single { it.id == id })
 
+            val activeLink = refreshed.quotaWatchSource(newer)
+            repo.importSubscriptions(listOf(unrelated.copy(source = QUOTA_DOCUMENT_SOURCE)), doc, false)
+            val partial = repo.current()
+            assertEquals(activeLink, partial.quotaWatchSource(newer))
+            assertTrue(id in partial.quotaFailures)
+            repo.importSubscriptions(listOf(newer), doc, false)
+            assertFalse(id in repo.current().quotaFailures)
             val annotated = newer.copy(note = "合成文件备注", expireDate = "2031-02-01")
             repo.saveSubscriptions(listOf(annotated))
             repo.importSubscriptions(listOf(newer), doc, false)

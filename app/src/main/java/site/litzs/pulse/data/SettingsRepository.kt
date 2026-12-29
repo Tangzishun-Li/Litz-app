@@ -64,6 +64,7 @@ data class SettingsState(
     // Rebinding an imported snapshot is an identity change even if the URI is temporary.
     val quotaDocumentEpoch: Long = 0L,
     val quotaDocumentRows: Set<String>? = null,
+    val quotaDocumentMissing: Set<String> = emptySet(),
 )
 
 val SettingsState.deviceToMeasure: String
@@ -297,6 +298,8 @@ class SettingsRepository(context: Context) {
         androidx.datastore.preferences.core.longPreferencesKey("quota_document_epoch")
     private val keyQuotaDocumentRows =
         androidx.datastore.preferences.core.stringSetPreferencesKey("quota_document_rows")
+    private val keyQuotaDocumentMissing =
+        androidx.datastore.preferences.core.stringSetPreferencesKey("quota_document_missing")
     private val keyHiddenQuotaIds =
         androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_quota_ids")
     private val keyQuotaProviderFailures =
@@ -576,6 +579,7 @@ class SettingsRepository(context: Context) {
                 quotaDocument = prefs[keyQuotaDocument].orEmpty(),
                 quotaDocumentEpoch = prefs[keyQuotaDocumentEpoch] ?: 0L,
                 quotaDocumentRows = prefs[keyQuotaDocumentRows],
+                quotaDocumentMissing = prefs[keyQuotaDocumentMissing].orEmpty(),
                 hiddenSubscriptions = prefs[keyInvisible].orEmpty(),
                 quotaProviderFailures = prefs[keyQuotaProviderFailures].orEmpty(),
                 quotaProviderFailureReasons = decodeFailureReasons(prefs[keyQuotaFailureReasons]),
@@ -1035,7 +1039,16 @@ class SettingsRepository(context: Context) {
                     )
                 failures = failures - s.id
             }
-            prefs[keyQuotaDocumentRows] = members
+            // A partial export can omit one account. Keep its identity within this
+            // grant only, and mark the old reading unusable until the row returns.
+            val missing = if (reconnect || document.isBlank()) emptySet() else
+                merged.values.asSequence()
+                    .filter { it.source == QUOTA_DOCUMENT_SOURCE && it.id !in hidden }
+                    .map { quotaDigest(it.id) }
+                    .filter { it !in members && previousMembers?.contains(it) != false }.toSet()
+            prefs[keyQuotaDocumentRows] = members + missing
+            if (missing.isEmpty()) prefs.remove(keyQuotaDocumentMissing)
+            else prefs[keyQuotaDocumentMissing] = missing
             prefs[keySubscriptions] = encodeSubscriptions(merged.values.toList())
             if (failures.isEmpty()) prefs.remove(keyQuotaProviderFailures)
             else if (failures != prefs[keyQuotaProviderFailures].orEmpty()) prefs[keyQuotaProviderFailures] = failures
@@ -1163,6 +1176,7 @@ class SettingsRepository(context: Context) {
             it.remove(keyQuotaDocument)
             it[keyQuotaDocumentEpoch] = (it[keyQuotaDocumentEpoch] ?: 0L) + 1L
             it.remove(keyQuotaDocumentRows)
+            it.remove(keyQuotaDocumentMissing)
             it.remove(keyHiddenQuotaIds)
             it.remove(keyQuotaDocumentFailed)
         }

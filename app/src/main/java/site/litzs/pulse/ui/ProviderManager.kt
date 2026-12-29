@@ -42,7 +42,7 @@ internal fun ProviderManager(
     val provider = AiProvider.entries.find { it.id == configuring && it.requiresKey }
     val linked = settings.quotaDocument.isNotBlank()
     val files = settings.subscriptions.filter { it.source == QUOTA_DOCUMENT_SOURCE }
-    val count = files.count { settings.linkedQuotaRow(it) }
+    val count = files.count { settings.linkedQuotaRow(it) && quotaDigest(it.id) !in settings.quotaDocumentMissing }
     val epoch = settings.quotaDocumentEpoch
     var confirmFile by remember(settings.quotaDocumentEpoch) { mutableStateOf<Uri?>(null) }
     var disconnect by remember(settings.quotaDocumentEpoch) { mutableStateOf(false) }
@@ -105,8 +105,13 @@ internal fun ProviderManager(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(settings.quotaAccountName(s))
-                        if (s.source == QUOTA_DOCUMENT_SOURCE)
-                            Text(if (settings.linkedQuotaRow(s)) "关联文件" else "单次快照", color = Quiet)
+                        if (s.source == QUOTA_DOCUMENT_SOURCE) Text(
+                            when {
+                                !settings.linkedQuotaRow(s) -> "单次快照"
+                                quotaDigest(s.id) in settings.quotaDocumentMissing -> "本次快照暂缺"
+                                else -> "关联文件"
+                            }, color = Quiet,
+                        )
                     }
                     Switch(
                         s.id !in settings.hiddenSubscriptions,

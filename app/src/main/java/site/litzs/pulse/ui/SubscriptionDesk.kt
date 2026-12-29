@@ -141,7 +141,7 @@ internal fun SubscriptionDesk(
             }
         val notice = status.ifBlank { task.messageFor(settings) }
         if (notice.isNotBlank()) item { Text(notice, color = Quiet) }
-        if (settings.quotaDocumentFailed && list.none { it.source == QUOTA_DOCUMENT_SOURCE })
+        if (settings.quotaDocumentFailed && list.none { settings.linkedQuotaRow(it) })
             item { Text("关联快照文件同步失败", color = MaterialTheme.colorScheme.error) }
         items(list, key = { it.id }) { s ->
             val reading = s.quotaReading(now, failed = s.id in failures)
@@ -149,7 +149,12 @@ internal fun SubscriptionDesk(
             val failed = reading.failed
             val fromFile = s.source == QUOTA_DOCUMENT_SOURCE
             val fileLinked = settings.linkedQuotaRow(s)
-            val failureReason = if (fromFile) "" else settings.quotaProviderFailureReasons[s.id].orEmpty()
+            val failureReason = when {
+                fileLinked && !settings.quotaDocumentFailed && quotaDigest(s.id) in settings.quotaDocumentMissing ->
+                    "本次快照缺少该账号"
+                fromFile -> ""
+                else -> settings.quotaProviderFailureReasons[s.id].orEmpty()
+            }
             val fresh = reading.freshness == Freshness.Valid
             Surface(
                 onClick = {
