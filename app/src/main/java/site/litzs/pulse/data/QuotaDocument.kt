@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -45,7 +46,7 @@ internal class QuotaDocument(context: Context) {
                 val uri = repo.current().quotaDocument
                 if (uri.isEmpty() || needed?.invoke() == false) return@withLock false
                 try {
-                    val records = read(Uri.parse(uri))
+                    val records = runInterruptible { read(Uri.parse(uri)) }
                     if (needed?.invoke() == false) return@withLock false
                     repo.importSubscriptions(records, uri, false)
                     true

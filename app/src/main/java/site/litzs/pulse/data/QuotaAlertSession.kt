@@ -3,6 +3,15 @@ package site.litzs.pulse.data
 import android.content.Context
 import java.util.UUID
 
+/** A lost grant is terminal. A changing local snapshot is retried without claiming success. */
+internal sealed interface QuotaBaseline {
+    data object Retired : QuotaBaseline
+    data object Ready : QuotaBaseline
+    data object Retry : QuotaBaseline
+    data object Rejected : QuotaBaseline
+    class Read(val provider: AiProvider?) : QuotaBaseline
+}
+
 /** One validated, serialized pass over the current subscriptions. Never retains credentials. */
 internal class QuotaAlertSession(
     private val app: Context,
@@ -18,18 +27,24 @@ internal class QuotaAlertSession(
     private val disconnected = AiProvider.entries.filter { it.requiresKey && it !in connected }.map { it.id }
     private val meters = settings.subscriptions.mapIndexed { index, sub ->
         val generation = settings.quotaAlertGenerations[sub.id] ?: 0L
-        val origin = if (sub.source == QUOTA_DOCUMENT_SOURCE) "file\n" + settings.quotaDocument else "app"
-        val id = quotaAlertSubscriptionHash(sub.id, generation)
+        val document = sub.source == QUOTA_DOCUMENT_SOURCE
+        val refreshable = if (document) {
+            settings.quotaDocument.isNotBlank() && settings.quotaDocumentRows?.contains(quotaDigest(sub.id)) != false
+        } else sub.id == AiProvider.CODEX.id || connected.any { it.id == sub.id }
+        val key = quotaWatchKey(
+            account, sub.id, generation, settings.quotaDocument.takeIf { document }, settings.quotaDocumentEpoch,
+        )
         val label = sub.name.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }
             .trim().take(48).ifBlank { "AI 账号" }
         val name = if ((names[sub.name] ?: 0) > 1) "$label · ${index + 1}" else label
         QuotaMeter(
-            sub, quotaDigest("$account\n$id\n$origin"), name, generation,
+            sub, key, name, generation,
             visible = sub.id !in settings.hiddenSubscriptions &&
                 (sub.id !in disconnected || sub.source == QUOTA_DOCUMENT_SOURCE),
             failed = sub.id in settings.quotaFailures,
             now = now,
             minimum = store.minimum,
+            canMonitor = refreshable,
         )
     }.associateBy { it.key }
 
@@ -45,7 +60,7 @@ internal class QuotaAlertSession(
             if (meter == null) {
                 cancel(key)
                 watches.remove(key)
-            } else if (!meter.visible) {
+            } else if (!meter.visible || (!meter.canMonitor && (watch.task != null || watch.daily != null))) {
                 if (!watch.paused) cancel(key)
                 watches[key] = watch.pause(now)
             } else {
@@ -57,7 +72,7 @@ internal class QuotaAlertSession(
     }
 
     fun persist(): Boolean = store.write(
-        watches, watches.any { (key, watch) -> watch.active && meters[key]?.visible == true },
+        watches, watches.any { (key, watch) -> watch.active && !watch.paused && meters[key]?.visible == true },
     )
 
     private fun cancel(key: String) {
@@ -79,25 +94,42 @@ internal class QuotaAlertSession(
         return watch.captureVersion
     }
 
-    fun baseline(key: String, version: String, requestedAt: Long? = null): Subscription? {
-        val meter = meters[key]?.takeIf { it.visible } ?: return null
-        val watch = watches[key] ?: return null
-        if ((watch.task?.done != false && watch.daily == null) ||
-            version.isBlank() || version != watch.captureVersion) return null
-        if (requestedAt != null && (meter.sample(watch)?.at ?: 0L) >= requestedAt) return null
-        return meter.subscription
+    fun baseline(key: String, version: String, retry: Boolean): QuotaBaseline {
+        val meter = meters[key]?.takeIf { it.visible && it.canMonitor } ?: return QuotaBaseline.Retired
+        val watch = watches[key] ?: return QuotaBaseline.Retired
+        if (version.isBlank() || version != watch.captureVersion || watch.paused) return QuotaBaseline.Retired
+        if (watch.captureSince == 0L) return QuotaBaseline.Ready
+        if (watch.captureFailed && !retry) return QuotaBaseline.Retired
+        if ((meter.sample(watch)?.at ?: 0L) >= watch.captureSince) {
+            evaluate(only = key)
+            return QuotaBaseline.Ready
+        }
+        if (retry && (watch.captureFailed || now - watch.captureSince > QUOTA_CAPTURE_MAX_WAIT)) {
+            watches[key] = watch.copy(captureSince = now, captureFailed = false)
+        }
+        if (meter.subscription.source == QUOTA_DOCUMENT_SOURCE) return QuotaBaseline.Read(null)
+        val provider = AiProvider.entries.firstOrNull { it.id == meter.subscription.id }
+        return if (provider == null) QuotaBaseline.Retired else QuotaBaseline.Read(provider)
     }
 
-    fun evaluate(only: String? = null) {
+    fun evaluate(only: String? = null, pendingOnly: Boolean = false) {
         for ((key, watch) in watches.toMap()) {
             if (!current()) return
             if (only != null && only != key) continue
-            val meter = meters[key]?.takeIf { it.visible && watch.active } ?: continue
+            val meter = meters[key]?.takeIf { it.visible && watch.active && !watch.paused } ?: continue
             val sample = meter.sample(watch)
+            val captured = !pendingOnly && watch.captureSince > 0L && (sample?.at ?: 0L) >= watch.captureSince
+            fun advance(tracker: QuotaUsage?, kind: QuotaNoticeKind): QuotaUsage? {
+                if (tracker == null || (pendingOnly && (tracker.done || tracker.used + 1e-9 < tracker.target))) return tracker
+                return usage(meter, tracker, sample, kind)
+            }
             watches[key] = watch.copy(
-                task = watch.task?.let { usage(meter, it, sample, QuotaNoticeKind.TASK) },
-                daily = watch.daily?.let { usage(meter, it, sample, QuotaNoticeKind.DAILY) },
-                lowState = watch.low?.let { low(meter, it, watch.lowState) } ?: QuotaAlertState(),
+                task = advance(watch.task, QuotaNoticeKind.TASK),
+                daily = advance(watch.daily, QuotaNoticeKind.DAILY),
+                lowState = if (pendingOnly && watch.lowState.low.isEmpty()) watch.lowState
+                    else watch.low?.let { low(meter, it, watch.lowState) } ?: QuotaAlertState(),
+                captureSince = if (captured) 0L else watch.captureSince,
+                captureFailed = !captured && watch.captureFailed,
             )
         }
     }

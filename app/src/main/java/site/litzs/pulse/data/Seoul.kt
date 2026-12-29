@@ -72,7 +72,15 @@ internal object Seoul {
             }
         }
 
-    fun read(p: Pairing?, path: String, body: String? = null): String {
+    fun read(p: Pairing?, path: String, body: String? = null): String =
+        read(p, path, body, baseline = false)
+
+    fun readQuotaBaseline(p: Pairing?, path: String, body: String?): String {
+        require(path == "/codex" || path.startsWith("/quota/"))
+        return read(p, path, body, baseline = true)
+    }
+
+    private fun read(p: Pairing?, path: String, body: String?, baseline: Boolean): String {
         require(p != null && supports(p)) { "请先验证手机" }
         val request = PhoneIdentity.request(PhoneIdentity.EDGE, path, body?.toByteArray())
         val client =
@@ -89,7 +97,9 @@ internal object Seoul {
                     "/codex" -> codex
                     else -> http
                 }
-        return answer(path, client.newCall(request).execute())
+        val call = client.newCall(request)
+        if (baseline) call.timeout().timeout(8L, TimeUnit.SECONDS)
+        return answer(path, call.execute(), baseline = baseline)
     }
 
     /**
@@ -112,6 +122,7 @@ internal object Seoul {
         path: String,
         response: okhttp3.Response,
         detailed: Boolean = false,
+        baseline: Boolean = false,
         onResponse: ((okhttp3.Response) -> Unit)? = null,
     ): String {
         return response.use {
@@ -167,6 +178,7 @@ internal object Seoul {
                             503 -> if (path == "/codex") "请检查服务器的 Codex 登录和网络" else "服务器正在启动"
                             else -> "服务器查询失败（HTTP ${it.code}）"
                         },
+                    transient = baseline && (it.code == 408 || it.code in 500..599),
                     fleetDenied = path == "/node" && (it.code == 401 || it.code == 403),
                 )
             }

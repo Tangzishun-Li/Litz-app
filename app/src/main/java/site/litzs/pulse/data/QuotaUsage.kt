@@ -18,9 +18,16 @@ internal data class QuotaAlertAccount(
     val taskDone: Boolean,
     val dailyDone: Boolean,
     internal val editVersion: String = "",
+    val canMonitor: Boolean = true,
+    val capturing: Boolean = false,
+    val captureExpiresAt: Long = 0L,
+    val captureFailed: Boolean = false,
+    val captureVersion: String = "",
 )
 
 internal data class QuotaSample(val at: Long, val remaining: Double, val reset: Long?)
+
+internal const val QUOTA_CAPTURE_MAX_WAIT = 135L
 
 /**
  * Consecutive samples of a single percentage window. Never add a weekly and a five-hour
@@ -64,6 +71,8 @@ internal data class QuotaWatch(
     val lowState: QuotaAlertState = QuotaAlertState(),
     val paused: Boolean = false,
     val captureVersion: String = "",
+    val captureSince: Long = 0L,
+    val captureFailed: Boolean = false,
 ) {
     val empty: Boolean get() = task == null && daily == null && low == null
     val active: Boolean get() = task?.done == false || daily != null || low != null
@@ -74,6 +83,8 @@ internal data class QuotaWatch(
         lowState = QuotaAlertState(),
         paused = true,
         captureVersion = "",
+        captureSince = 0L,
+        captureFailed = false,
     )
 }
 
@@ -85,8 +96,9 @@ internal class QuotaMeter(
     val generation: Long,
     val visible: Boolean,
     val failed: Boolean,
-    now: Long,
+    private val now: Long,
     minimum: Long,
+    val canMonitor: Boolean = true,
 ) {
     private val current = subscription.quotaReading(now, failed).windows.takeIf {
         visible && !failed && (subscription.measuredAt ?: 0L) >= minimum
@@ -114,11 +126,19 @@ internal class QuotaMeter(
 
     fun project(watch: QuotaWatch, dayStart: Long): QuotaAlertAccount {
         val daily = watch.daily?.onDay(dayStart)
+        // A killed process or a delayed scheduler must never leave an unbounded spinner.
+        val expired = watch.captureSince > 0L && now - watch.captureSince > QUOTA_CAPTURE_MAX_WAIT
+        val capturing = watch.captureSince > 0L && !watch.captureFailed && !expired
         return QuotaAlertAccount(
             key, name, labels, selected(watch), sample(watch) != null,
             watch.task?.target, daily?.target, watch.low,
             watch.task?.progress, daily?.progress,
             watch.task?.done == true, daily?.done == true, watch.version,
+            canMonitor = canMonitor,
+            capturing = capturing,
+            captureExpiresAt = if (capturing) watch.captureSince + QUOTA_CAPTURE_MAX_WAIT + 1L else 0L,
+            captureFailed = watch.captureFailed || expired,
+            captureVersion = watch.captureVersion,
         )
     }
 
@@ -140,7 +160,9 @@ internal class QuotaMeter(
         val switched = hash != prior.windowHash
         val startTask = restartTask || switched || next.task != prior.task?.target
         val startDaily = switched || prior.daily == null
-        if ((next.task != null && startTask) || (next.daily != null && startDaily)) {
+        val capture = (next.task != null && startTask) || (next.daily != null && startDaily)
+        if (capture) {
+            require(canMonitor) { "请先关联可刷新的用量来源" }
             require(chosen != null) { "请选择可用的额度周期" }
         }
         require(next.low == null || next.low == prior.low || labels.isNotEmpty()) {
@@ -162,9 +184,15 @@ internal class QuotaMeter(
             if (prior.low == next.low) prior.lowState else QuotaAlertState(),
             captureVersion = when {
                 !usesWindow -> ""
-                (task != null && startTask) || (daily != null && startDaily) -> version
+                capture -> version
                 else -> prior.captureVersion
             },
+            captureSince = when {
+                !usesWindow -> 0L
+                capture -> now
+                else -> prior.captureSince
+            },
+            captureFailed = usesWindow && !capture && prior.captureFailed,
         )
     }
 }

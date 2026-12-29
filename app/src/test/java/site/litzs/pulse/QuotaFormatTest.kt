@@ -510,6 +510,10 @@ class QuotaFormatTest {
         assertEquals("5h", initial.window)
         val goals = initial.copy(task = 5, daily = 7, low = 15)
         val watch = a.edit(QuotaWatch(), goals, false, 100L, 10L, "first")
+        assertEquals(100L, watch.captureSince)
+        assertTrue(a.project(watch, 10L).capturing)
+        assertFalse(a.project(watch.copy(captureFailed = true), 10L).capturing)
+        assertTrue(a.project(watch.copy(captureFailed = true), 10L).captureFailed)
         assertNull(watch.task?.progress)
         assertEquals(99L, watch.daily?.previous?.at)
         assertEquals(91.0, checkNotNull(watch.daily?.previous).remaining, 0.0)
@@ -528,6 +532,23 @@ class QuotaFormatTest {
         assertEquals(115L, restart.task?.since)
         assertEquals(watch.daily, restart.daily)
         assertEquals("", restart.pause(117L).captureVersion)
+    }
+
+    @Test fun temporaryQuotaFilesDoNotShareHistoryOrStartAutomaticGoals() {
+        val old = quotaWatchKey("phone", "same", 0L, "", 1L)
+        val next = quotaWatchKey("phone", "same", 0L, "", 2L)
+        assertNotEquals(old, next)
+        assertNotEquals(next, quotaWatchKey("phone", "same", 0L, null, 2L))
+        assertEquals(quotaWatchKey("phone", "same", 0L, null, 2L),
+            quotaWatchKey("phone", "same", 0L, null, 3L))
+        val row = Subscription("same", "Local", "", measuredAt = 100L,
+            windows = listOf(QuotaWindow("5h", 91.0)), source = QUOTA_DOCUMENT_SOURCE)
+        val meter = QuotaMeter(row, next, row.name, 0L, true, false, 101L, 0L, canMonitor = false)
+        val item = meter.project(QuotaWatch(), 10L)
+        assertFalse(item.canMonitor)
+        for (goal in listOf(item.copy(task = 5), item.copy(daily = 5))) {
+            assertTrue(runCatching { meter.edit(QuotaWatch(), goal, false, 101L, 10L, "version") }.isFailure)
+        }
     }
 
     @Test fun quotaAlertThresholdPrefsAreOptionalAndBounded() {
