@@ -39,10 +39,10 @@ internal data class QuotaAlertScan(
     val measured: Set<String>,
 )
 
-private fun quotaDigest(raw: String): String =
+internal fun quotaDigest(raw: String): String =
     MessageDigest.getInstance("SHA-256")
         .digest(raw.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+        .toHexString()
 
 internal fun quotaAlertAccountKey(
     pairingUrl: String?,
