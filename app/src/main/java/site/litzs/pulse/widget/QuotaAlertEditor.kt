@@ -100,19 +100,24 @@ private suspend fun QuotaEdit.applyAndSchedule(app: Context) = withContext(NonCa
     val binding = ServiceProfile.bindingRevision.value
     val version = QuotaAlerts.saveAccount(app, account, restartTask)
     if (ServiceProfile.bindingRevision.value != binding || !Part.AI.enabled(app)) return@withContext false
-    try {
-        // Preserve the next scheduled check for the other accounts on this phone.
-        RefreshPlan.QUOTA.schedule(app)
-        if (QuotaAlerts.enabled(app)) {
-            if (captureBaseline) QuotaRefreshWorker.startBaseline(app, account.key, version)
-            else if (evaluateExisting) QuotaAlerts.evaluate(app)
-        }
+    suspend fun attempt(action: suspend () -> Unit): Boolean = try {
+        action()
         true
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         false
     }
+    // The immediate read can still run even if WorkManager rejects its fallback.
+    val started = attempt {
+        if (QuotaAlerts.enabled(app)) {
+            if (captureBaseline) QuotaRefreshWorker.startBaseline(app, account.key, version)
+            else if (evaluateExisting) QuotaAlerts.evaluate(app)
+        }
+    }
+    // Always try to keep the next scheduled check for the other accounts on this phone.
+    val scheduled = attempt { RefreshPlan.QUOTA.schedule(app) }
+    started && scheduled
 }
 
 @Composable
