@@ -118,7 +118,7 @@ class GalleryTest {
         // Only the development job supplies this argument. The workspace suite
         // still walks the entire gallery and checks all interactions below.
         val preview = InstrumentationRegistry.getArguments().getString("preview")
-        check(preview == null || preview in setOf("preview-workspace", "preview-music", "preview-all"))
+        check(preview == null || preview in setOf("preview-workspace", "preview-music", "preview-all", "preview-details"))
         check(Build.HARDWARE in setOf("ranchu","goldfish"))
         check(PhoneIdentity.HUB=="https://test.invalid/pulse")
         val output=File(c.getExternalFilesDir(null),"gallery").apply{mkdirs()}
@@ -202,7 +202,24 @@ class GalleryTest {
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0,0)) }
         ui.setContent {
             ChajianTheme {
-                if(extra==1) LabelStudio {}
+                if (extra < 0) key(extra) {
+                    Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
+                        when (extra) {
+                            -1 -> SchedulePreferences()
+                            -2 -> OpsPreview542(backups = false)
+                            -3 -> OpsPreview542(backups = true)
+                            -4 -> WidgetsPreview542()
+                            -5 -> DiscoveryPreview542(feedback = false)
+                            -6 -> {
+                                val client = remember { previewFavorites542() }
+                                MusicDesk(state, active = false, account = client)
+                            }
+                            -7 -> PlayerRoom(null, 0) {}
+                            else -> error("Unknown preview")
+                        }
+                    }
+                }
+                else if(extra==1) LabelStudio {}
                 else if(extra==2) {
                     val deck=LitzPlayer.state.value
                     val parts=LyricTimeline.parse("[00:01]有一只小小的白船\n[00:02]绕过长满青草的岛屿")
@@ -375,6 +392,104 @@ class GalleryTest {
                 } finally { bmp.recycle() }
             }
             error("Blank capture or unreadable status bar on $name")
+        }
+        fun readerShot() {
+            rssSession = runBlocking {
+                ReaderSession(c, GalleryRssRemote(rssAccount)).also {
+                    it.sync(rssAccount, null)
+                    it.open()
+                }
+            }
+            ui.runOnIdle { extra = 7 }
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("b5-rss-list-page").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-inbox").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(GalleryRssRemote.TITLE).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("b5-rss-list-page").assertIsDisplayed()
+            ui.onNodeWithTag("rss-inbox").assertIsDisplayed()
+            ui.onNodeWithTag("rss-list-count").assertIsDisplayed().assertTextContains("1 未读 · 1 篇")
+            ui.onNodeWithText(GalleryRssRemote.TITLE).assertIsDisplayed()
+            ui.onAllNodesWithTag("rss-story-row").assertCountEquals(1)
+            ui.onNodeWithText("这里还没有文章").assertDoesNotExist()
+            ui.onNodeWithText("从喜欢的来源开始").assertDoesNotExist()
+            ui.onNodeWithText("此范围暂时没有更多文章").assertDoesNotExist()
+            ui.onNodeWithText("最新文章").assertIsDisplayed()
+            ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
+            ui.onNodeWithContentDescription("搜索文章").assertIsDisplayed()
+            ui.onNodeWithTag("rss-refresh-alerts").assertIsDisplayed()
+            capture("b5-rss-list")
+            ui.runOnIdle { extra = 0 }
+            ui.waitForIdle()
+            rssSession.stop()
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, rssAccount))
+        }
+        if (preview == "preview-details") {
+            fun scene(number: Int) {
+                ui.runOnIdle { extra = number }
+                ui.waitForIdle()
+            }
+            fun frame(name: String) {
+                println("Preview frame: $name")
+                capture(name)
+            }
+            ui.runOnIdle { target = Destination.LIBRARY }
+            ui.waitUntil(12_000L) { ui.activity.hasWindowFocus() &&
+                ui.onAllNodesWithTag("library-list").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("library-service-health").assertIsDisplayed()
+            ui.onNodeWithTag("library-video-subscriptions").assertIsDisplayed()
+            frame("library")
+            readerShot()
+            scene(-1)
+            ui.onNodeWithText("全局计划").assertIsDisplayed()
+            frame("refresh-plan")
+            scene(-2)
+            ui.onNodeWithTag("ops-summary-card").assertIsDisplayed()
+            ui.onNodeWithText("主机健康").assertIsDisplayed()
+            frame("ops-overview")
+            scene(-3)
+            ui.onNodeWithText("备份与留存").assertIsDisplayed()
+            ui.onNodeWithText("来源异常 1 台").assertIsDisplayed()
+            frame("ops-backup")
+            scene(-4)
+            ui.onNodeWithTag("widgets-preview-542").assertIsDisplayed()
+            ui.onNodeWithText("唱片封面").assertIsDisplayed()
+            frame("widgets-live")
+            scene(-5)
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("brief-name").assertTextContains("GitHub 仓库发现").assertIsDisplayed()
+            ui.onNodeWithTag("brief-all-head").assertTextContains("全部原刊 17 项", substring = true).assertIsDisplayed()
+            ui.onNodeWithTag("brief-title-0").assertTextContains("paperkite/LeafPress", substring = true).assertIsDisplayed()
+            frame("discovery")
+            scene(-6)
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("cloud-heart").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("cloud-heart").assertTextContains("网易云收藏").performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("银色电台").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(hasText("网易云收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+            ui.onNodeWithTag("cloud-tracks").assertIsDisplayed()
+            frame("music-favorites")
+            scene(0)
+            val demo = Track("123456789012345678901234", "潮汐信笺", "十二月的回声", "海边三重奏",
+                "本机", 245, "song", "", "", 0L, "")
+            runBlocking {
+                ListeningLibrary.register(c, listOf(demo,
+                    demo.copy(key = "8".repeat(24), source = "本机副本", duration = 244),
+                    demo.copy(key = "9".repeat(24), artist = "海边乐队")))
+            }
+            ui.runOnIdle {
+                LitzPlayer.publish(c, Deck(songs = listOf(demo), position = 91_000L, duration = 245_000L))
+            }
+            scene(-7)
+            ui.onNodeWithTag("player-song-details").assertTextContains(demo.name).performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("歌曲详情").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("写入位置", substring = true).assertDoesNotExist()
+            frame("music-details")
+            scene(0)
+            scene(-7)
+            ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("可选版本  2").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("续播").assertIsDisplayed()
+            ui.onNodeWithText("核对版本").assertIsDisplayed()
+            frame("music-candidates")
+            return
         }
         for((name,screen) in images){
             if (preview == "preview-music") break
@@ -774,28 +889,7 @@ class GalleryTest {
         ui.onNodeWithText("处理器").assertIsDisplayed()
         Assert.assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
         ui.runOnIdle { extra = 0 }
-        rssSession = runBlocking {
-            ReaderSession(c, GalleryRssRemote(rssAccount)).also {
-                it.sync(rssAccount, null)
-                it.open()
-            }
-        }
-        ui.runOnIdle { extra = 7 }
-        ui.waitUntil(12_000) { ui.onAllNodesWithTag("b5-rss-list-page").fetchSemanticsNodes().isNotEmpty() }
-        ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-inbox").fetchSemanticsNodes().isNotEmpty() }
-        ui.waitUntil(12_000) { ui.onAllNodesWithText(GalleryRssRemote.TITLE).fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("b5-rss-list-page").assertIsDisplayed()
-        ui.onNodeWithTag("rss-inbox").assertIsDisplayed()
-        ui.onNodeWithTag("rss-list-count").assertIsDisplayed().assertTextContains("1 未读 · 1 篇")
-        ui.onNodeWithText(GalleryRssRemote.TITLE).assertIsDisplayed()
-        ui.onAllNodesWithTag("rss-story-row").assertCountEquals(1)
-        ui.onNodeWithText("这里还没有文章").assertDoesNotExist()
-        ui.onNodeWithText("从喜欢的来源开始").assertDoesNotExist()
-        ui.onNodeWithText("此范围暂时没有更多文章").assertDoesNotExist()
-        capture("b5-rss-list")
-        ui.runOnIdle { extra = 0 }
-        runCatching { rssSession.stop() }
-        android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, rssAccount))
+        readerShot()
         ui.runOnIdle { target = Destination.HOME }
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("home-list").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("home-list").performScrollToNode(hasTestTag("home-activity"))

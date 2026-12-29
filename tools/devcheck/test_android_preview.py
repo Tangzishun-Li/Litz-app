@@ -39,6 +39,17 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preview.files("preview-../music")
 
+    def test_detail_set_keeps_existing_gallery_unchanged(self):
+        expected = set("library b5-rss-list discovery refresh-plan ops-overview ops-backup widgets-live music-favorites music-details music-candidates".split())
+        self.assertEqual(preview.files("preview-details"), {name+".png": "details" for name in expected})
+        self.assertFalse(set(preview.files("preview-details")) & set(preview.files("preview-all")))
+        with tempfile.TemporaryDirectory() as tmp:
+            for group in ("identity", "screenFixtures", "previewGallery"):
+                (Path(tmp) / (group + ".log")).write_text("result", encoding="utf-8")
+            plan("preview", "complete", "preview-details", tmp)
+            (Path(tmp) / "screenFixtures.log").unlink()
+            plan("preview", "complete", "preview-details", tmp, ok=False)
+
     def test_workflow_only_accepts_manual_preview_inputs(self):
         workflow = (ROOT / ".github/workflows/devcheck.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
