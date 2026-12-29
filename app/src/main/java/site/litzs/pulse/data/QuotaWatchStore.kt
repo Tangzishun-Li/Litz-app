@@ -87,6 +87,7 @@ private fun QuotaWatch.json() = JSONObject()
     .put("version", version).put("window", windowHash)
     .put("paused", paused).put("capture", captureVersion)
     .put("captureSince", captureSince).put("captureFailed", captureFailed)
+    .put("disabledDailySentOn", disabledDailySentOn)
     .put("task", task?.json()).put("daily", daily?.json()).put("threshold", low)
     .put("account", lowState.account).put("notice", lowState.noticeState)
     .put("low", JSONArray(lowState.low.sorted()))
@@ -107,6 +108,7 @@ private fun JSONObject.watch() = QuotaWatch(
     captureVersion = optString("capture", ""),
     captureSince = optLong("captureSince"),
     captureFailed = optBoolean("captureFailed"),
+    disabledDailySentOn = optLong("disabledDailySentOn").takeIf { it > 0L },
     task = optJSONObject("task")?.usage(),
     daily = optJSONObject("daily")?.usage(),
     low = optInt("threshold").takeIf { it in 1..100 },

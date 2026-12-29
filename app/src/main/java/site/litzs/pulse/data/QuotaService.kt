@@ -267,9 +267,12 @@ internal class QuotaService(
 
     suspend fun codex() =
         withContext(Dispatchers.IO) {
+            val scope = repo.quotaScope()
+            val replace = repo.quotaFileEpochForReplacement(AiProvider.CODEX.id)
             codexLock.withLock {
-                check(Part.AI.enabled(ctx)) { "AI 订阅已关闭" }
-                refreshReading(AiProvider.CODEX, repo.quotaScope())
+                checkRefreshScope(scope)
+                refreshReading(AiProvider.CODEX, scope, replaceFileEpoch = replace)
+                Unit
             }
         }
 
@@ -280,15 +283,19 @@ internal class QuotaService(
             require(p.requiresKey)
             val key = raw.trim()
             require(key.length in 1..4096 && key.all { it.code in 33..126 }) { "请输入有效的 API Key" }
+            val scope = repo.quotaScope()
+            val replace = repo.quotaFileEpochForReplacement(p.id)
             lock.withLock {
-                check(Part.AI.enabled(ctx)) { "AI 订阅已关闭" }
-                val scope = repo.quotaScope()
+                checkRefreshScope(scope)
                 val record = fetch(p, scope, key)
                 checkRefreshScope(scope)
                 val hadKey = keys.configured(p)
                 val previousKey = if (hadKey) runCatching { keys.read(p) }.getOrNull() else null
                 keys.write(p, key)
-                if (!repo.saveProviderReading(record, scope, newCredential = previousKey != key)) {
+                val saved = repo.saveProviderReading(
+                    record, scope, newCredential = previousKey != key, replaceFileEpoch = replace,
+                )
+                if (!saved) {
                     if (previousKey != null) runCatching { keys.write(p, previousKey) }
                     else runCatching { keys.remove(p) }
                     throw IllegalStateException("配对或授权已更改，请重新验证")
@@ -299,48 +306,45 @@ internal class QuotaService(
     suspend fun disconnect(p: AiProvider) =
         withContext(Dispatchers.IO) { lock.withLock { keys.remove(p) } }
 
-    suspend fun refresh(p: AiProvider) =
-        withContext(Dispatchers.IO) {
-            lock.withLock {
-                if (Part.AI.enabled(ctx) && keys.configured(p)) {
-                    refreshReading(p, repo.quotaScope())
-                }
-            }
-        }
+    suspend fun refresh(p: AiProvider) {
+        if (p.requiresKey) refreshVisibleProvider(p)
+    }
 
-    suspend fun refreshVisible(): List<String> {
-        if (!Part.AI.enabled(ctx)) return emptyList()
-        val ids = repo.current().visibleSubscriptions.map { it.id }.toSet()
+    suspend fun refreshVisibleCodex(): Boolean = refreshVisibleProvider(AiProvider.CODEX)
+
+    private suspend fun refreshVisibleProvider(provider: AiProvider): Boolean = withContext(Dispatchers.IO) {
+        val scope = repo.quotaScope()
+        val generation = repo.visibleQuotaProviders(scope)[provider.id] ?: return@withContext false
+        refreshSelected(provider) { repo.visibleQuotaProviders(scope)[provider.id] == generation }
+    }
+
+    suspend fun refreshVisible(): List<String> = withContext(Dispatchers.IO) {
+        if (!Part.AI.enabled(ctx)) return@withContext emptyList()
+        val scope = repo.quotaScope()
+        val targets = repo.visibleQuotaProviders(scope)
         val errors = mutableListOf<String>()
-        if (AiProvider.CODEX.id in ids) {
-            try {
-                codex()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                errors += "Codex"
-            }
-        }
-        for (p in configured().filter { it.id in ids }) {
+        for (p in listOf(AiProvider.CODEX) + configured()) {
+            val generation = targets[p.id] ?: continue
             if (!Part.AI.enabled(ctx)) break
             try {
-                refresh(p)
+                // A document can take this provider's ID while we wait for the provider lock.
+                refreshSelected(p) { repo.visibleQuotaProviders(scope)[p.id] == generation }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 errors += p.title
             }
         }
-        return errors
+        errors
     }
 
-    internal suspend fun refreshForAlert(p: AiProvider, needed: suspend () -> Boolean) =
+    internal suspend fun refreshSelected(p: AiProvider, needed: suspend () -> Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val mutex = if (p == AiProvider.CODEX) codexLock else lock
             mutex.withLock {
                 val scope = repo.quotaScope()
                 if (!Part.AI.enabled(ctx) || (p.requiresKey && !keys.configured(p)) || !needed()) {
-                    return@withLock
+                    return@withLock false
                 }
                 refreshReading(p, scope, needed)
             }
@@ -348,27 +352,36 @@ internal class QuotaService(
 
     private suspend fun refreshReading(
         p: AiProvider, scope: QuotaScope, needed: (suspend () -> Boolean)? = null,
-    ) {
+        replaceFileEpoch: Long? = null,
+    ): Boolean {
         val record = try {
             fetch(p, scope, if (p.requiresKey) keys.read(p) else null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (needed?.invoke() != false) repo.markQuotaProviderFailed(p.id, scope, connectionMessage(e))
+            if (needed?.invoke() != false) {
+                repo.markQuotaProviderFailed(p.id, scope, connectionMessage(e), requireVisible = needed != null)
+            }
             throw e
         }
         checkRefreshScope(scope)
-        if (needed?.invoke() == false) return
-        if (!repo.saveProviderReading(record, scope)) {
+        if (needed?.invoke() == false) return false
+        val saved = repo.saveProviderReading(
+            record, scope, requireVisible = needed != null, replaceFileEpoch = replaceFileEpoch,
+        )
+        if (!saved) {
+            if (needed?.invoke() == false) return false
             throw IllegalStateException("配对或授权已更改，请重新查询")
         }
+        return true
     }
 
     private suspend fun checkRefreshScope(scope: QuotaScope) {
         currentCoroutineContext().ensureActive()
         check(Part.AI.enabled(ctx)) { "AI 订阅已关闭" }
         val current = repo.quotaScope()
-        check(scope.sameAccount(current.pairing, current.binding, current.authEpoch)) {
+        check(scope.moduleRevision == current.moduleRevision &&
+            scope.sameAccount(current.pairing, current.binding, current.authEpoch)) {
             "配对或授权已更改，请重新查询"
         }
     }

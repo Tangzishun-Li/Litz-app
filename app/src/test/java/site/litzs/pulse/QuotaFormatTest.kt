@@ -478,6 +478,10 @@ class QuotaFormatTest {
         assertEquals(2.5, nextWindow.used, 0.0)
         val reached = nextWindow.observe(QuotaSample(210L, 37.5, 400L))
         assertEquals(5.0, reached.used, 0.0)
+        assertTrue(reached.observe(null).pending)
+        assertTrue(reached.observe(QuotaSample(209L, 99.0, 400L)).pending)
+        assertTrue(reached.observe(QuotaSample(410L, 98.0, 600L)).pending)
+        assertFalse(reached.copy(done = true).observe(null).pending)
         val completed = QuotaWatch(task = reached.copy(done = true))
         assertFalse(completed.active)
         assertTrue(completed.copy(daily = reached.copy(done = true)).active)
@@ -493,6 +497,7 @@ class QuotaFormatTest {
         assertTrue(old.onDay(yesterday).done)
         val daily = old.onDay(today)
         assertFalse(daily.done)
+        assertFalse(old.copy(done = false).onDay(today).observe(null).pending)
         assertNull(daily.observe(QuotaSample(midnight - 1, 80.0, null)).progress)
         val baseline = daily.observe(QuotaSample(midnight + 3, 45.0, null))
         assertEquals(0.0, baseline.used, 0.0)
@@ -532,6 +537,16 @@ class QuotaFormatTest {
         assertEquals(115L, restart.task?.since)
         assertEquals(watch.daily, restart.daily)
         assertEquals("", restart.pause(117L).captureVersion)
+
+        val sent = watch.copy(task = null, daily = checkNotNull(watch.daily).copy(used = 7.0, done = true), low = null)
+        val stopped = a.edit(sent, a.project(sent, 10L).copy(daily = null), false, 118L, 10L, "stop")
+        assertNull(stopped.daily)
+        assertFalse(stopped.active)
+        assertFalse(stopped.empty)
+        val again = a.edit(stopped, a.project(stopped, 10L).copy(daily = 5), false, 119L, 10L, "again")
+        assertTrue(checkNotNull(again.daily).done)
+        assertFalse(checkNotNull(again.onDay(130L).daily).done)
+        assertTrue(stopped.onDay(130L).empty)
     }
 
     @Test fun temporaryQuotaFilesDoNotShareHistoryOrStartAutomaticGoals() {
