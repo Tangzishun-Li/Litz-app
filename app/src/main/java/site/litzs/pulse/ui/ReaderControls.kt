@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.AlertKind
@@ -173,23 +176,70 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
 }
 
 @Composable
+internal fun ReaderCardPreview(sample: ReaderSample) {
+    ReaderCardPreview(sample.title, sample.message, sample.lines.firstOrNull())
+}
+
+@Composable
+private fun ReaderCardPreview(label: String, message: String?, line: ReaderCardLine?) {
+    val ink = Color(0xfff6fafc)
+    val paper = Color(0xffd3e4ea)
+    val mint = Color(0xff97e4d6)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Strong(line?.title ?: label, 18, ink, lines = 3)
+            val body = line?.excerpt ?: message.orEmpty()
+            if (body.isNotBlank()) Text(body, color = paper, fontSize = 15.sp, lineHeight = 21.sp,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            val meta = line?.let(::readerRowMeta).orEmpty()
+            if (meta.isNotBlank()) Text(meta, color = mint, fontSize = 13.sp, lineHeight = 18.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (line != null) {
+            Spacer(Modifier.width(12.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(label.substringBeforeLast(' '), color = paper, fontSize = 13.sp)
+                Strong(label.substringAfterLast(' '), 15, mint)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ReaderCardSettings(actions: ReaderActions, shelf: ReaderShelf, close: () -> Unit) {
-    var showSync by remember { mutableStateOf(false) }
+    val c = LocalContext.current
+    val who = actions.session.account
+    val draft = remember(who) { mutableStateOf(ReaderCards.face(c, who)) }
+    val accountRevision by ReaderSchedule.accountsChanged.collectAsState()
+    val partRevision by Part.revision.collectAsState()
+    val opened = remember(who) { accountRevision }
+    val valid = remember(c, who, accountRevision, partRevision) {
+        val owner = ReaderSchedule.owner(c)
+        Part.READ_YOU.enabled(c) && opened == accountRevision && (owner == null || owner == who)
+    }
+    if (!valid) {
+        LaunchedEffect(who) { close() }
+        return
+    }
+    var showSync by remember(who) { mutableStateOf(false) }
     if (showSync) {
         ReaderSyncSettings(actions) { showSync = false }
     } else {
-        ReaderCardSettingsBody(actions, shelf, close) { showSync = true }
+        ReaderCardSettingsBody(actions, shelf, draft, close) { showSync = true }
     }
 }
 
 @Composable
 private fun ReaderCardSettingsBody(
-    actions: ReaderActions, shelf: ReaderShelf, close: () -> Unit, onSync: () -> Unit,
+    actions: ReaderActions, shelf: ReaderShelf, draft: MutableState<ReaderFace>, close: () -> Unit, onSync: () -> Unit,
 ) {
     val c = LocalContext.current
     val who = actions.session.account
-    var face by remember(who) { mutableStateOf(ReaderCards.face(c, who)) }
+    var face by draft
     val items = remember(face, shelf.rows) { face.visible(shelf) }
+    val preview = remember(face, items) {
+        if (face.titles) items.firstOrNull()?.readerCardLine(face.excerpts) else null
+    }
     var message by remember { mutableStateOf("") }
     var choosing by remember { mutableStateOf(false) }
     val plan = ReaderSchedule.plan(c, who)
@@ -206,26 +256,23 @@ private fun ReaderCardSettingsBody(
     LibrarySheet("文章桌面卡", close) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            PanelBox(color = Navy) {
-                Strong(if (face.enabled) face.mode.label + "   " + items.size else "最新文章", 19, Foam)
-                Spacer(Modifier.height(8.dp))
-                when {
-                    !face.enabled -> Small("已关闭", Cloud)
-                    items.isEmpty() -> Small("暂时没有匹配的文章", Cloud)
-                    !face.titles -> Small("打开最新文章", Cloud)
-                    else -> for (story in items.take(3)) {
-                        Small(story.articleLabel, Panel, lines = 1)
-                        Small(
-                            listOf(story.sourceLabel, minuteTime(story.entry.published)).filter { it.isNotBlank() }
-                                .joinToString(" · "),
-                            Cloud, lines = 1,
-                        )
-                        Spacer(Modifier.height(5.dp))
-                    }
-                }
-            }
-            PreferenceFlag("允许桌面显示当前账号的统计", face.enabled) { face = face.copy(enabled = it) }
+            PreferenceFlag("允许桌面显示当前账号的文章", face.enabled) { face = face.copy(enabled = it) }
             if (face.enabled) {
+                val shown = when {
+                    !face.titles -> 0
+                    face.excerpts -> 2
+                    else -> 1
+                }
+                ReaderSegments(listOf("仅统计", "标题", "标题和摘要"), shown) {
+                    face = face.copy(titles = it > 0, excerpts = it == 2)
+                }
+                PanelBox(color = Color(0xff102d3e), pad = 15) {
+                    ReaderCardPreview(
+                        face.mode.label + " " + items.size,
+                        if (items.isEmpty()) "暂时没有匹配的文章" else "打开最新文章",
+                        preview,
+                    )
+                }
                 ReaderSegments(ViewMode.entries.map { it.label }, face.mode.ordinal) { face = face.copy(mode = ViewMode.entries[it]) }
                 if (face.source == null) ReaderSegments(listOf("全分区") + Kind.entries.map { it.label },
                     (face.kind?.ordinal ?: -1) + 1) { face = face.copy(kind = Kind.entries.getOrNull(it - 1)) }
@@ -235,15 +282,12 @@ private fun ReaderCardSettingsBody(
                     else -> "所有订阅"
                 }
                 Shortcut(Mark.FOLDER, "选择来源", label) { choosing = true }
-                PreferenceFlag("允许桌面显示文章标题", face.titles) { face = face.copy(titles = it) }
                 if (face.titles) {
-                    Notice("原有设置继续最多显示 5 条标题；可选择 15 条以滚动显示更多标题，可能增加桌面隐私暴露，可随时改回。")
                     ReaderSegments(listOf("最多 5 条", "最多 15 条"), if (face.limit == 15) 1 else 0) {
                         face = face.copy(limit = if (it == 1) 15 else 5)
                     }
                 }
-                Small("同步频率：" + schedule, Quiet, lines = 7)
-                TextButton(onSync) { Text("同步与提醒设置") }
+                TextButton(onSync) { Text("同步与提醒 · " + schedule.substringBefore('；')) }
             }
             if (message.isNotBlank()) Notice(message)
         }
