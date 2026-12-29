@@ -168,7 +168,7 @@ class WidgetChoicesTest {
         assertTrue(albumWide.showSub)
         assertTrue(albumWide.showPrevious)
         assertFalse(albumWide.compact)
-        assertEquals(1, albumWide.titleMaxLines)
+        assertEquals(2, albumWide.titleMaxLines)
 
         val albumMinimum = recordCardPlan(RecordStyle.ALBUM, 208, 102, 1.7f)
         assertTrue(albumMinimum.showSub)
@@ -182,7 +182,9 @@ class WidgetChoicesTest {
         assertTrue(albumMedium.showBadge)
         assertTrue(albumMedium.showPrevious)
 
-        assertTrue(recordCardPlan(RecordStyle.ALBUM, 340, 150, 1f, detail = true).showDetail)
+        val albumWithNext = recordCardPlan(RecordStyle.ALBUM, 340, 150, 1f, detail = true)
+        assertTrue(albumWithNext.showDetail)
+        assertEquals(1, albumWithNext.titleMaxLines)
         assertTrue(recordCardPlan(RecordStyle.LYRICS, 340, 150, 1f, detail = true).showDetail)
         assertFalse(recordCardPlan(RecordStyle.ALBUM, 248, 110, 1f, detail = true).showDetail)
         val track = Track("synthetic-key", "合成曲名", "合成歌手", "合成专辑", "本机", 120, "song", "", "", 0, "")
