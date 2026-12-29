@@ -1818,6 +1818,37 @@ class RssWorkflowTest {
             assertEquals(android.view.View.GONE, compactLines.visibility)
             assertTrue(compactLines.text.isEmpty())
             assertTrue(compactRoot.contentDescription?.contains(source.story.title) == true)
+
+            // The shelf has a flattened heading but no inline HTML. Only a user-selected
+            // excerpt card may look up the matching cached article or saved full text.
+            val cached = source.story.copy(
+                link = "https://example.invalid/river",
+                summary = "Community Unconfirmed",
+                content = "<h2>Community</h2><h2>Unconfirmed</h2><p>缓存里的潮汐记录。</p>",
+            )
+            session.relayTransaction(true) { replaceBody(cached) }
+            assertNull(session.shelf.value.rows.first { it.entry.id == cached.id }.entry.content)
+            assertTrue(ReaderCards.currentLines(c).single().excerpt.isEmpty())
+            val showBody = ReaderFace(enabled = true, titles = true, source = 81, excerpts = true)
+            ReaderCards.save(c, session, showBody)
+            ui.waitUntil(5_000) { ReaderCards.currentLines(c).single().excerpt == "缓存里的潮汐记录。" }
+            val cachedToken = ReaderCards.currentLines(c).single().token
+            assertEquals(cached.id, ReaderCards.claimTarget(c, cachedToken))
+            assertTrue(session.article(cached.id).entry.unread)
+            session.relayTransaction(true) {
+                replaceBody(cached.copy(content = "<h2>Community</h2><h2>Unconfirmed</h2>"))
+                cacheText(cached.id, cached.link, ReaderContent("<p>离线全文里的潮汐记录。</p>", "", emptyList(), false))
+            }
+            ui.waitUntil(5_000) { ReaderCards.currentLines(c).single().excerpt == "离线全文里的潮汐记录。" }
+            assertEquals(cachedToken, ReaderCards.currentLines(c).single().token)
+            session.clearText(cached.id)
+            ui.waitUntil(5_000) { ReaderCards.currentLines(c).single().excerpt.isEmpty() }
+            ReaderIntents.lock(source.account).withLock {
+                ReaderCards.save(c, session, showBody)
+                ReaderCards.save(c, session, showBody.copy(excerpts = false))
+            }
+            assertTrue(ReaderCards.currentLines(c).single().excerpt.isEmpty())
+            assertTrue(source.writes.isEmpty())
             val prefs = c.getSharedPreferences("rss-reader-clock", 0)
             ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30))
             assertEquals(30, prefs.getInt("minutes." + source.account, -1))
