@@ -68,12 +68,7 @@ internal data class RecordCardPlan(
     val detailSizeSp: Float,
 )
 
-/**
- * Keep the original card hierarchy at every legal 4x2 size: artwork, title, sub,
- * badge and all visible keys. Font growth is absorbed by fitting the text column,
- * not by deleting artist/song/previous. Narrow artwork cards use a vertical
- * cover + text / full-width transport reflow so all three 48dp keys stay usable.
- */
+/** Reserve the complete transport row before fitting either style's text. */
 internal fun recordCardPlan(
     style: RecordStyle,
     widthDp: Int,
@@ -81,25 +76,22 @@ internal fun recordCardPlan(
     fontScale: Float,
     detail: Boolean = false,
 ): RecordCardPlan {
+    if (style == RecordStyle.ALBUM) return sleevePlan(widthDp, heightDp, fontScale, detail)
     val scale = fontScale.coerceIn(1f, 2f)
-    val lyrics = style == RecordStyle.LYRICS
-    // Reserve the 48dp transport row (and lyric card vertical padding) before text.
-    val textBudget = heightDp - if (lyrics) 58f else 48f
+    val textBudget = heightDp - 58f
     val showSub = textBudget >= 20f
-    val titleMaxLines = if (lyrics) (if (textBudget >= 72f) 2 else 1) else 1
+    val titleMaxLines = if (textBudget >= 72f) 2 else 1
     val showDetail = detail && textBudget >= 72f
-    val baseTitle = if (lyrics) 19f else 18f
-    val baseSub = if (lyrics) 14f else 12f
-    val baseBadge = if (lyrics) 12f else 11f
-    val baseDetail = if (lyrics) 11f else 10f
-    val baseRows =
-        if (lyrics) baseTitle * titleMaxLines + baseSub
-        else baseTitle + baseSub + baseBadge
+    val baseTitle = 19f
+    val baseSub = 14f
+    val baseBadge = 12f
+    val baseDetail = 11f
+    val baseRows = baseTitle * titleMaxLines + baseSub
     val needed = (baseRows + if (showDetail) baseDetail else 0f) * 1.48f
     val safeBudget = (textBudget - 1.5f).coerceAtLeast(12f)
     val fit = (safeBudget / (needed * scale)).coerceIn(.45f, 1f)
     return RecordCardPlan(
-        compact = if (lyrics) widthDp < 236 else widthDp < 308,
+        compact = widthDp < 236,
         showSub = showSub,
         showBadge = true,
         showPrevious = true,
@@ -151,7 +143,11 @@ internal object RecordCards {
     private fun cacheSnapshot():Cache=synchronized(cacheLock){cache}
     private fun cacheUpdate(value:Cache){synchronized(cacheLock){cache=value}}
     private data class Source(val t:Track?,val active:Boolean,val embedded:String?,val revision:Long,val profile:Long)
-    private data class Line(val id:Long?,val action:Boolean,val index:Int,val status:String,val art:Bitmap?,val words:List<LyricLine>)
+    private data class Line(
+        val id: Long?, val playing: Boolean, val loading: Boolean, val status: String,
+        val position: Int, val count: Int, val next: String?,
+        val index: Int, val art: Bitmap?, val words: List<LyricLine>,
+    )
     private data class Frame(val deck:Deck,val art:Bitmap?,val lines:List<LyricLine>)
     fun hidden(c:Context,id:Int)=MusicRoutes.prefs(c).getBoolean("hide-song",false) ||
         MusicRoutes.prefs(c).getBoolean("hide-record-$id",false)
@@ -166,6 +162,23 @@ internal object RecordCards {
         if(watcher==null)refresh(c)
     }
     internal fun refreshCount():Long=generation.get()
+
+    // Serialize publishing with privacy redraws. A background frame composed before a
+    // hide action must never replace the redacted frame after that action returns.
+    @Synchronized private fun updateCard(
+        app: Context, manager: AppWidgetManager, id: Int, style: RecordStyle,
+        frame: Frame, index: Int, token: Long,
+    ) {
+        if (token != generation.get()) return
+        val view = sizedLayouts(app, manager.getAppWidgetOptions(id)) { size, _ ->
+            panel(
+                app, style, id, size.width.roundToInt().coerceAtLeast(1),
+                frame.deck, frame.lines, index, size.height.roundToInt().coerceAtLeast(1),
+            ) { frame.art }
+        }
+        manager.updateAppWidget(id, view)
+    }
+
     /** Resize/privacy/transport redraws only reuse the last rendered session cache; no network path. */
     @Synchronized fun redrawCached(c:Context) {
         val app=c.applicationContext
@@ -181,13 +194,9 @@ internal object RecordCards {
             val offset=deck.track?.key?.let {SongLyrics.prefs(app).getInt(it,0)} ?: 0
             LyricTimeline.index(lines,(deck.position+offset).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt())
         }
+        val frame = Frame(deck, art, lines)
         for((id,style) in widgets) {
-            runCatching {
-                val view=sizedLayouts(app,manager.getAppWidgetOptions(id)) { size,_ ->
-                    content(app,style,id,size.width.roundToInt().coerceAtLeast(1),deck,lines,index,art,size.height.roundToInt().coerceAtLeast(1))
-                }
-                manager.updateAppWidget(id,view)
-            }
+            runCatching { updateCard(app, manager, id, style, frame, index, generation.get()) }
         }
     }
     /** Widget-triggered changes include binding, resize and privacy. Position updates
@@ -201,20 +210,11 @@ internal object RecordCards {
             val widgets=runCatching {RecordStyle.entries.flatMap {style->style.ids(app).map {it to style} }}.getOrNull().orEmpty()
             if(widgets.isEmpty())return@launch
             fun render(d:Deck,lines:List<LyricLine>,i:Int,art:Bitmap?,lyricsOnly:Boolean=false) {
+                val frame = Frame(d, art, lines)
                 for ((id,style) in widgets) {
                     if(token!=generation.get())return
                     if(lyricsOnly && style!=RecordStyle.LYRICS)continue
-                    runCatching {
-                        val view=sizedLayouts(app,manager.getAppWidgetOptions(id)) { size,_ ->
-                            content(
-                                app,style,id,
-                                size.width.roundToInt().coerceAtLeast(1),
-                                d,lines,i,art,
-                                size.height.roundToInt().coerceAtLeast(1),
-                            )
-                        }
-                        if(token==generation.get())manager.updateAppWidget(id,view)
-                    }
+                    runCatching { updateCard(app, manager, id, style, frame, i, token) }
                 }
             }
             if(!Part.MUSIC.enabled(app)) {
@@ -223,7 +223,6 @@ internal object RecordCards {
                 return@launch
             }
             val needsWords=widgets.any {it.second==RecordStyle.LYRICS && !hidden(app,it.first)}
-            val needsAlbum=widgets.any {it.second==RecordStyle.ALBUM && !hidden(app,it.first)}
             val session=LitzPlayer.state.map {it.track to (it.playing || it.loading)}.distinctUntilChanged()
             combine(session,SongLyrics.embedded,SongLyrics.revision,NasAccess.changes) {
                 now,inside,rev,profile -> Source(now.first,now.second,inside?.takeIf { it.first==now.first?.key }?.second,rev,profile)
@@ -237,11 +236,15 @@ internal object RecordCards {
                 coroutineScope {
                     val art=MutableStateFlow<Bitmap?>(null)
                     val words=MutableStateFlow(emptyList<LyricLine>())
+                    val needsAlbum = Part.MUSIC.enabled(app) &&
+                        widgets.any { it.second == RecordStyle.ALBUM && !hidden(app, it.first) }
                     if(needsAlbum)launch {
                         try {
                             val file=if(source.active)PhoneAudio.playingArt(app,track) else PhoneAudio.artwork(app,track)
                             ensureActive()
-                            art.value=file?.let(::thumbnail)
+                            // Frame the thumbnail once on the existing worker. Resizes, lyric
+                            // changes and all size variants reuse the same image.
+                            art.value=file?.let(::thumbnail)?.let { albumSleeve(app, it) }
                         } catch(e:CancellationException){throw e} catch(_:Exception){ }
                     }
                     if(needsWords)launch {
@@ -256,7 +259,11 @@ internal object RecordCards {
                         if(deck.track!=track)return@collect
                         val offset=SongLyrics.prefs(app).getInt(track.key,0)
                         val current=LyricTimeline.index(lines,(deck.position+offset).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt())
-                        val updated=Line(deck.currentId,deck.playing || deck.loading,current,deck.error,cover,lines)
+                        val updated = Line(
+                            deck.currentId, deck.playing, deck.loading, deck.error,
+                            deck.index, deck.songs.size, deck.songs.getOrNull(deck.index + 1)?.name,
+                            current, cover, lines,
+                        )
                         val old=last
                         if(old!=updated) {
                             cacheUpdate(Cache(track.key,cover,lines))
@@ -275,12 +282,18 @@ internal object RecordCards {
         val edge=maxOf(opts.outWidth,opts.outHeight)
         if(edge !in 1..8000)return null
         opts.inJustDecodeBounds=false
-        while(edge/opts.inSampleSize.coerceAtLeast(1)>320)opts.inSampleSize=opts.inSampleSize.coerceAtLeast(1)*2
+        opts.inSampleSize = 1
+        while (edge > SLEEVE_MAX_EDGE * opts.inSampleSize) opts.inSampleSize *= 2
         return BitmapFactory.decodeFile(f.path,opts)
     }
 
+    /** Synthetic gallery and standalone views supply the original, unframed cover. */
     internal fun content(c:Context,style:RecordStyle,id:Int,width:Int,deck:Deck,lines:List<LyricLine>,
-                         index:Int,art:Bitmap?,height:Int=150):RemoteViews {
+                         index:Int,art:Bitmap?,height:Int=150):RemoteViews =
+        panel(c,style,id,width,deck,lines,index,height) { art?.let { albumSleeve(c, it) } }
+
+    private fun panel(c:Context,style:RecordStyle,id:Int,width:Int,deck:Deck,lines:List<LyricLine>,
+                      index:Int,height:Int,cover:()->Bitmap?):RemoteViews {
         val enabled=Part.MUSIC.enabled(c)
         val song=deck.track.takeIf { enabled }
         val masked=hidden(c,id)
@@ -294,7 +307,7 @@ internal object RecordCards {
             !enabled -> "音乐已关闭"
             song==null || masked -> style.label
             lyrics -> lines.getOrNull(index)?.text?.substringBefore('\n') ?: song.name
-            else -> song.name
+            else -> song.name.ifBlank { style.label }
         }
         val sub=when {
             !enabled -> "前往设置"
@@ -302,26 +315,25 @@ internal object RecordCards {
             masked -> if(active)"正在播放" else "已暂停"
             deck.error.isNotBlank() -> "播放中断，点按重试"
             lyrics -> lines.getOrNull(index+1)?.text?.substringBefore('\n') ?: song.artist.ifBlank {song.provider}
-            else -> listOf(song.artist,song.album).filter(String::isNotBlank).joinToString(" · ").ifEmpty {song.provider}
+            deck.loading -> "正在缓冲"
+            else -> listOf(song.artist,song.album).filter(String::isNotBlank).distinct()
+                .joinToString(" · ").ifEmpty {song.provider}
         }
         val detail=recordDetail(c,id)
         val detailText=recordDetailText(style,song,deck,masked,enabled)
-        val plan=recordCardPlan(style,width,height,c.resources.configuration.fontScale,detail)
+        val plan=recordCardPlan(style,width,height,c.resources.configuration.fontScale,
+            detail && (lyrics || detailText.isNotBlank()))
         val layout=if(style==RecordStyle.ALBUM && plan.compact) R.layout.card_sleeve_compact else style.layout
         return RemoteViews(c.packageName,layout).apply {
             setOnClickPendingIntent(R.id.playback_panel,open)
             setTextViewText(R.id.playback_title,title.take(180))
-            setTextViewTextSize(R.id.playback_title,TypedValue.COMPLEX_UNIT_SP,plan.titleSizeSp)
-            setInt(R.id.playback_title,"setMaxLines",plan.titleMaxLines)
+            applyRecordType(plan)
             setTextViewText(R.id.playback_sub,sub.take(180))
-            setTextViewTextSize(R.id.playback_sub,TypedValue.COMPLEX_UNIT_SP,plan.subSizeSp)
-            setTextViewTextSize(R.id.music_badge,TypedValue.COMPLEX_UNIT_SP,plan.badgeSizeSp)
             setTextViewText(R.id.music_badge,when {
                 masked || song==null -> "LITZ"
                 lyrics -> if(index>=0) song.name else "LITZ  /  随身听"
-                else -> "LP    "+(deck.index+1).toString().padStart(2,'0')+"    /    "+deck.songs.size
+                else -> sleeveBadge(plan,deck.index+1,deck.songs.size)
             })
-            setTextViewTextSize(R.id.record_extra,TypedValue.COMPLEX_UNIT_SP,plan.detailSizeSp)
             setTextViewText(R.id.record_extra,detailText.take(60))
             setViewVisibility(R.id.record_extra,
                 if(plan.showDetail && detailText.isNotEmpty())View.VISIBLE else View.GONE)
@@ -330,13 +342,32 @@ internal object RecordCards {
             setViewVisibility(R.id.playback_sub,if(plan.showSub)View.VISIBLE else View.GONE)
             setViewVisibility(R.id.music_badge,if(plan.showBadge)View.VISIBLE else View.GONE)
             setViewVisibility(R.id.playback_prev,if(plan.showPrevious)View.VISIBLE else View.GONE)
-            if(!lyrics) {
-                if(!masked && song!=null && art!=null)setImageViewBitmap(R.id.album_window,art)
-                else setImageViewResource(R.id.album_window,R.drawable.player_disk)
+            if (!lyrics) {
+                val image = if (!masked && song != null) cover() else null
+                if (image != null) setImageViewBitmap(R.id.album_window, image)
+                else setImageViewResource(R.id.album_window, R.drawable.sleeve_art)
+                val fallback = if (!enabled) "打开设置" else "打开音乐库"
+                setContentDescription(R.id.playback_prev, if (song == null) fallback else c.getString(R.string.player_prev))
+                setContentDescription(R.id.playback_next, if (song == null) fallback else c.getString(R.string.player_next))
+                setContentDescription(R.id.playback_toggle, when {
+                    song == null -> fallback
+                    masked -> "播放或暂停"
+                    active -> "暂停"
+                    else -> "继续播放"
+                })
+            } else {
+                setContentDescription(R.id.playback_toggle,if(active)"暂停" else if(song==null)"打开音乐库" else "继续播放")
             }
             setImageViewResource(R.id.playback_toggle,if(active)R.drawable.transport_pause else R.drawable.transport_play)
-            setContentDescription(R.id.playback_toggle,if(active)"暂停" else if(song==null)"打开音乐库" else "继续播放")
             PlaybackCard.bind(c,this,song==null,open)
         }
     }
+}
+
+internal fun RemoteViews.applyRecordType(plan: RecordCardPlan) {
+    setTextViewTextSize(R.id.playback_title, TypedValue.COMPLEX_UNIT_SP, plan.titleSizeSp)
+    setInt(R.id.playback_title, "setMaxLines", plan.titleMaxLines)
+    setTextViewTextSize(R.id.playback_sub, TypedValue.COMPLEX_UNIT_SP, plan.subSizeSp)
+    setTextViewTextSize(R.id.music_badge, TypedValue.COMPLEX_UNIT_SP, plan.badgeSizeSp)
+    setTextViewTextSize(R.id.record_extra, TypedValue.COMPLEX_UNIT_SP, plan.detailSizeSp)
 }
