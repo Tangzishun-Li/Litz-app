@@ -177,7 +177,7 @@ struct AccessView: View {
                 .onChange(of: advanced) { _, _ in clearDraft(); entryIssue = nil }
             if !advanced {
                 HStack {
-                    FinePrint("手机「账号设置 → 连接设备 → 手动配对码」生成，15 分钟内有效。")
+                    FinePrint("仅支持旧式配对码，15 分钟内有效。扫码或分项授权请用 Litz Desktop。")
                     Spacer()
                     Button("粘贴配对信息") { paste() }.disabled(store.changing)
                 }
@@ -248,8 +248,8 @@ struct AccessView: View {
             }
         } else {
             Block {
-                Heading("从手机继续", "iphone.and.arrow.forward")
-                FinePrint("在手机上点「复制地址和配对码」，将两行信息安全地传到 Mac 后粘贴。如果无法跨设备复制，直接照着手机填写地址和配对码即可。确认前不会发送，Mac 也不会拿到手机的绑定密钥。")
+                Heading("使用旧式配对码", "iphone.and.arrow.forward")
+                FinePrint("手机支持旧式配对时，可生成无需选择权限的配对码。请填写 HTTPS 地址和配对码，或粘贴两行配对信息。确认前不会发送。已有 Mac 专用令牌时，请选「高级 · 独立令牌」。")
             }
         }
     }
