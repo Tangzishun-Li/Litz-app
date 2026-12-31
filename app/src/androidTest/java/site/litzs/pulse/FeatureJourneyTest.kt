@@ -103,19 +103,33 @@ class FeatureJourneyTest {
         waitText("用量与内容  ",true)
         waitText("设备监控  ",true)
         up()
-        enter("设备总览","前台每",true)
-        tap("飞牛 NAS")
-        waitText("线路与容器")
-        tap("线路与容器")
+        val devicePlan = "查看时每 10 秒"
+        val currentPage = hasAnyAncestor(hasTestTag("litz-current-page"))
+        fun nasEntry(): SemanticsNodeInteraction {
+            ui.onNode(currentPage and hasText("设备总览")).assertIsDisplayed()
+            ui.onNode(currentPage and hasText(devicePlan, substring = true)).assertIsDisplayed()
+            return ui.onNode(currentPage and hasAnyAncestor(hasTestTag("nas-device-row")) and hasText("飞牛 NAS"))
+                .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        }
+        fun gatewayEntry(): SemanticsNodeInteraction {
+            // The overview row also contains "线路与容器". Wait for the NAS detail page.
+            waitText("设备与巡检  ·  只读")
+            return ui.onNode(currentPage and hasText("线路与容器"))
+                .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        }
+        enter("设备总览", devicePlan, true)
+        nasEntry().performClick()
+        gatewayEntry().performClick()
         waitText("暂时连不上网关")
         ui.onNodeWithContentDescription("刷新网关状态").assertIsDisplayed()
         leave()
-        waitText("线路与容器",true)
+        gatewayEntry()
         leave()
-        waitText("前台每",true)
+        waitText(devicePlan, true)
         ui.waitUntil(8_000) {
             ui.onAllNodesWithTag("litz-return-destination").fetchSemanticsNodes().isEmpty()
         }
+        nasEntry()
         up()
         enter("桌面小组件","款样式",true)
         up()
