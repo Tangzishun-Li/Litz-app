@@ -165,8 +165,8 @@ impl Feeds {
         }
     }
 
-    fn stream_indices(&mut self, global: &str) -> Vec<usize> {
-        let Some(r) = self.reader.as_mut() else {
+    fn stream_indices(&self, global: &str) -> Vec<usize> {
+        let Some(r) = self.reader.as_ref() else {
             return matching(self, global);
         };
         // Opening an unread item may mark it read. Keep that snapshot until
@@ -178,7 +178,6 @@ impl Feeds {
             .enumerate()
             .map(|(i, e)| (&e.key, i))
             .collect();
-        r.queue.retain(|key| lookup.contains_key(key));
         r.queue
             .iter()
             .filter_map(|key| lookup.get(key).copied())

@@ -50,6 +50,33 @@ struct Loaded {
     full: bool,
     key: Option<String>,
 }
+
+// Persist the same fraction of the fully expanded document that earlier
+// versions used. A folded section removes a single contiguous vertical span.
+#[derive(Clone, Copy, Default)]
+struct Fold {
+    start: f32,
+    height: f32,
+}
+
+impl Fold {
+    fn expanded(self, y: f32) -> f32 {
+        if y >= self.start && y > 0. {
+            y + self.height
+        } else {
+            y
+        }
+    }
+
+    fn visible(self, y: f32) -> f32 {
+        if y > self.start {
+            (y - self.height).max(self.start)
+        } else {
+            y
+        }
+    }
+}
+
 pub(super) struct Reader {
     pub id: String,
     queue: Vec<String>,
@@ -57,12 +84,14 @@ pub(super) struct Reader {
     body: Body,
     task: Option<Job<Loaded>>,
     summary_folded: bool,
+    summary_height: Option<([f32; 3], f32)>,
+    fold: Fold,
     full: bool,
     supplement: bool,
     status: String,
     seek: Option<f32>,
     extent: f32,
-    layout_width: Option<f32>,
+    layout: Option<[f32; 3]>,
     fraction: f32,
     saved: i64,
     find: Option<String>,
@@ -91,12 +120,14 @@ impl Reader {
             body: Body::default(),
             task: None,
             summary_folded: false,
+            summary_height: None,
+            fold: Fold::default(),
             full: false,
             supplement: false,
             status: String::new(),
             seek: Some(entry.progress),
             extent: 0.,
-            layout_width: None,
+            layout: None,
             fraction: entry.progress,
             saved: now_ms(),
             find: None,
@@ -406,6 +437,42 @@ fn source_summary(body: &Body) -> Option<SourceSummary> {
 }
 
 impl Reader {
+    fn paragraph_text(&self, prefs: &state::Preferences, index: usize) -> RichText {
+        RichText::new(&self.body.lines[index])
+            .size(prefs.font)
+            .line_height(Some(prefs.font * prefs.spacing))
+    }
+
+    // A resize while folded invalidates the measured height. Lay out only
+    // text geometry in a separate child, without painting hidden paragraphs
+    // or adding invisible targets to the selection and accessibility trees.
+    fn measure_summary(
+        &self,
+        ui: &mut Ui,
+        prefs: &state::Preferences,
+        end: usize,
+        start: f32,
+    ) -> f32 {
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("rss.summary.measure")
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(Layout::top_down(Align::Min)),
+        );
+        for i in 1..end {
+            let text = egui::WidgetText::from(self.paragraph_text(prefs, i));
+            let galley = text.into_galley(
+                &probe,
+                Some(egui::TextWrapMode::Wrap),
+                probe.available_width(),
+                egui::TextStyle::Body,
+            );
+            probe.allocate_space(galley.size());
+            probe.add_space(6.);
+        }
+        (probe.min_rect().bottom() - start).max(0.)
+    }
+
     fn paragraph_ui(
         &self,
         ui: &mut Ui,
@@ -415,9 +482,7 @@ impl Reader {
         speaking_jump: Option<usize>,
         first: &mut Option<usize>,
     ) {
-        let mut text = RichText::new(&self.body.lines[index])
-            .size(prefs.font)
-            .line_height(Some(prefs.font * prefs.spacing));
+        let mut text = self.paragraph_text(prefs, index);
         if heading {
             text = text.strong();
         }
@@ -439,15 +504,17 @@ impl Reader {
         ui: &mut Ui,
         prefs: &state::Preferences,
         summary: SourceSummary,
+        document_top: f32,
         speaking_jump: Option<usize>,
         first: &mut Option<usize>,
-    ) {
+    ) -> Fold {
         if self.goto && self.anchor.is_some_and(|i| i < summary.end)
             || speaking_jump.is_some_and(|i| i < summary.end)
         {
             self.summary_folded = false;
         }
         let tint = accent(ui);
+        let mut fold = Fold::default();
         let background = ui.visuals().window_fill.lerp_to_gamma(tint, 0.08);
         let block = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 9))
@@ -475,13 +542,27 @@ impl Reader {
                 if self.goto && self.anchor == Some(0) || speaking_jump == Some(0) {
                     toggle.scroll_to_me(Some(Align::Center));
                 }
-                if !self.summary_folded {
+                let start = ui.min_rect().bottom();
+                let layout = [ui.available_width(), prefs.font, prefs.spacing];
+                if self.summary_folded {
+                    let height = self
+                        .summary_height
+                        .filter(|(key, _)| *key == layout)
+                        .map(|(_, height)| height)
+                        .unwrap_or_else(|| self.measure_summary(ui, prefs, summary.end, start));
+                    self.summary_height = Some((layout, height));
+                    fold = Fold {
+                        start: (start - document_top).max(0.),
+                        height,
+                    };
+                } else {
                     if ui.is_rect_visible(toggle.rect) {
                         *first = Some(0);
                     }
                     for i in 1..summary.end {
                         self.paragraph_ui(ui, prefs, i, false, speaking_jump, first);
                     }
+                    self.summary_height = Some((layout, (ui.min_rect().bottom() - start).max(0.)));
                 }
             })
             .response
@@ -492,6 +573,7 @@ impl Reader {
         );
         ui.painter().rect_filled(rule, 2, tint);
         ui.add_space(12.);
+        fold
     }
 }
 
@@ -559,6 +641,21 @@ fn matching(feeds: &Feeds, q: &str) -> Vec<usize> {
 }
 
 impl Feeds {
+    // Apply directory removals and cache eviction to the snapshot even when
+    // the stream is hidden. Read/star changes never reorder the snapshot.
+    pub(super) fn reconcile_queue(&mut self) {
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        let live: std::collections::HashSet<_> =
+            self.data.entries.iter().map(|e| e.key.as_str()).collect();
+        if live.contains(reader.id.as_str()) {
+            reader.queue.retain(|key| live.contains(key.as_str()));
+        } else {
+            self.reader = None;
+        }
+    }
+
     pub(super) fn leave_article(&mut self) {
         if let Some(reader) = self.reader.take() {
             if let Some(row) = self.data.row_mut(&reader.id) {
@@ -574,19 +671,20 @@ impl Feeds {
         key: &str,
         queue: Vec<String>,
     ) {
-        self.leave_article();
-        let Some(e) = self.data.row(key) else {
+        let Some(index) = self.data.entries.iter().position(|row| row.key == key) else {
             self.message = "该文章已移出当前账号".into();
             return;
         };
-        let Some(cache) = self.cache.as_ref() else {
+        let Some(cache) = self.cache.clone() else {
             return;
         };
+        self.leave_article();
+        let e = &self.data.entries[index];
         self.reader = Some(Reader::open(
             ctx,
             e,
             queue,
-            cache,
+            &cache,
             self.data.prefs.supplement,
         ));
         if self.data.prefs.mark && !e.read {
@@ -612,8 +710,12 @@ impl Feeds {
                         self.dirty = true;
                     }
                     r.speech.stop();
+                    if r.summary_folded {
+                        r.seek = Some(r.fraction);
+                    }
                     r.body = done.body;
                     r.summary_folded = false;
+                    r.summary_height = None;
                     r.full = done.full;
                     r.status.clear();
                     r.anchor = None;
@@ -822,9 +924,8 @@ impl Feeds {
         let width = article_width(prefs, w - 64.);
         // Reflow changes the document height. Keep the existing reading fraction
         // through the layout pass, without overriding a search or speech jump.
-        if r.layout_width
-            .replace(width)
-            .is_some_and(|old| old != width)
+        let layout = [width, prefs.font, prefs.spacing];
+        if r.layout.replace(layout).is_some_and(|old| old != layout)
             && !r.goto
             && speaking_jump.is_none()
             && r.seek.is_none()
@@ -832,6 +933,7 @@ impl Feeds {
             r.seek = Some(r.fraction);
         }
         let summary = source_summary(&r.body);
+        let mut fold = Fold::default();
         let content = surface(ui)
             .fill(ui.visuals().window_fill)
             .show(ui, |ui| {
@@ -839,9 +941,10 @@ impl Feeds {
                     .auto_shrink([false, false])
                     .id_salt(("article", &r.id));
                 if let Some(seek) = r.seek {
-                    scroll = scroll.vertical_scroll_offset(seek * r.extent);
+                    scroll = scroll.vertical_scroll_offset(r.fold.visible(seek * r.extent));
                 }
                 scroll.show(ui, |ui| {
+                    let document_top = ui.max_rect().top();
                     ui.set_width((w - 38.).max(100.));
                     ui.vertical_centered(|ui| {
                         ui.set_width(width);
@@ -858,7 +961,14 @@ impl Feeds {
                             byline(ui, row, source);
                             ui.add_space(16.);
                             if let Some(section) = summary {
-                                r.summary_ui(ui, prefs, section, speaking_jump, &mut first);
+                                fold = r.summary_ui(
+                                    ui,
+                                    prefs,
+                                    section,
+                                    document_top,
+                                    speaking_jump,
+                                    &mut first,
+                                );
                             }
                             let mut figures = r.body.pictures.iter().peekable();
                             // Retain source indices for image anchors, search and speech.
@@ -958,18 +1068,22 @@ impl Feeds {
         if let Some(i) = first {
             r.visible_line = i;
         }
-        let extent = (content.content_size.y - content.inner_rect.height()).max(0.);
-        if r.seek.is_some() && !r.goto && (extent - r.extent).abs() > 1. {
+        let extent = (content.content_size.y + fold.height - content.inner_rect.height()).max(0.);
+        let needs_reflow = r.seek.is_some_and(|seek| {
+            (r.fold.visible(seek * r.extent) - fold.visible(seek * extent)).abs() > 1.
+        });
+        if needs_reflow && !r.goto && speaking_jump.is_none() {
             ui.ctx().request_repaint();
         } else {
             r.seek = None;
             r.fraction = if extent > 0. {
-                (content.state.offset.y / extent).clamp(0., 1.)
+                (fold.expanded(content.state.offset.y) / extent).clamp(0., 1.)
             } else {
                 0.
             };
         }
         r.extent = extent;
+        r.fold = fold;
         r.goto = false;
         if let Some(url) = r.focus.as_ref().and_then(|u| media(u, None)) {
             let mut open = true;
@@ -1013,6 +1127,74 @@ impl Feeds {
 #[cfg(test)]
 mod width_tests {
     use super::*;
+
+    #[test]
+    fn folded_progress_uses_the_expanded_document_and_reflows_in_both_directions() {
+        let folded = Fold {
+            start: 120.,
+            height: 600.,
+        };
+        let visible_extent = 1000.;
+        let extent = visible_extent + folded.height;
+        assert_eq!(folded.expanded(0.), 0.);
+        assert_eq!(folded.expanded(72.), 72.);
+        let progress = folded.expanded(400.) / extent;
+        assert_eq!(progress, 0.625);
+        // Reopening expands the summary, while narrowing the window leaves it folded.
+        assert_eq!(Fold::default().visible(progress * extent), 1000.);
+        let narrow = Fold {
+            start: 180.,
+            height: 900.,
+        };
+        let y = narrow.visible(progress * 2400.);
+        assert_eq!(y, 600.);
+        assert_eq!(narrow.expanded(y) / 2400., progress);
+        assert_eq!(folded.visible(narrow.expanded(y) / 2400. * extent), 400.);
+        assert_eq!(folded.expanded(visible_extent) / extent, 1.);
+    }
+
+    #[test]
+    fn refresh_prunes_a_hidden_queue_and_a_stale_jump_keeps_the_reader() {
+        let ctx = egui::Context::default();
+        let mut store = Store::memory();
+        let mut feeds = Feeds::default();
+        feeds.initialize(&mut store).unwrap();
+        let scope = &feeds.accounts.current;
+        let keep = Source::local(scope, "https://example.org/keep", "Kept", "");
+        let removed = Source::local(scope, "https://example.org/remove", "Removed", "");
+        let body = Body::default()
+            .cache(feeds.cache.as_ref().unwrap(), &Cancel::default())
+            .unwrap();
+        let mut queue = Vec::new();
+        for (id, source) in [("a", &keep), ("b", &removed), ("c", &keep)] {
+            let key = state::article_key(scope, id);
+            feeds.data.entries.push(Entry {
+                key: key.clone(),
+                id: id.into(),
+                source: source.id.clone(),
+                body: body.clone(),
+                ..Default::default()
+            });
+            queue.push(key);
+        }
+        feeds.data.sources = vec![keep.clone(), removed];
+        feeds.open_article(&ctx, &mut store, &queue[0], queue.clone());
+        feeds.hide_queue = true;
+        let batch = direct::Batch {
+            directory: vec![keep],
+            rows: Vec::new(),
+            cursor: String::new(),
+        };
+        feeds
+            .receive(Update::Remote(batch, false), &mut store)
+            .unwrap();
+        let reader = feeds.reader.as_ref().unwrap();
+        assert_eq!(reader.queue.len(), 2);
+        assert_eq!(reader.next(1).as_ref(), Some(&queue[2]));
+        feeds.open_article(&ctx, &mut store, &queue[1], queue.clone());
+        assert_eq!(feeds.reader.as_ref().unwrap().id, queue[0]);
+        assert_eq!(feeds.data.last, queue[0]);
+    }
 
     #[test]
     fn queue_follows_the_open_snapshot_only_when_there_is_room() {

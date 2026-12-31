@@ -19,7 +19,10 @@ fn nodes<'a>(data: &'a Library, collapsed: &BTreeSet<String>, query: &str) -> Ve
     }
     let count = |s: &Source| unread.get(s.id.as_str()).copied().unwrap_or(0);
     let mut groups = BTreeMap::<&str, Vec<&Source>>::new();
+    let mut totals = HashMap::<&str, usize>::new();
     for s in &data.sources {
+        // Selecting a group always opens the full group, even during tree search.
+        *totals.entry(&s.group).or_default() += count(s);
         if query.is_empty() || source_matches(s, &query) || s.group.to_lowercase().contains(&query)
         {
             groups.entry(&s.group).or_default().push(s);
@@ -41,7 +44,7 @@ fn nodes<'a>(data: &'a Library, collapsed: &BTreeSet<String>, query: &str) -> Ve
                 label: group,
                 group,
                 source: "",
-                unread: members.iter().map(|s| count(s)).sum(),
+                unread: totals[group],
             });
             if folded {
                 continue;
@@ -151,15 +154,23 @@ mod tests {
             title: "午间版".into(),
             ..Default::default()
         });
-        feeds.data.sources = vec![plain, brief];
+        let other = Source::local(scope, "https://example.org/notes", "笔记", "Tech");
+        feeds.data.entries.push(Entry {
+            source: other.id.clone(),
+            title: "新笔记".into(),
+            ..Default::default()
+        });
+        feeds.data.sources = vec![plain, brief, other];
         let folded = BTreeSet::from(["Tech".to_string()]);
         let rows = nodes(&feeds.data, &folded, "");
         assert_eq!(rows[0].label, "Tech");
-        assert_eq!(rows[0].unread, 1);
+        assert_eq!(rows[0].unread, 2);
         assert!(!rows.iter().any(|r| r.label == DISCOVERY));
         for query in [DISCOVERY, LEGACY_DISCOVERY] {
             let found = nodes(&feeds.data, &folded, query);
             assert_eq!(found.len(), 2);
+            assert_eq!(found[0].unread, 2);
+            assert_eq!(found[1].unread, 1);
             assert_eq!(found[1].label, DISCOVERY);
             assert_eq!(found[1].source, feeds.data.sources[1].id);
             assert_eq!(matching(&feeds, query), [0]);

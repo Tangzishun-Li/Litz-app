@@ -305,6 +305,7 @@ impl Feeds {
                         old.title = source.title;
                     }
                     self.data.merge(rows);
+                    self.reconcile_queue();
                     self.data.refreshed = now_ms();
                     self.dirty = true;
                 }
@@ -318,13 +319,7 @@ impl Feeds {
                 self.message = format!("已从服务器取得 {} 篇", batch.rows.len());
                 self.data.install_directory(batch.directory);
                 self.data.merge(batch.rows);
-                if self
-                    .reader
-                    .as_ref()
-                    .is_some_and(|r| self.data.row(&r.id).is_none())
-                {
-                    self.reader = None;
-                }
+                self.reconcile_queue();
                 self.data.refreshed = now_ms();
                 self.dirty = true;
             }
