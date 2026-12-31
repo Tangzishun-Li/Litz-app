@@ -665,6 +665,69 @@ class RssWorkflowTest {
         assertNull(RssIntegration.installed(c))
     }
 
+    @Test fun readerSearchSourceAndQueueUseTheVisibleOrderWithoutImplicitWrites() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = fixture()
+        val visible = mutableStateOf(true)
+        var active: ReaderSession? = null
+        try {
+            ReaderSchedule.changed(c, source.account)
+            val session = ReaderSession(c, source).also { active = it }
+            runBlocking {
+                session.style(ReadingStyle(markOnOpen = false, markOnScroll = true, autoFull = false, autoImages = false))
+                session.sync(source.account, null)
+            }
+            ui.setContent {
+                ChajianTheme {
+                    if (visible.value) ReaderInbox(session, "合成阅读", null, embedded = true, resume = false,
+                        syncFirst = false, consumed = {}, accounts = {})
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-source-link").fetchSemanticsNodes().isNotEmpty() }
+            ui.onAllNodesWithTag("rss-source-link").onFirst().performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("1 未读 · 2 篇")
+            ui.onNodeWithContentDescription("搜索文章").performClick()
+            ui.onNodeWithTag("rss-inbox-search").performTextInput("木栈道")
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("1 未读 · 1 篇")
+            ui.onNodeWithContentDescription("清空关键词").performClick()
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("1 未读 · 2 篇")
+            ui.onNodeWithContentDescription("关闭搜索").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            tap(source.story.title)
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-reading-title").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("阅读列表").performClick()
+            ui.onNodeWithTag("rss-queue").assertIsDisplayed()
+            val inQueue = hasAnyAncestor(hasTestTag("rss-queue"))
+            ui.onNode(inQueue and hasText(source.story.title)).assertIsSelected()
+            ui.onNode(inQueue and hasText(source.rows[1].title)).assertDoesNotExist()
+            ui.onNodeWithTag("rss-queue").performScrollToNode(hasText(source.rows.last().title))
+            ui.onNode(inQueue and hasText(source.rows.last().title)).performClick()
+            ui.waitUntil(12_000) {
+                ui.onAllNodes(hasTestTag("rss-reading-title") and hasText(source.rows.last().title))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithContentDescription("下一篇").assertIsNotEnabled()
+            ui.onNodeWithContentDescription("上一篇").assertIsEnabled()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            ui.onNodeWithTag("rss-inbox").performScrollToIndex(0)
+            ui.onNodeWithContentDescription("清除来源筛选").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("2 未读 · 3 篇")
+            assertTrue(source.writes.isEmpty())
+            assertEquals(2, session.shelf.value.rows.count { it.entry.unread })
+        } finally {
+            try {
+                ui.runOnIdle { visible.value = false }
+                ui.waitForIdle()
+            } finally {
+                active?.stop()
+                ReaderSchedule.changed(c, previous)
+            }
+        }
+    }
+
     @Test fun suppliedSummaryFoldsInPlaceAndFindRevealsItsOriginalParagraph() {
         val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
         val source = fixture()

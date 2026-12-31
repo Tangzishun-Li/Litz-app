@@ -10,6 +10,7 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.*
 import site.litzs.pulse.ui.ReaderUnit
 import site.litzs.pulse.ui.readerInterval
+import site.litzs.pulse.ui.readingReturnId
 
 class ArticleToolsTest {
     @Test fun scheduledReaderAlertsUseTheNextLocalSlotWithNoReplayAtMidnight() {
@@ -173,6 +174,31 @@ class ArticleToolsTest {
         assertEquals(setOf("26", "57"), publicScores("one", setOf("feed/81", "82"), rows, events, now).keys)
         assertTrue(publicScores("two", setOf("feed/81"), rows, events, now).isEmpty())
         assertTrue(publicScores("one", emptySet(), rows, events, now).isEmpty())
+    }
+
+    @Test fun readerReturnsByIdAcrossNewArrivalsRemovedStoriesAndUnreadChanges() {
+        fun row(id: String) = Story(RssEntry(id, 81, "标题", "", 123, "", true, false), "河岸观察", "自然", 9, Kind.Article)
+        val order = listOf("x", "a", "b", "c", "d")
+        val remaining = listOf(row("new"), row("a"), row("d"))
+        assertEquals("a", readingReturnId("a", order, remaining))
+        assertEquals("d", readingReturnId("b", order, remaining))
+        assertEquals("a", readingReturnId("d", order, remaining.dropLast(1)))
+        assertEquals("a", readingReturnId("x", order, remaining))
+        assertNull(readingReturnId("c", order, listOf(row("new"))))
+        assertNull(readingReturnId("missing", order, remaining))
+        assertNull(readingReturnId("a", order, emptyList()))
+    }
+
+    @Test fun readerSearchShowsALateMatchWithoutExposingHiddenTextOrChangingCards() {
+        val body = "<p>" + "沿河而行".repeat(70) + "🚲 雨后 Tide 初涨</p><script>隐藏</script>"
+        val card = readerCardExcerpt(body, "清晨", "河岸观察")
+        assertEquals(240, card.length)
+        assertFalse(card.contains("Tide"))
+        val context = readerCardExcerpt(body, "清晨", "河岸观察", "tide")
+        assertTrue(context.startsWith("…"))
+        assertTrue(context.indexOf("Tide") in 1..12)
+        assertFalse(context.contains("隐藏"))
+        assertEquals(card, readerCardExcerpt(body, "清晨", "河岸观察", "没有匹配"))
     }
 
     @Test fun readYouCardFiltersAndNewArticleNoticesRespectPerSourceConsent() {

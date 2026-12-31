@@ -11,6 +11,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -202,11 +204,16 @@ internal fun ReaderInbox(
     homeArticle: HomeUpdateTarget.Article? = null, onHomeArticleOpen: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     val jobs = rememberCoroutineScope()
     val actions = remember(session) { ReaderActions(session, jobs) }
     val shelf by session.shelf.collectAsState()
-    var filter by remember { mutableStateOf(InboxFilter()) }
-    var searching by remember { mutableStateOf(false) }
+    var filter by remember(session) { mutableStateOf(InboxFilter()) }
+    var sortOrders by remember(session) { mutableStateOf<Map<ViewMode, Boolean>>(emptyMap()) }
+    fun oldestFirst(mode: ViewMode) = sortOrders[mode] ?: (mode == ViewMode.Unread && shelf.style.oldestUnread)
+    var parentScope by remember(session) { mutableStateOf<InboxFilter?>(null) }
+    var sourceAfterSearch by remember(session) { mutableStateOf(false) }
+    var searching by remember(session) { mutableStateOf(false) }
     var brief by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -219,15 +226,14 @@ internal fun ReaderInbox(
     var cards by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<String?>(null) }
-    var selected by remember { mutableStateOf<String?>(null) }
-    var briefDocument by remember { mutableStateOf<BriefDocument?>(null) }
+    var selected by remember(session) { mutableStateOf<String?>(null) }
+    var briefDocument by remember(session) { mutableStateOf<BriefDocument?>(null) }
     var briefOpening by remember { mutableStateOf<String?>(null) }
     var briefJob by remember { mutableStateOf<Job?>(null) }
     var briefSerial by remember { mutableIntStateOf(0) }
-    var readingOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    var readingOrder by remember(session) { mutableStateOf<List<String>>(emptyList()) }
     var confirm by remember { mutableStateOf<List<String>>(emptyList()) }
     var advanceAfter by remember { mutableStateOf<Long?>(null) }
-    val list = rememberLazyListState()
     val pendingRows = remember(shelf.rows) { shelf.rows.filter { it.pending } }
     val byId = remember(shelf.rows) { shelf.rows.associateBy { it.entry.id } }
     val picks by produceState<List<Related>>(emptyList(), brief, shelf.rows, shelf.votes, shelf.style.recommend) {
@@ -239,6 +245,10 @@ internal fun ReaderInbox(
     val rows = remember(filter, shelf.rows, brief, picks) {
         if (brief) picks.mapNotNull { byId[it.item.id] } else filter.select(shelf.rows)
     }
+    // A read-only connection has an extra notice between the filters and the first story.
+    val firstStory = if (session.writable) 1 else 2
+    val list = rememberTimeline(session, filter, brief, rows, firstStory)
+    val scoped = filter.source != null || filter.folder != null || filter.kind != null
     val query = filter.remoteQuery()
     val next = shelf.pages[query.pageKey]
     val working = actions.updating != null
@@ -275,11 +285,6 @@ internal fun ReaderInbox(
         }
     }
     val unread = remember(rows) { rows.count { it.entry.unread } }
-    fun reset() {
-        brief = false
-        filter = InboxFilter(oldest = filter.oldest)
-        searching = false
-    }
     fun accountStillCurrent(account: String) =
         account == session.account && ReaderSchedule.owner(context) == account
     fun cancelBriefLoad() {
@@ -287,6 +292,67 @@ internal fun ReaderInbox(
         briefJob?.cancel()
         briefJob = null
         briefOpening = null
+    }
+    fun closeSearch() {
+        cancelBriefLoad()
+        focus.clearFocus()
+        searching = false
+        sourceAfterSearch = false
+        filter = filter.copy(query = "")
+    }
+    fun reset() {
+        closeSearch()
+        brief = false
+        parentScope = null
+        filter = InboxFilter(oldest = oldestFirst(ViewMode.All))
+    }
+    fun narrowTo(feed: Long) {
+        cancelBriefLoad()
+        focus.clearFocus()
+        if (feed != filter.source) {
+            parentScope = if (filter.source == null && scoped)
+                InboxFilter(folder = filter.folder, kind = filter.kind) else null
+            sourceAfterSearch = searching
+        }
+        filter = filter.copy(source = feed, folder = null, kind = null)
+        brief = false
+    }
+    fun leaveScope() {
+        cancelBriefLoad()
+        sourceAfterSearch = false
+        filter = filter.copy(source = null, folder = parentScope?.folder, kind = parentScope?.kind)
+        parentScope = null
+    }
+    fun stepBack() {
+        if (briefOpening != null) {
+            cancelBriefLoad()
+            return
+        }
+        when {
+            section != 0 -> section = 0
+            brief -> brief = false
+            scoped && sourceAfterSearch -> leaveScope()
+            searching -> closeSearch()
+            scoped -> leaveScope()
+            else -> back?.invoke()
+        }
+    }
+    val localBack = rememberLocalReturn(
+        enabled = (section != 0 || brief || searching || scoped || briefOpening != null) &&
+            selected == null && briefDocument == null,
+        target = listOf(section, brief, searching, filter.source, filter.folder, filter.kind),
+        commit = ::stepBack,
+    )
+    val visibleTitle = with(LocalDensity.current) { 96.dp.roundToPx() }
+    fun returnToList(id: String) {
+        cancelBriefLoad()
+        selected = null
+        val anchor = readingReturnId(id, readingOrder, rows) ?: return
+        val layout = list.layoutInfo
+        if (layout.visibleItemsInfo.any { it.key == "story-$anchor" &&
+                it.offset >= layout.viewportStartOffset &&
+                it.offset + minOf(it.size, visibleTitle) <= layout.viewportEndOffset }) return
+        list.requestScrollToItem(rows.indexOfFirst { it.entry.id == anchor } + firstStory)
     }
     fun markOpened(row: Story, id: String) {
         val currentShelf = session.shelf.value
@@ -304,6 +370,8 @@ internal fun ReaderInbox(
     }
     fun go(id: String, fromList: Boolean = false) {
         val row = byId[id] ?: return
+        if (session.shelf.value.rows.none { it.entry.id == id && it.entry.feed == row.entry.feed }) return
+        focus.clearFocus()
         val link = httpsSource(row.entry.link)
         if (fromList && shelf.rules[row.entry.feed]?.browser == true && link.isNotEmpty()) {
             cancelBriefLoad()
@@ -321,11 +389,7 @@ internal fun ReaderInbox(
             briefJob = jobs.launch {
                 val document = try {
                     withContext(Dispatchers.IO) {
-                        val loaded = runCatching {
-                            BriefSource.loadCached(context, session.account, id, feed)
-                        }.getOrNull()
-                        if (loaded != null) runCatching { session.visit(id) }
-                        loaded
+                        BriefSource.loadCached(context, session.account, id, feed)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -335,13 +399,17 @@ internal fun ReaderInbox(
                 if (serial != briefSerial) return@launch
                 briefOpening = null
                 briefJob = null
-                if (document != null && document.account == session.account && accountStillCurrent(session.account)) {
+                if (!accountStillCurrent(session.account) ||
+                    session.shelf.value.rows.none { it.entry.id == id && it.entry.feed == feed }) return@launch
+                val issue = document?.takeIf { it.account == session.account }
+                if (issue != null) {
                     selected = null
-                    briefDocument = document
+                    briefDocument = issue
                 } else {
                     selected = id
                 }
                 markOpened(row, id)
+                if (issue != null) runCatching { session.visit(id) }
             }
             return
         }
@@ -417,6 +485,7 @@ internal fun ReaderInbox(
         if (row != null && accountStillCurrent(session.account)) {
             cancelBriefLoad()
             brief = false
+            readingOrder = session.shelf.value.rows.map { it.entry.id }
             selected = id
             markOpened(row, id)
         }
@@ -459,12 +528,13 @@ internal fun ReaderInbox(
             actions.fetch(RssQuery(limit = 12), sync.plan.pages, sync)
         }
     }
-    LaunchedEffect(filter, brief) { list.scrollToItem(0) }
     val visibleRows by rememberUpdatedState(rows)
-    LaunchedEffect(list, filter, brief, section, shelf.style.markOnScroll) {
-        if (!shelf.style.markOnScroll || !session.writable || brief || section != 0 ||
+    val reading = selected != null || briefDocument != null || briefOpening != null
+    LaunchedEffect(list, filter, brief, section, reading, shelf.style.markOnScroll) {
+        if (!shelf.style.markOnScroll || !session.writable || brief || section != 0 || reading ||
             filter.mode == ViewMode.Unread) return@LaunchedEffect
         var shown = emptySet<String>()
+        var scrolled = false
         snapshotFlow {
             val layout = list.layoutInfo
             val visible = layout.visibleItemsInfo.filter { it.offset >= layout.viewportStartOffset &&
@@ -472,16 +542,22 @@ internal fun ReaderInbox(
             Triple(list.isScrollInProgress, layout.visibleItemsInfo.firstOrNull()?.index ?: 0,
                 visible.mapNotNull { (it.key as? String)?.takeIf { key -> key.startsWith("story-") }?.removePrefix("story-") })
         }.collectLatest { (scrolling, first, visible) ->
+            if (scrolling) scrolled = true
+            if (!scrolled) {
+                shown = visible.toSet()
+                return@collectLatest
+            }
             shown = shown + visible
-            if (!scrolling && first > 1) {
+            if (!scrolling && first > firstStory) {
                 delay(250)
-                val read = visibleRows.take(first - 1).filter { it.entry.id in shown && it.entry.unread }
+                val read = visibleRows.take(first - firstStory).filter { it.entry.id in shown && it.entry.unread }
                 if (read.isNotEmpty()) {
                     shown = shown - read.map { it.entry.id }.toSet()
                     actions.change(read.map { RssMutation(it.entry.id, read = true) },
                         read.map { RssMutation(it.entry.id, read = false) })
                 }
             }
+            if (!scrolling) scrolled = false
         }
     }
     LaunchedEffect(actions.message, actions.undo) {
@@ -491,18 +567,24 @@ internal fun ReaderInbox(
             actions.undo = emptyList()
         }
     }
-    Column(Modifier.widthIn(max = 780.dp).fillMaxSize().background(if (section == 0) Panel else Paper)) {
-        // Keep the controls together. On narrow screens let the group wrap before clipping the title.
-        FlowRow(
+    Column(Modifier.widthIn(max = 780.dp).fillMaxSize().localReturn(localBack)
+        .background(if (section == 0) Panel else Paper)) {
+        if (section == 0 && searching && !brief) {
+            ReaderInboxSearch(filter.query, title.takeIf { scoped }, {
+                cancelBriefLoad()
+                filter = filter.copy(query = it)
+            }, ::closeSearch, stopSync = actions.updating?.let { job -> { job.cancel() } })
+        } else FlowRow(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (back != null) Tool(Mark.BACK, if (embedded) "返回上页" else "返回订阅维护",
-                    Navy, if (section == 0) Panel else Paper, back)
+                    Navy, if (section == 0) Panel else Paper, ::stepBack)
                 val browse = section == 0
                 Row(Modifier.then(if (browse) Modifier.testTag("rss-navigation") else Modifier)
                     .clickable(enabled = !browse || actions.ready, onClickLabel = if (browse) "阅读导航" else "个人资料") {
+                        cancelBriefLoad()
                         if (browse) sources = true else profile = true
                     }.heightIn(min = 48.dp).padding(end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -511,11 +593,11 @@ internal fun ReaderInbox(
                 }
             }
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (section == 0 && !brief) ReaderToolbarButton(Mark.SEARCH, "搜索文章", selected = searching) {
-                    if (searching) filter = filter.copy(query = "")
-                    searching = !searching
+                if (section == 0 && !brief) ReaderToolbarButton(Mark.SEARCH, "搜索文章") {
+                    cancelBriefLoad()
+                    searching = true
                 }
-                if (working) ReaderToolbarButton(Mark.CLOSE, "取消同步") { actions.updating?.cancel() }
+                if (working) StopReaderSync { actions.updating?.cancel() }
                 else if (actions.ready && section <= 1) ReaderToolbarButton(Mark.REFRESH, "同步文章") {
                     if (section == 0) refresh() else actions.fetch(RssQuery(limit = 12), 3)
                 }
@@ -560,28 +642,25 @@ internal fun ReaderInbox(
             if (!embedded) ReaderHubBar(section) { section = it }
             return@Column
         }
-        if (searching && !brief) {
-            OutlinedTextField(filter.query, { filter = filter.copy(query = it.take(160)) },
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-                singleLine = true, placeholder = { Text("搜索标题、来源和摘要") }, shape = RoundedCornerShape(20.dp),
-                trailingIcon = {
-                    IconButton({ searching = false; filter = filter.copy(query = "") }) {
-                        Glyph(Mark.CLOSE, Quiet, 17.dp, "关闭搜索")
-                    }
-                })
-        }
-        ReaderModes(if (brief) 4 else filter.mode.ordinal) { mode ->
-            brief = mode == 4
-            if (!brief) filter = filter.copy(mode = ViewMode.entries[mode],
-                oldest = if (mode == 1) shelf.style.oldestUnread else filter.oldest)
+        val currentMode = if (brief) 4 else filter.mode.ordinal
+        ReaderModes(currentMode) { mode ->
+            cancelBriefLoad()
+            focus.clearFocus()
+            if (mode == currentMode) {
+                list.requestScrollToItem(0)
+            } else {
+                brief = mode == 4
+                if (!brief) {
+                    val view = ViewMode.entries[mode]
+                    filter = filter.copy(mode = view, oldest = oldestFirst(view))
+                }
+            }
         }
         HorizontalDivider(color = Line)
         if (pendingRows.isNotEmpty() || actions.message.isNotBlank()) {
             ReaderResult(actions, pendingRows.size) { pending = true }
         }
         if (shelf.style.stickyDate && !brief && rows.isNotEmpty()) {
-            // Read-only accounts have one extra notice before the first story.
-            val firstStory = if (session.writable) 1 else 2
             val visibleDay by remember(list, rows, firstStory) { derivedStateOf {
                 storyDay(rows[(list.firstVisibleItemIndex - firstStory).coerceIn(0, rows.lastIndex)])
             } }
@@ -596,7 +675,13 @@ internal fun ReaderInbox(
                     } else {
                         FlowRow(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween) {
-                            if (!shelf.style.stickyDate && rows.isNotEmpty()) {
+                            if (scoped) {
+                                TextButton(::leaveScope, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Glyph(Mark.CLOSE, Tide, 16.dp, "清除来源筛选")
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(if (parentScope != null) "返回分类" else "全部来源", color = Tide)
+                                }
+                            } else if (!shelf.style.stickyDate && rows.isNotEmpty()) {
                                 Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
                                     Strong(storyDay(rows.first()), 15, Tide)
                                 }
@@ -604,7 +689,12 @@ internal fun ReaderInbox(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("$unread 未读 · ${rows.size} 篇", Modifier.weight(1f, fill = false)
                                     .testTag("rss-list-count"), color = Quiet, fontSize = 14.sp)
-                                IconButton({ filter = filter.copy(oldest = !filter.oldest) }) {
+                                IconButton({
+                                    cancelBriefLoad()
+                                    val oldest = !filter.oldest
+                                    sortOrders = sortOrders + (filter.mode to oldest)
+                                    filter = filter.copy(oldest = oldest)
+                                }) {
                                     Glyph(Mark.SORT, if (filter.oldest) Tide else Quiet, 19.dp,
                                         if (filter.oldest) "最早优先，切换为最新优先" else "最新优先，切换为最早优先",
                                         Modifier.scale(1f, if (filter.oldest) -1f else 1f))
@@ -623,6 +713,7 @@ internal fun ReaderInbox(
                             brief -> "还没有匹配的文章"
                             shelf.rows.isEmpty() && session.localOnly -> "从喜欢的来源开始"
                             shelf.rows.isEmpty() -> "从已有订阅接续阅读"
+                            filter.query.isNotBlank() -> "没有匹配的文章"
                             else -> "这里还没有文章"
                         }, 20, lines = 2)
                         Spacer(Modifier.height(6.dp))
@@ -634,12 +725,15 @@ internal fun ReaderInbox(
                                 TextButton({ transfer = true }) { Text("导入 OPML") }
                             } else Button({ refresh() }, enabled = !working) { Text("同步最近文章") }
                             TextButton(accounts) { Text("切换阅读账号") }
+                        } else if (filter.query.isNotBlank()) {
+                            TextButton({ filter = filter.copy(query = "") }) { Text("清空关键词") }
                         } else TextButton({ reset() }) { Text("清除筛选") }
                     }
                 }
                 itemsIndexed(rows, key = { _, row -> "story-" + row.entry.id }) { i, row ->
                     val day = storyDay(row)
-                    if (!brief && !shelf.style.stickyDate && i > 0 && day != storyDay(rows[i - 1])) {
+                    if (!brief && !shelf.style.stickyDate &&
+                        (if (i == 0) scoped else day != storyDay(rows[i - 1]))) {
                         Strong(day, 15, Tide, Modifier.fillMaxWidth().background(Paper)
                             .padding(horizontal = 18.dp, vertical = 10.dp))
                     }
@@ -648,10 +742,16 @@ internal fun ReaderInbox(
                         else shelf.style.copy(left = SwipeAction.None, right = SwipeAction.None)
                     ArticleSwipe(row, style, actions::toggle) {
                         StoryRow(row, style, session, reasons[id].takeIf { brief },
-                            !brief && (filter.kind == Kind.Image || filter.kind == Kind.Video), {
-                            readingOrder = rows.map { it.entry.id }
-                            go(id, fromList = true)
-                        }, { target = id })
+                            !brief && (filter.kind == Kind.Image || filter.kind == Kind.Video),
+                            query = if (brief) "" else filter.query.trim(),
+                            source = if (brief || filter.source == row.entry.feed) null else ({ narrowTo(row.entry.feed) }),
+                            open = {
+                                readingOrder = rows.map { it.entry.id }
+                                go(id, fromList = true)
+                            }, more = {
+                                cancelBriefLoad()
+                                target = id
+                            })
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = Line)
                 }
@@ -683,6 +783,8 @@ internal fun ReaderInbox(
         sources = false
         section = it
     }) {
+        parentScope = null
+        sourceAfterSearch = false
         filter = it
         brief = false
         sources = false
@@ -707,12 +809,18 @@ internal fun ReaderInbox(
     if (history) ReaderVotes(shelf.votes, actions) { history = false }
     selected?.let { id ->
         val current = byId[id]
-        if (current != null) key(id, current.entry.link) {
-            val pos = readingOrder.indexOf(id)
-            ReaderArticle(current, shelf.style, shelf.rules[current.entry.feed]?.fullContent == true || shelf.style.preferFull,
-                actions, { selected = null }, { settings = true }, { target = id },
-                readingOrder.getOrNull(pos - 1)?.takeIf { it in byId }?.let { previous -> { go(previous) } },
-                readingOrder.getOrNull(pos + 1)?.takeIf { it in byId }?.let { nextId -> { go(nextId) } })
+        if (current != null) {
+            val ordered = remember(readingOrder, byId) { readingOrder.mapNotNull(byId::get) }
+            val pos = remember(ordered, id) { ordered.indexOfFirst { it.entry.id == id } }
+            key(id, current.entry.link) {
+                ReaderArticle(current, shelf.style,
+                    shelf.rules[current.entry.feed]?.fullContent == true || shelf.style.preferFull,
+                    actions, { returnToList(id) }, { settings = true }, { target = id },
+                    if (pos < 0) listOf(current) else ordered, pos.coerceAtLeast(0),
+                    navigate = { go(it) })
+            }
+        } else LaunchedEffect(session, id) {
+            if (session.shelf.value.rows.none { it.entry.id == id }) returnToList(id)
         }
     }
     target?.let { id ->
@@ -720,8 +828,7 @@ internal fun ReaderInbox(
             StoryMenu(row, shelf, actions, { target = null }) {
                 selected = null
                 target = null
-                reset()
-                filter = filter.copy(source = row.entry.feed)
+                narrowTo(row.entry.feed)
             }
         }
     }
@@ -729,7 +836,7 @@ internal fun ReaderInbox(
     briefDocument?.let { document ->
         BriefDesk(
             document,
-            close = { briefDocument = null },
+            close = { briefDocument = null; returnToList(document.entryId) },
             accountCurrent = { accountStillCurrent(document.account) },
             session = session,
             style = shelf.style,

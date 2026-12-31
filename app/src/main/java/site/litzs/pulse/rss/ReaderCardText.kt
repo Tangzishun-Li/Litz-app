@@ -22,7 +22,7 @@ private fun String.limited(limit: Int): String =
     if (length <= limit) this else take(if (this[limit - 1].isHighSurrogate()) limit - 1 else limit).trimEnd()
 
 /** Strip duplicate headings at the front of local text, never inside the story. */
-internal fun readerCardExcerpt(summary: String, title: String, source: String): String {
+internal fun readerCardExcerpt(summary: String, title: String, source: String, query: String = ""): String {
     val raw = summary.take(1_200)
     val plain = if (markup.containsMatchIn(raw)) {
         Jsoup.parseBodyFragment(raw).apply {
@@ -38,7 +38,15 @@ internal fun readerCardExcerpt(summary: String, title: String, source: String): 
         val skip = repeated?.length ?: heading.find(text)?.value?.length ?: break
         text = text.drop(skip).trimStart { it in separators }
     }
-    return if (text.none(Char::isLetterOrDigit) || emptySummary.matches(text)) "" else text.limited(240)
+    if (text.none(Char::isLetterOrDigit) || emptySummary.matches(text)) return ""
+    // Centre a search hit near the first visible line, after removing markup and headings.
+    val hit = if (query.isBlank()) -1 else text.indexOf(query, ignoreCase = true)
+    if (hit > 16) {
+        var start = hit - 10
+        if (text[start].isLowSurrogate()) start--
+        text = "…" + text.substring(start).trimStart()
+    }
+    return text.limited(240)
 }
 
 internal fun Story.readerCardBody(html: String): String {
