@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -127,11 +128,12 @@ internal fun ReaderProfileEditor(shelf: ReaderShelf, fallback: String, actions: 
 
 @Composable
 internal fun ReaderSettingsPage(
-    shelf: ReaderShelf, name: String, actions: ReaderActions, profile: () -> Unit, accounts: () -> Unit,
+    shelf: ReaderShelf, name: String, actions: ReaderActions, list: LazyListState,
+    profile: () -> Unit, accounts: () -> Unit,
     style: () -> Unit, votes: () -> Unit, sources: () -> Unit, transfer: () -> Unit,
     sync: () -> Unit, cards: () -> Unit, outbox: () -> Unit,
 ) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         item {
             PanelBox(color = Navy, click = profile) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -340,7 +340,7 @@ class MusicJourneyTest {
             Assert.assertTrue("options $options should fill the bottom of $stage", options.width > stage.width * .8f)
             ui.onNodeWithTag("lyric-shortcuts").assertIsDisplayed()
             captureMusicFrame("large-lyrics-actions")
-            for (label in listOf("校准歌词", "歌词与翻译", "歌曲详情与离线", "播放与网络设置", "停止并清空队列")) {
+            for (label in listOf("校准歌词", "歌词与翻译", "歌曲详情与离线", "桌面歌词", "播放与网络设置", "停止并清空队列")) {
                 ui.onNodeWithText(label).performScrollTo().assertIsDisplayed().assertHasClickAction()
                 val metrics = mutableListOf<TextLayoutResult>()
                 ui.onNodeWithText(label, useUnmergedTree = true)
@@ -350,12 +350,36 @@ class MusicJourneyTest {
                 Assert.assertFalse(label, result.hasVisualOverflow)
                 Assert.assertEquals(label, label.length, result.getLineEnd(result.lineCount - 1, visibleEnd = true))
             }
+            val desktopBefore = FloatingLyricsPrefs.read(c)
+            ui.onNodeWithText("桌面歌词").performScrollTo().performClick()
+            waitFor("显示桌面歌词")
+            ui.onNodeWithTag("floating-lyrics-settings").assertIsDisplayed()
+            ui.onNodeWithText("桌面歌词预览").assertIsDisplayed()
+            ui.onNodeWithText("显示桌面歌词").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("去授权").assertDoesNotExist()
+            for (label in listOf("字号", "宽度", "不透明度")) {
+                ui.onNodeWithContentDescription(label).performScrollTo().assertIsDisplayed().assertIsEnabled()
+            }
+            for (label in listOf("显示译文", "锁定位置并穿透触摸", "恢复默认位置")) {
+                ui.onNodeWithText(label).performScrollTo().assertIsDisplayed().assertHasClickAction()
+            }
+            ui.onNodeWithContentDescription("返回上一级").performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("floating-lyrics-settings").fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithTag("player-lyrics").assertIsDisplayed()
+            ui.onNodeWithContentDescription("歌词选项").performClick()
             ui.onNodeWithContentDescription("收起选项").performClick()
             ui.onNodeWithTag("player-actions").assertDoesNotExist()
             ui.onNodeWithContentDescription("返回封面").performClick()
             ui.waitUntil(12_000) { ui.onAllNodesWithTag("player-cover").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("player-song-details").assertTextContains(song.name).assertIsDisplayed()
             ui.onNodeWithContentDescription("展开播放队列").assertIsDisplayed()
+            ui.onNodeWithContentDescription("播放选项").performClick()
+            ui.onNodeWithText("桌面歌词").performScrollTo().assertIsDisplayed().performClick()
+            waitFor("显示桌面歌词")
+            ui.onNodeWithContentDescription("返回上一级").performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("floating-lyrics-settings").fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithTag("player-cover").assertIsDisplayed()
+            Assert.assertEquals(desktopBefore, FloatingLyricsPrefs.read(c))
             Assert.assertEquals(16_000L, LitzPlayer.state.value.position)
             Assert.assertFalse(LitzPlayer.state.value.playing)
         } finally {

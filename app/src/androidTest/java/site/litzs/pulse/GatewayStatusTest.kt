@@ -791,6 +791,197 @@ class GatewayStatusTest {
         }
     }
 
+    private val fleetNode = """
+        {"id":1,"name":"山湖一号","online":true,"lastSeen":1700000000,"os":"Linux","uptime":90,
+        "cpu":12.5,"memoryUsed":0,"memoryTotal":2048,"diskUsed":null,"diskTotal":null,
+        "sent":0.75,"received":null}
+    """.trimIndent()
+    private val panelData = """{"version":1,"at":1700000001,"servers":[$fleetNode]}"""
+    private val syntheticOrigin = """{"version":1,"origin":"http://100.64.0.1:8092"}"""
+    private val nasData = """
+        {"now":1700000001,"at":1700000000,"reading":[1700000000,0,42,null,0,7.5,0],
+         "ram":{"usada":42,"total":100},"uptime":120,
+         "disks":[{"ponto":"/vol1","presente":true,"usado":80,"total":100,"ro":false}],
+         "docker":{"at":1700000000,"partial":true,"items":[
+            {"state":"running","hot":false},{"state":"dead","hot":true}]},
+         "groups":[{"url":"https://ignored.invalid/"}]}
+    """.trimIndent()
+
+    @Test fun onlinePanelParsingKeepsUnknownReadingsAndLimitsAddressAndShape() {
+        val server = PanelParser.fleet(panelData).servers.single()
+        assertEquals(0L, requireNotNull(server.memoryUsed))
+        assertNull(server.diskTotal)
+        assertNull(server.received)
+        assertEquals(0.75, requireNotNull(server.sent), 0.0)
+        for (bad in listOf(
+            panelData.replace("12.5", "101"), panelData.replace("12.5", "\"12.5\""),
+            panelData.replace("1700000000", "false"), panelData.replace("\"os\":\"Linux\",", ""),
+            panelData.replace(fleetNode, "$fleetNode,$fleetNode"), panelData + panelData,
+            panelData.replace("\"id\":1", "\"id\":1,\"id\":2"),
+            panelData.replace("1700000000", "253402300800"),
+            panelData.replace("1700000000", "1699999880"),
+            panelData.replace("1700000000", "1700000032"),
+            panelData.replace("1700000000", "null"),
+            panelData.replace("2048", "9223372036854775808"),
+            panelData.replace("0.75", "-0.5"), panelData.replace("0.75", "1e999"),
+        )) assertTrue(runCatching { PanelParser.fleet(bad) }.isFailure)
+        val origin = PanelParser.origin(syntheticOrigin)
+        assertEquals("http://100.64.0.1:8092/", origin.root)
+        for (bad in listOf("100.63.0.1", "100.128.0.1", "100.64.256.1", "100.64.0.01",
+            "100.64.0.1@outside.invalid", "100.64.0.1.invalid", "127.0.0.1", "[::1]"))
+            assertTrue(runCatching { PanelParser.origin(syntheticOrigin.replace("100.64.0.1", bad)) }.isFailure)
+        for (suffix in listOf("8093", "8092/", "8092?q", "8092/#frag", "8092/../api", "8092%2f"))
+            assertTrue(runCatching { PanelParser.origin(syntheticOrigin.replace("8092", suffix)) }.isFailure)
+        val report = PanelParser.nas(nasData)
+        assertEquals(0.0, requireNotNull(report.cpu), 0.0)
+        assertNull(report.temperature)
+        assertEquals(7.5, requireNotNull(report.received), 0.0)
+        assertNull(PanelParser.nas(nasData.replace("1700000001", "1700000031")).cpu)
+        assertNull(PanelParser.nas(nasData.replace("[1700000000,", "[1699999999,")).received)
+        assertEquals("存储空间 1", report.disks.single().label)
+        val summary = requireNotNull(report.docker)
+        assertTrue(summary.partial)
+        assertEquals(1, summary.alerts)
+        assertEquals(1, summary.running)
+        assertEquals(2, summary.total)
+    }
+
+    @Test fun onlinePanelsKeepSignedRequestsSeparateAndRejectLateData(): Unit = runBlocking {
+        val active = AtomicBoolean(true)
+        var code = 200
+        var invalidate = false
+        val edge = AtomicInteger()
+        val local = AtomicInteger()
+        val signedRequest = AtomicReference<okhttp3.Request>()
+        val nasRequest = AtomicReference<okhttp3.Request>()
+        val fake = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val raw = if (request.url.isHttps) {
+                edge.incrementAndGet()
+                signedRequest.set(request)
+                if (invalidate) active.set(false)
+                syntheticOrigin
+            } else {
+                local.incrementAndGet()
+                nasRequest.set(request)
+                nasData
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(code).body(raw.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val source = OnlinePanelLink(OnlinePanel.LOGAN, { active.get() }, {
+            fake.newCall(Seoul.panelCall(ServiceProfile.routes, OnlinePanel.LOGAN).request())
+        }, { active.get() }) { origin -> fake.newCall(OnlinePanelLink.nasRequest(origin)) }
+        assertTrue(source.read() is LoganReport)
+        assertEquals(1, local.get())
+        val signed = requireNotNull(signedRequest.get())
+        assertEquals("https://test.invalid/pulse-edge/gateway/panels/logan", signed.url.toString())
+        assertNotNull(signed.header("X-Pulse-Sig"))
+        val direct = requireNotNull(nasRequest.get())
+        assertEquals("GET", direct.method)
+        assertEquals("http://100.64.0.1:8092/api/nas?period=1h", direct.url.toString())
+        assertNull(direct.header("Authorization"))
+        assertNull(direct.header("Cookie"))
+        assertFalse(direct.headers.names().any { it.startsWith("X-Pulse-", ignoreCase = true) })
+        assertTrue(source.website() is LoganOrigin)
+        assertEquals(2, edge.get())
+        code = 404
+        assertEquals(PanelIssue.UNCONFIGURED, source.read())
+        code = 403
+        assertEquals(PanelIssue.ACCESS, source.read())
+        assertEquals(PanelIssue.ACCESS, source.website())
+        code = 200
+        invalidate = true
+        assertEquals(PanelIssue.ACCESS, source.read())
+        assertEquals(1, local.get())
+        assertEquals(PanelIssue.ACCESS, source.website())
+        assertEquals(6, edge.get())
+    }
+
+    @Test fun onlinePanelRejectsRedirectsOversizeAndRevocationDuringNasRead(): Unit = runBlocking {
+        val active = AtomicBoolean(true)
+        val signed = Seoul.panelCall(ServiceProfile.routes, OnlinePanel.FLEET).request()
+        assertEquals("https://test.invalid/pulse-edge/gateway/panels/fleet", signed.url.toString())
+        val directReads = AtomicInteger()
+        var responseCode = 302
+        var grant = syntheticOrigin
+        val fake = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val raw = if (request.url.isHttps) grant else {
+                directReads.incrementAndGet()
+                active.set(false)
+                nasData
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(responseCode).header("Location", "https://ignored.invalid/")
+                .body(raw.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val source = OnlinePanelLink(OnlinePanel.LOGAN, { active.get() }, {
+            fake.newCall(Seoul.panelCall(ServiceProfile.routes, OnlinePanel.LOGAN).request())
+        }) { origin -> fake.newCall(OnlinePanelLink.nasRequest(origin)) }
+        assertEquals(PanelIssue.INVALID, source.read())
+        responseCode = 200
+        grant = syntheticOrigin + " ".repeat(4096)
+        assertEquals(PanelIssue.INVALID, source.read())
+        grant = syntheticOrigin.replace("100.64.0.1", "127.0.0.1")
+        assertEquals(PanelIssue.INVALID, source.read())
+        assertEquals(0, directReads.get())
+        grant = syntheticOrigin
+        assertEquals(PanelIssue.ACCESS, source.read())
+        assertEquals(1, directReads.get())
+    }
+
+    @Test fun libraryPanelsFollowDeviceModuleEvenWhenDevicesAreDocked() {
+        val enabled = mutableStateOf(true)
+        ui.setContent {
+            ChajianTheme {
+                CompositionLocalProvider(
+                    LocalParts provides if (enabled.value) setOf(Part.DEVICES) else emptySet(),
+                    LocalDock provides listOf(Destination.DEVICES, Destination.LIBRARY),
+                ) {
+                    Workspace(SettingsState(localOnly = true, loaded = true), PulseUi(), {}, library = true)
+                }
+            }
+        }
+        for (type in listOf("fleet", "logan")) {
+            ui.onNodeWithTag("library-list").performScrollToNode(hasTestTag("library-$type"))
+            ui.onNodeWithTag("library-$type").performClick()
+            await("先连接已授权的 Litz 设备")
+            ui.onNodeWithTag("online-$type").assertIsDisplayed()
+            ui.onNodeWithContentDescription("刷新面板").assertDoesNotExist()
+            ui.onNodeWithContentDescription("返回工具组").performClick()
+        }
+        ui.runOnIdle { enabled.value = false }
+        ui.onNodeWithTag("library-fleet").assertDoesNotExist()
+        ui.onNodeWithTag("library-logan").assertDoesNotExist()
+    }
+
+    @Test fun panelSourceAndDeviceChangesClearSnapshotsAndCancelInFlightRequests() {
+        val active = mutableStateOf(true)
+        val started = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
+        val source = mutableStateOf<OnlinePanelSource>(OnlinePanelSource { PanelParser.fleet(panelData) })
+        ui.setContent {
+            ChajianTheme {
+                CompositionLocalProvider(LocalParts provides if (active.value) setOf(Part.DEVICES) else emptySet()) {
+                    OnlinePanelPage(OnlinePanel.FLEET, source.value, {}, {})
+                }
+            }
+        }
+        await("山湖一号")
+        ui.runOnIdle {
+            source.value = OnlinePanelSource {
+                started.set(true)
+                try { awaitCancellation() } finally { cancelled.set(true) }
+            }
+        }
+        ui.waitUntil(5_000) { started.get() }
+        ui.onNodeWithText("山湖一号").assertDoesNotExist()
+        ui.runOnIdle { active.value = false }
+        ui.waitUntil(5_000) { cancelled.get() }
+        ui.onNodeWithTag("online-fleet").assertDoesNotExist()
+    }
+
     @Test fun parserPreservesUnsignedCountersMissingMetricsPartialAndServerTime() {
         val page = GatewayParser.parse(raw.replace("12000", "18446744073709551615"))
         assertEquals("home", page.current?.id)

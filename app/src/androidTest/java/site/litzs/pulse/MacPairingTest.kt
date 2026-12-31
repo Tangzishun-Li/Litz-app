@@ -1,9 +1,21 @@
 package site.litzs.pulse
 
 import android.content.ClipData
+import android.os.SystemClock
+import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -144,6 +156,12 @@ class MacPairingTest {
         }
         ui.setContent { ChajianTheme { MacPairingDialog(link, {}) } }
         ui.waitUntil(8000) { ui.onAllNodesWithText(musicTitle).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("生成配对码").assertIsNotEnabled()
+        ui.onNodeWithText("网易云读取").assertIsOff()
+        ui.onNodeWithText(musicTitle).assertIsOff().assertIsNotEnabled()
+        ui.onNodeWithText("采用建议范围").performScrollTo().performClick()
+        ui.onNodeWithText("网易云读取").assertIsOn()
+        ui.onNodeWithText(musicTitle).performScrollTo().assertIsOff().assertIsEnabled().performClick()
         ui.onNodeWithText(musicTitle).performScrollTo().assertIsOn()
         ui.runOnIdle {
             assertEquals("status", operations.single().getString("action"))
@@ -182,12 +200,18 @@ class MacPairingTest {
         }
         ui.setContent { ChajianTheme { MacPairingDialog(link, {}) } }
         ui.waitUntil(8000) { ui.onAllNodesWithText(musicTitle).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("生成配对码").assertIsNotEnabled()
+        ui.onNodeWithText("网易云读取").assertIsOff()
+        ui.onNodeWithText(musicTitle).assertIsOff().assertIsNotEnabled()
+        ui.onNodeWithText("采用建议范围").performScrollTo().performClick()
+        ui.onNodeWithText("网易云读取").assertIsOn()
+        ui.onNodeWithText(musicTitle).performScrollTo().assertIsOff().assertIsEnabled().performClick()
         ui.onNodeWithText(musicTitle).performScrollTo().assertIsOn().performClick()
         ui.onNodeWithText("刷新授权状态").performScrollTo().performClick()
         ui.onNodeWithText(musicTitle).assertIsOff()
-        ui.onNodeWithText("网易云读取  ·  netease").performScrollTo().performClick()
+        ui.onNodeWithText("网易云读取").performScrollTo().performClick()
         ui.onNodeWithText(musicTitle).assertIsOff().assertIsNotEnabled()
-        ui.onNodeWithText("网易云读取  ·  netease").performClick()
+        ui.onNodeWithText("网易云读取").performClick()
         ui.onNodeWithText(musicTitle).assertIsOff().assertIsEnabled()
         ui.onNodeWithText("生成配对码").performScrollTo().performClick()
         ui.waitUntil(8000) { ui.onAllNodesWithText("作废配对码").fetchSemanticsNodes().isNotEmpty() }
@@ -211,14 +235,197 @@ class MacPairingTest {
     @Test fun unpairedPhoneStillShowsEntryButCannotIssueCodes() {
         val settings = SettingsState()
         assertNull(MacLink.from(settings))
-        ui.setContent { ChajianTheme { MacPairingEntry(settings) } }
-        ui.onNodeWithText("连接 Mac 或 Windows").performClick()
-        val pairingHint = "先在账号设置中配对这部手机，再为电脑生成一次性配对码。"
-        ui.onNodeWithText(pairingHint).assertIsDisplayed()
+        var host: View? = null
+        ui.setContent {
+            val view = LocalView.current
+            SideEffect { host = view }
+            ChajianTheme { Box(Modifier.systemBarsPadding()) { MacPairingEntry(settings) } }
+        }
+        // The standalone fixture needs the same insets as Settings. Send exactly one tap
+        // after the activity is focused, then wait for the separate dialog window.
+        ui.waitUntil(5_000) {
+            ui.runOnUiThread { host?.let { it.isShown && it.hasWindowFocus() } == true }
+        }
+        ui.onNodeWithText("连接设备").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            .performTouchInput { click(center) }
+        val pairingHint = "请先在账号设置中选择「连接自己的服务器」。"
+        val hint = ui.onNode(hasText(pairingHint) and hasAnyAncestor(isDialog()))
+        ui.waitUntil(5_000) { hint.isDisplayed() }
+        hint.assertIsDisplayed()
+        ui.onNodeWithText("返回账号设置").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        ui.onNodeWithText("扫一扫").assertDoesNotExist()
+        ui.onNodeWithText("手动配对码").assertDoesNotExist()
         ui.onNodeWithText("生成配对码").assertDoesNotExist()
-        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithText("完成").assertIsDisplayed().assertIsEnabled().performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+        }
         ui.onNodeWithText(pairingHint).assertDoesNotExist()
-        ui.onNodeWithText("先在账号设置中配对").assertIsDisplayed()
+        ui.onNodeWithText("连接设备").assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "请先连接自己的服务器"))
+    }
+
+    private fun scanExample(
+        events: MutableList<DeviceQrDecision>,
+        platform: String = "windows",
+        ttl: Int = 120,
+        beforeApproval: suspend () -> Unit = {},
+    ) {
+        val manual = MacLink(edge) { error("QR must never issue or replace a manual code") }
+        val offered = setOf(MacGrant.MONITOR, MacGrant.DETAILS, MacGrant.UNREAD, MacGrant.NETEASE)
+        var queries = 0
+        val qr = DeviceQrLink(
+            now = SystemClock::elapsedRealtime, enabled = { true }, owner = {},
+            status = {
+                if (++queries > 1) beforeApproval()
+                MacStatus(false, 0, supported = offered, bookRequests = true,
+                    pairDefaults = offered, pairMusic = true)
+            },
+        ) { request ->
+            events += request
+            when (request.action) {
+                "scan" -> DeviceQrReply("scanned", request.id, platform, "012345", ttl)
+                "approve" -> DeviceQrReply("approved", request.id, grants = request.grants.map { it.wire },
+                    booksOnly = true.takeIf { request.booksOnly })
+                "deny" -> DeviceQrReply("denied", request.id)
+                else -> error("unexpected QR action")
+            }
+        }
+        ui.setContent {
+            ChajianTheme {
+                DeviceConnection(manual, qr, close = {}) { _, read ->
+                    Button({
+                        val raw = "litz-device:1:" + "b".repeat(32)
+                        assertFalse(read(edge))
+                        assertFalse(read(code))
+                        assertTrue(read(raw))
+                        assertFalse(read(raw))
+                    }) { Text("读取合成二维码") }
+                }
+            }
+        }
+        ui.onNodeWithText("扫一扫").performClick()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+        ui.onNodeWithText("读取合成二维码").performClick()
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("确认登录").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun qrScanShowsLeadingZeroAndOnlyApprovesTheFinalSelection() {
+        val events = mutableListOf<DeviceQrDecision>()
+        scanExample(events)
+        ui.onNodeWithText("请核对 Windows 上的六位数字").assertIsDisplayed()
+        ui.onNodeWithText("012345").assertIsDisplayed()
+        ui.onNodeWithText("确认登录").assertIsNotEnabled()
+        ui.onNodeWithText("网易云读取").assertIsOff()
+        ui.onNodeWithText("只申请书籍").assertIsOff()
+        ui.onNodeWithText("采用建议范围").assertDoesNotExist()
+        ui.onNodeWithText(musicTitle).assertDoesNotExist()
+        ui.onNodeWithText("生成配对码").assertDoesNotExist()
+        ui.onNodeWithText("设备负载").performScrollTo().assertIsOff().performClick()
+        ui.onNodeWithText("设备资源与趋势").performScrollTo().assertIsOff().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
+        ui.onNodeWithText("设备资源与趋势").assertDoesNotExist()
+        ui.onNodeWithText("确认登录").assertIsNotEnabled()
+        ui.onNodeWithText("RSS 未读").performScrollTo().performClick()
+        ui.onNodeWithText("只申请书籍").assertIsNotEnabled()
+        ui.runOnIdle { assertEquals(listOf("scan"), events.map { it.action }) }
+        ui.onNodeWithText("确认登录").assertIsEnabled().performClick()
+        ui.onNodeWithText("已确认登录").assertIsDisplayed()
+        ui.onNodeWithText("012345").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf("scan", "approve"), events.map { it.action })
+            assertEquals(setOf(MacGrant.UNREAD), events.last().grants)
+            assertFalse(events.last().booksOnly)
+            assertEquals(events.first().id, events.last().id)
+        }
+    }
+
+    @Test fun qrBooksOnlyKeepsReadGrantsEmpty() {
+        val events = mutableListOf<DeviceQrDecision>()
+        scanExample(events, platform = "macos")
+        ui.onNodeWithText("请核对 Mac 上的六位数字").assertIsDisplayed()
+        ui.onNodeWithText("只申请书籍").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").assertIsNotEnabled()
+        ui.onNodeWithText("网易云读取").assertIsNotEnabled()
+        ui.onNodeWithText("确认登录").assertIsEnabled().performClick()
+        ui.onNodeWithText("已确认登录").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(listOf("scan", "approve"), events.map { it.action })
+            assertTrue(events.last().grants.isEmpty())
+            assertTrue(events.last().booksOnly)
+        }
+    }
+
+    @Test fun qrCancellationDeniesInsteadOfApprovingTheSelection() {
+        val events = mutableListOf<DeviceQrDecision>()
+        scanExample(events)
+        ui.onNodeWithText("RSS 未读").performScrollTo().performClick()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("已取消登录").assertIsDisplayed()
+        ui.onNodeWithText("重新扫码").assertIsEnabled()
+        ui.onNodeWithText("012345").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf("scan", "deny"), events.map { it.action })
+            assertTrue(events.last().grants.isEmpty())
+        }
+    }
+
+    @Test fun expiredQrDropsApprovalAndOffersRescan() {
+        val events = mutableListOf<DeviceQrDecision>()
+        scanExample(events, ttl = 2)
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("二维码已过期").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("确认登录").assertDoesNotExist()
+        ui.onNodeWithText("012345").assertDoesNotExist()
+        ui.onNodeWithText("重新扫码").assertIsEnabled()
+        ui.runOnIdle { assertEquals(listOf("scan"), events.map { it.action }) }
+    }
+
+    @Test fun stopWaitingCancelsTheCheckBeforeSubmittingAConfirmation() {
+        val events = mutableListOf<DeviceQrDecision>()
+        val cancelled = CompletableDeferred<Unit>()
+        scanExample(events) {
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        }
+        ui.onNodeWithText("RSS 未读").performScrollTo().performClick()
+        ui.onNodeWithText("确认登录").performClick()
+        ui.onNodeWithText("停止等待").performClick()
+        ui.onNodeWithText("未确认操作结果").assertIsDisplayed()
+        ui.onNodeWithText("已授权设备").assertIsEnabled()
+        ui.runOnIdle {
+            assertTrue(cancelled.isCompleted)
+            assertEquals(listOf("scan"), events.map { it.action })
+        }
+    }
+
+    @Test fun manualOffersCannotRestoreDisabledModules() {
+        val requests = mutableListOf<JSONObject>()
+        val link = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            requests += body
+            when (body.getString("action")) {
+                "status" -> suggestion().toString()
+                "issue" -> receipt(body).toString()
+                else -> error("unexpected operation")
+            }
+        }
+        ui.setContent {
+            ChajianTheme { MacPairingDialog(link, {}, enabledGrants = setOf(MacGrant.UNREAD)) }
+        }
+        ui.onNodeWithText("采用建议范围").assertDoesNotExist()
+        ui.onNodeWithText("网易云读取").assertDoesNotExist()
+        ui.onNodeWithText("设备负载").assertDoesNotExist()
+        ui.onNodeWithText("RSS 未读").performScrollTo().assertIsOff().performClick()
+        ui.onNodeWithText("生成配对码").performScrollTo().performClick()
+        ui.onNodeWithText("本次邀请授权：RSS 未读").assertExists()
+        ui.runOnIdle {
+            val issue = requests.single { it.getString("action") == "issue" }
+            assertEquals(strings(listOf("unread")).toString(), issue.getJSONArray("grants").toString())
+            assertFalse(issue.has("pairMusic"))
+        }
     }
 
     @Test fun codeIsExplicitlyCopiedThenCancelledWithoutRevokingCurrentMac() {
@@ -251,7 +458,7 @@ class MacPairingTest {
         var clip: ClipData? = null
         ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, { clip = it }) } }
         ui.waitUntil(8_000) { ui.onAllNodesWithText("已授权一台电脑").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
         ui.onNodeWithText("生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty() }
         ui.runOnIdle { assertNull(clip) }
@@ -263,6 +470,8 @@ class MacPairingTest {
         ui.onNodeWithText("作废配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText("已授权一台电脑").assertExists()
+        ui.onNodeWithText("撤销此设备").assertDoesNotExist()
+        ui.onNodeWithText("已授权一台电脑").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf("status", "issue", "cancel"), actions) }
         ui.onNodeWithText("撤销此设备").performScrollTo().performClick()
         ui.onNodeWithText("保留连接").performScrollTo().performClick()
@@ -289,12 +498,12 @@ class MacPairingTest {
             }
         }
         ui.waitUntil(8_000) { ui.onAllNodesWithText("生成配对码").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
         ui.onNodeWithText("生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("重新查询").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(code, substring = true).assertDoesNotExist()
         ui.runOnIdle { assertEquals(2, requests) }
-        ui.onNodeWithText("完成").performScrollTo().performClick()
+        ui.onNodeWithText("完成").assertIsDisplayed().performClick()
         ui.runOnIdle { open.value = true }
         ui.waitUntil(8_000) { ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("复制地址和配对码").assertDoesNotExist()
@@ -397,8 +606,8 @@ class MacPairingTest {
         ui.waitUntil(8_000) { ui.onAllNodesWithText("只申请书籍").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("生成配对码").assertIsNotEnabled()
         ui.onNodeWithText("只申请书籍").performScrollTo().performClick()
-        ui.onNodeWithText("设备负载  ·  monitor").assertIsNotEnabled()
-        ui.onNodeWithText("网易云读取  ·  netease").assertIsNotEnabled()
+        ui.onNodeWithText("设备负载").assertIsNotEnabled()
+        ui.onNodeWithText("网易云读取").assertIsNotEnabled()
         ui.onNodeWithText("生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(0, issued.single().getJSONArray("grants").length())
@@ -474,9 +683,9 @@ class MacPairingTest {
         var clip: ClipData? = null
         ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, { clip = it }) } }
         ui.waitUntil(8_000) { ui.onAllNodesWithText("生成配对码").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("AI 额度  ·  usage").performScrollTo().performClick()
-        ui.onNodeWithText("RSS 未读  ·  unread").performScrollTo().performClick()
-        ui.onNodeWithText("网易云读取  ·  netease").performScrollTo().performClick()
+        ui.onNodeWithText("AI 额度").performScrollTo().performClick()
+        ui.onNodeWithText("RSS 未读").performScrollTo().performClick()
+        ui.onNodeWithText("网易云读取").performScrollTo().performClick()
         ui.onNodeWithText("生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty() }
         val issue = bodies.single { it.getString("action") == "issue" }
@@ -704,7 +913,7 @@ class MacPairingTest {
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
         ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
@@ -716,12 +925,14 @@ class MacPairingTest {
         ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertExists()
         ui.onNodeWithText("本次邀请授权：设备负载").assertExists()
         ui.onNodeWithText("复制地址和配对码").assertExists()
-        ui.onNodeWithText("已连接的电脑先刷新", substring = true)
+        ui.onNodeWithText("已连接的电脑点", substring = true)
             .performScrollTo().assertIsDisplayed()
-            .assertTextContains("服务器只读监控", substring = true)
+            .assertTextContains("设备监控", substring = true)
             .assertTextContains("更换授权", substring = true)
-            .assertTextContains("连接服务器", substring = true)
+            .assertTextContains("连接设备", substring = true)
         ui.onNodeWithText("选择「手机配对码」", substring = true).performScrollTo().assertIsDisplayed()
+            .assertTextContains("手动配对", substring = true)
+        ui.onNodeWithText("已授权一台电脑").performScrollTo().performClick()
         ui.onNodeWithText("撤销此设备").performScrollTo().performClick()
         ui.onNodeWithText("确认撤销").performScrollTo().performClick()
         ui.waitUntil(8_000) {
@@ -732,14 +943,14 @@ class MacPairingTest {
         ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
             val shown = ui.onAllNodesWithText("QRST ABCD EFGH IJKL MNOP").fetchSemanticsNodes()
-            shown.isNotEmpty() && ui.onAllNodesWithText("已原子替换当前待用配对码",
+            shown.isNotEmpty() && ui.onAllNodesWithText("当前配对码已替换，其他配对码不受影响。",
                 substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithText("作废配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
             val codeGone = ui.onAllNodesWithText("QRST ABCD EFGH IJKL MNOP")
                 .fetchSemanticsNodes().isEmpty()
-            codeGone && ui.onAllNodesWithText("已作废当前配对码（仅此码）",
+            codeGone && ui.onAllNodesWithText("仅作废了当前配对码，其他配对码不受影响。",
                 substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         val issues = bodies.filter { it.getString("action") == "issue" }
@@ -756,7 +967,7 @@ class MacPairingTest {
         assertTrue(bodies.none { it.optString("ticketId") == other })
         assertTrue(bodies.none { it.optString("replaceId") == other })
         assertEquals(setOf(other), pending)
-        ui.onNodeWithText("完成").performScrollTo().performClick()
+        ui.onNodeWithText("完成").assertIsDisplayed().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("完成").fetchSemanticsNodes().isEmpty() }
         ui.runOnIdle { open.value = true }
         ui.waitUntil(8_000) {
@@ -809,14 +1020,14 @@ class MacPairingTest {
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
         ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
         }
         val beforeRefresh = statusRequests.get()
         ui.onNodeWithText("刷新授权状态").performScrollTo().performClick()
-        val neutralHint = "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
+        val neutralHint = "当前配对码已使用、失效或已撤销。请在已授权设备中核对。"
         ui.waitUntil(8_000) {
             statusRequests.get() > beforeRefresh &&
                 ui.onAllNodesWithText(neutralHint).fetchSemanticsNodes().isNotEmpty()
@@ -869,12 +1080,12 @@ class MacPairingTest {
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
         ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
         }
-        val neutralHint = "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
+        val neutralHint = "当前配对码已使用、失效或已撤销。请在已授权设备中核对。"
         // The poll runs in LaunchedEffect. Advance the Compose clock past
         // one interval, independently of the hosted runner's wall time.
         ui.mainClock.advanceTimeBy(8_500L)
@@ -939,13 +1150,13 @@ class MacPairingTest {
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
         ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
         }
         val beforeReopen = statusRequests.get()
-        ui.onNodeWithText("完成").performScrollTo().performClick()
+        ui.onNodeWithText("完成").assertIsDisplayed().performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithText("完成").fetchSemanticsNodes().isEmpty() }
         ui.runOnIdle { open.value = true }
         ui.waitUntil(8_000) {
@@ -994,7 +1205,7 @@ class MacPairingTest {
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText(issueLabel).fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("设备负载").performScrollTo().performClick()
         ui.onNodeWithText(issueLabel).performScrollTo().performClick()
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()

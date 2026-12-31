@@ -430,110 +430,32 @@ fun SettingsScreen(
     pulse: PulseUi,
     onLegacy: (Boolean) -> Unit,
 ) {
-    var serverUrl by remember(settings.loaded) { mutableStateOf(settings.serverUrl) }
-    var token by remember(settings.loaded) { mutableStateOf(settings.token) }
-    var deviceId by remember(settings.loaded) { mutableStateOf(settings.deviceId) }
-    var command by remember(settings.loaded) { mutableStateOf(settings.defaultCommand) }
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Heading("账号设置")
-        ConnectionEditor(settings, pulse)
-        MacPairingEntry(settings)
-        site.litzs.pulse.sync.RealtimeSyncEntry()
-        ComputerActionsEntry(settings.rustEnabled)
-        if (site.litzs.pulse.data.Part.TOOLS in site.litzs.pulse.data.LocalParts.current) RustDeskOptions(settings)
+        Strong("账号设置", 28, color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp), lines = 2)
+        PanelBox(pad = 14, color = MaterialTheme.colorScheme.surfaceContainer) {
+            ConnectionEditor(settings, pulse)
+            Spacer(Modifier.height(10.dp))
+            MacPairingEntry(settings)
+        }
+        AccountGroup("账号与服务") {
+            if (settings.pairing == null || settings.servicesReady) {
+                ServerSettingsEntry(settings)
+                AccountDivider()
+            }
+            site.litzs.pulse.sync.RealtimeSyncEntry()
+        }
         if (site.litzs.pulse.data.Part.TOOLS in site.litzs.pulse.data.LocalParts.current) {
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("旧版工具", style = MaterialTheme.typography.titleMedium)
-                    Text("独立于 RustDesk 和服务器监控。没有运行旧版程序时保持关闭。", color = Fog)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("启用旧版 WebSocket 工具")
-                            Text(
-                                "仅在电脑运行旧版 Agent 时打开",
-                                color = Fog,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        androidx.compose.material3.Switch(
-                            checked = settings.legacyEnabled,
-                            onCheckedChange = onLegacy,
-                        )
-                    }
-                    if (settings.legacyEnabled) {
-                        OutlinedTextField(
-                            value = serverUrl,
-                            onValueChange = { serverUrl = it },
-                            label = { Text("服务器地址") },
-                            supportingText = { Text("例：wss://relay.example.org/ws") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = token,
-                            onValueChange = { token = it },
-                            label = { Text("Token") },
-                            visualTransformation =
-                                androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = deviceId,
-                            onValueChange = { deviceId = it },
-                            label = { Text("目标设备 ID（agent 的 device_id）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { onSave(serverUrl, token, deviceId) }) { Text("保存") }
-                            OutlinedButton(
-                                onClick = { onTest(serverUrl, token, deviceId) },
-                                enabled = !ui.testRunning,
-                            ) {
-                                Text(if (ui.testRunning) "测试中…" else "测试连接")
-                            }
-                        }
-                        ui.testResult?.let { result ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text("测试结果", style = MaterialTheme.typography.labelMedium)
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(result, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                    }
-                }
+            AccountGroup("电脑与工具") {
+                AccountComputerEntry(settings)
+                AccountDivider()
+                RustDeskOptions(settings)
+                AccountDivider()
+                LegacyToolsEntry(ui, settings, onLegacy, onSave, onTest, onSaveCommand)
             }
-        }
-        if (
-            settings.legacyEnabled &&
-                site.litzs.pulse.data.Part.TOOLS in site.litzs.pulse.data.LocalParts.current
-        ) {
-            OutlinedTextField(
-                value = command,
-                onValueChange = { command = it },
-                label = { Text("默认快捷命令名") },
-                supportingText = { Text("填写电脑端已配置的预设名称。展开桌面小组件后可以运行。") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(onClick = { onSaveCommand(command) }, enabled = command.isNotBlank()) {
-                Text("保存默认命令")
-            }
-        }
-        if (settings.legacyEnabled && ui.message.isNotBlank()) {
-            Text(ui.message, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -53,20 +53,34 @@ internal fun readerFigure(type: String, raw: String, alt: String, gateway: Boole
 
 private val tinyImage = Regex("""(?:width|height):0*[012](?:px)?(?:[;!]|$)""")
 private fun headingLabel(value: String) = value.trim().trimEnd('：', ':').trim()
+internal fun isAiSummaryHeading(value: String): Boolean {
+    val label = headingLabel(value)
+    return label.equals("AI 摘要", true) || label.equals("AI摘要", true) || label.equals("AI Summary", true)
+}
+
 private fun isSummaryStart(value: String): Boolean {
     val label = headingLabel(value)
-    return label == "摘要" || label.startsWith("摘要：") || label.startsWith("摘要:")
+    return label == "摘要" || label.startsWith("摘要：") || label.startsWith("摘要:") || isAiSummaryHeading(label)
 }
 
 internal fun hasStructuredSource(value: String): Boolean {
     if (value.isBlank()) return false
-    val headings = Jsoup.parseBodyFragment(value).select("h1,h2,h3,h4,h5,h6")
-        .map { headingLabel(it.text()) }.filter { it.isNotEmpty() }
-    if (headings.isNotEmpty()) return isSummaryStart(headings.first())
-    val lines = value.replace(Regex("(?i)<br\\s*/?>|</p>|</div>"), "\n")
-        .replace(Regex("<[^>]+>"), "")
-        .lines().map { headingLabel(it) }.filter { it.isNotEmpty() }
-    return lines.size >= 2 && lines.firstOrNull()?.let(::isSummaryStart) == true
+    val doc = Jsoup.parseBodyFragment(value)
+    val heading = doc.select("h1,h2,h3,h4,h5,h6").asSequence()
+        .map { headingLabel(it.text()) }.firstOrNull { it.isNotEmpty() }
+    if (heading != null) {
+        if (isSummaryStart(heading)) return true
+    } else {
+        val lines = value.replace(Regex("(?i)<br\\s*/?>|</p>|</div>"), "\n")
+            .replace(Regex("<[^>]+>"), "")
+            .lineSequence().map(::headingLabel).filter { it.isNotEmpty() }.take(2).toList()
+        if (lines.size == 2 && isSummaryStart(lines.first())) return true
+    }
+    // A plain summary label may precede the first HTML heading, or be supplied as Markdown.
+    // Use the reader's exact section boundary before allowing automatic replacement.
+    val prefix = doc.body().text().take(96)
+    if (!prefix.contains("摘要") && !prefix.contains("summary", ignoreCase = true)) return false
+    return readerSummarySection(readerText(value, markdown = true)) != null
 }
 
 internal fun isSolidotHost(host: String): Boolean {

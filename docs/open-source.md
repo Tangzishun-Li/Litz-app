@@ -8,6 +8,8 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 
 ## RSS 文章阅读
 
+订阅树、文章列表和正文的分栏方式，以及来源摘要在文章中的位置，参考 [Tidings](https://github.com/fuxiaoai/tidings/tree/2d1a98f3e37a3f25ed815743e7abd5208bcf455f) 的[阅读界面](https://github.com/fuxiaoai/tidings/blob/2d1a98f3e37a3f25ed815743e7abd5208bcf455f/docs/screenshots/ai-summary-zh.webp)。该项目采用 [Apache-2.0](https://github.com/fuxiaoai/tidings/blob/2d1a98f3e37a3f25ed815743e7abd5208bcf455f/LICENSE)。Litz 使用现有的 Compose 和 egui 独立实现，未引入 Tidings 代码、图标、截图或服务。
+
 2026-12-16，Litz 从 [Read You · Litz 0.16.2-litz.5](https://github.com/Tangzishun-Li/ReadYou/tree/43bbe0f31ffbb13cd32805f10fd990f13a9e8e53) 移植阅读组件。上游为 [Read You](https://github.com/ReadYouApp/ReadYou)，版权归各自贡献者，按 [GPLv3](../app/src/main/assets/licenses/ReadYou-GPL-3.0.txt) 发布。核对发行源码归档的 SHA-256 为 `0a66256cda510336b3ab80460eb88f93c569be57296d97106fe6cc86608ad1af`。
 
 独立 RSS 阅读继续对照上述修订的 ReadingPage、Metadata、PullToLoad、ReaderImagePage、TtsButton 和排版设置。在 Litz 中自行实现切篇、署名、原生插图、段落朗读控制与目录查找，沿用现有协议和组件，没有引入网页执行环境或新的第三方库。各项使用边界见[功能对照](rss-reader.md)。

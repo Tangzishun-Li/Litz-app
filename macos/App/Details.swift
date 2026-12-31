@@ -75,7 +75,7 @@ struct Devices: View {
                     }
                 }
             } else {
-                EmptyRow(icon: "link", text: "还没有服务器读数。可用手机生成的一次性配对码连接。")
+                EmptyRow(icon: "link", text: "还没有服务器读数。请到「服务器连接」查看只读连接方式。")
                 Button("查看连接设置") { store.section = .connection }.buttonStyle(Primary())
             }
         }

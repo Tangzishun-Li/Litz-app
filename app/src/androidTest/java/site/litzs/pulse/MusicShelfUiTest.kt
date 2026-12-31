@@ -1,10 +1,16 @@
 package site.litzs.pulse
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.MediaType.Companion.toMediaType
 import androidx.test.platform.app.InstrumentationRegistry
@@ -1832,6 +1838,49 @@ class MusicShelfUiTest {
         ui.onNodeWithText("整张歌单交给飞牛").performClick()
         ui.onNodeWithText("加入队列").performClick()
         ui.runOnIdle { assertEquals(listOf(key, "c".repeat(24)), queue) }
+    }
+
+    @Test fun aWrappedCueFillsOneRowAtATimeAndRewindsWhenPaused() {
+        // The next timestamp closes a synthetic 12-second cue. Translation is a separate row.
+        val main = "田".repeat(12)
+        val raw = "[00:01]<00:01>$main\n[00:01]译文\n[00:13]末"
+        val position = androidx.compose.runtime.mutableIntStateOf(1000)
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.width(154.dp)) {
+                    TimedLyrics(raw, position.intValue, true, large = true, playing = false) {}
+                }
+            }
+        }
+        val row = ui.onNodeWithText(main, useUnmergedTree = true)
+        ui.onAllNodesWithText("译文", useUnmergedTree = true).assertCountEquals(1)
+        val results = mutableListOf<TextLayoutResult>()
+        row.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        assertTrue(layout.lineCount >= 2)
+        val boundary = layout.getLineEnd(0, visibleEnd = true)
+        val second = layout.getLineEnd(1, visibleEnd = true)
+        fun colors(image: Bitmap, line: Int): Pair<Boolean, Boolean> {
+            val top = layout.getLineTop(line).toInt() + 1
+            val bottom = minOf(image.height, layout.getLineBottom(line).toInt()) - 1
+            assertTrue(bottom > top)
+            val pixels = IntArray(image.width * (bottom - top))
+            image.getPixels(pixels, 0, image.width, 0, top, image.width, bottom - top)
+            // Tide is green-dominant and Copper red-dominant. Ignore antialiased edges.
+            fun tint(pixel: Int) = android.graphics.Color.green(pixel) - android.graphics.Color.red(pixel)
+            return pixels.any { tint(it) > 60 } to pixels.any { tint(it) < -60 }
+        }
+        fun checkFrame(at: Int, firstTint: Pair<Boolean, Boolean>, secondTint: Pair<Boolean, Boolean>) {
+            ui.runOnIdle { position.intValue = at }
+            ui.waitForIdle()
+            val image = row.captureToImage().asAndroidBitmap()
+            assertEquals(firstTint, colors(image, 0))
+            assertEquals(secondTint, colors(image, 1))
+        }
+        val early = 1000 + boundary * 500
+        checkFrame(early, true to true, false to true)
+        checkFrame(1000 + (boundary + second) * 500, true to false, true to true)
+        checkFrame(early, true to true, false to true)
     }
 
     @Test fun manualLyricsDoNotJumpBackUntilRequested() {

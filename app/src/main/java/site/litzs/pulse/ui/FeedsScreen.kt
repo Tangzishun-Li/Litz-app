@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -458,6 +459,8 @@ fun FeedsScreen(
     }
 }
 
+private enum class SourcePanel { Details, Plan, Preview }
+
 @Composable
 private fun FeedDesk(
     profile: Pairing?, ui: PulseUi, tab: Int, selectTab: (Int) -> Unit,
@@ -476,9 +479,13 @@ private fun FeedDesk(
     var videoFilter by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var categoryId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var chosen by remember { mutableStateOf<Long?>(null) }
-    var planFeed by remember { mutableStateOf<Long?>(null) }
-    var preview by remember { mutableStateOf<Long?>(null) }
+    val accountBinding by SourceSchedule.bindingRevision.collectAsState()
+    val serviceBinding by ServiceProfile.bindingRevision.collectAsState()
+    var chosen by remember(profile, index?.session, index?.route, accountBinding, serviceBinding) {
+        mutableStateOf<Long?>(null)
+    }
+    val selected = chosen?.let { id -> feeds.firstOrNull { it.id == id } }
+    if (chosen != null && selected == null) SideEffect { chosen = null }
     val readerEnabled = Part.READ_YOU in LocalParts.current && Part.READ_YOU.enabled(ctx)
     var reading by remember(readerEnabled) { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
@@ -723,22 +730,30 @@ private fun FeedDesk(
         val visible = matching.filter { it.categoryId !in closed }.mapTo(hashSetOf()) { it.id }
         ConfirmFetch(index, action, visible, writable, { confirm = null }, ::send)
     }
-    feeds.find { it.id == planFeed }?.let { selected ->
-        PlanEditor(RefreshPlan.RSS, selected, if (readOnly) index.copy(feedUnavailable = true) else index) { planFeed = null }
-    }
-    feeds.find { it.id == chosen }?.let { feed ->
-        FeedSourceSheet(index, feed, scheduled[feed.id], writable, !readOnly && index.supports("preview"),
-            { chosen = null }, { preview = feed.id; chosen = null },
-            if (ServiceProfile.routes.ready) ({ planFeed = feed.id; chosen = null }) else null, ::send)
-    }
-    if (preview != null) {
-        val feed = feeds.find { it.id == preview }
-        if (feed == null || !index.supports("preview") || index.cached || index.feedUnavailable) {
-            LaunchedEffect(preview) { preview = null }
-        } else {
-            val create = LocalRssPreview.current
-            val source = remember(profile, index.account, feed.id, create) { create(ctx, profile, index, feed.id) }
-            RssPreviewSheet(checkNotNull(index.account), feed, source) { preview = null }
+    if (selected != null) key(selected.id) {
+        // Only one sheet owns Back. Keep the detail view state, never a dismissed plan draft.
+        val details = rememberSaveableStateHolder()
+        var panel by remember { mutableStateOf(SourcePanel.Details) }
+        val canPreview = !readOnly && index.supports("preview")
+        val canPlan = ServiceProfile.routes.ready
+        fun showDetails() { panel = SourcePanel.Details }
+        when {
+            panel == SourcePanel.Plan && canPlan ->
+                PlanEditor(RefreshPlan.RSS, selected, if (readOnly) index.copy(feedUnavailable = true) else index, ::showDetails)
+            panel == SourcePanel.Preview && canPreview -> {
+                val create = LocalRssPreview.current
+                val source = remember(profile, index.account, selected.id, create) { create(ctx, profile, index, selected.id) }
+                RssPreviewSheet(checkNotNull(index.account), selected, source, ::showDetails)
+            }
+            else -> {
+                // Losing preview permission must not reopen it on the next successful sync.
+                if (panel != SourcePanel.Details) SideEffect { showDetails() }
+                details.SaveableStateProvider(selected.id) {
+                    FeedSourceSheet(index, selected, scheduled[selected.id], writable, canPreview,
+                        { chosen = null }, { panel = SourcePanel.Preview },
+                        if (canPlan) ({ panel = SourcePanel.Plan }) else null, ::send)
+                }
+            }
         }
     }
 }

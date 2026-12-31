@@ -33,10 +33,10 @@ internal fun ReaderListSurface(
     modifier: Modifier, list: LazyListState, busy: Boolean, refresh: () -> Unit,
     hint: String?, advance: () -> Unit, content: @Composable () -> Unit,
 ) {
-    var pull by remember(hint) { mutableFloatStateOf(0f) }
+    var pull by remember(list, hint) { mutableFloatStateOf(0f) }
     val threshold = with(LocalDensity.current) { 86.dp.toPx() }
     val onAdvance by rememberUpdatedState(advance)
-    val gesture = remember(hint, threshold) {
+    val gesture = remember(list, hint, threshold) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (hint != null && source == NestedScrollSource.UserInput)

@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -420,6 +421,13 @@ class RssWorkflowTest {
         ui.waitForIdle()
     }
 
+    private fun openReaderNavigation() {
+        ui.waitUntil(12_000) { ui.onAllNodes(hasTestTag("rss-navigation") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("rss-navigation").assertIsDisplayed().assertHasClickAction().performClick()
+        ui.onNodeWithText("阅读导航").assertIsDisplayed()
+        ui.onNodeWithTag("rss-tab-0").assertIsDisplayed().assertIsSelected()
+    }
+
     private fun listItem(text: String) {
         ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText(text))
         ui.onNodeWithText(text).assertIsDisplayed()
@@ -594,6 +602,12 @@ class RssWorkflowTest {
         ui.onNodeWithText("正文排版").assertIsNotSelected()
         gallery("rss-gestures")
         tap("取消")
+        openReaderNavigation()
+        ui.onNodeWithText("查找分类和来源").assertIsDisplayed()
+        ui.onNodeWithTag("rss-sources").performScrollToNode(hasContentDescription("收起自然笔记"))
+        ui.onNodeWithContentDescription("收起自然笔记").performClick()
+        ui.onNodeWithContentDescription("展开自然笔记").assertHasClickAction().performClick()
+        gallery("rss-navigation")
         ui.onNodeWithTag("rss-tab-1").performClick()
         waitFor("我的订阅")
         ui.onNodeWithContentDescription("管理河岸观察").assertIsDisplayed()
@@ -629,16 +643,27 @@ class RssWorkflowTest {
         assertTrue(actions.isEmpty())
         ui.runOnIdle { standalone.value = true }
         waitFor(source.story.title)
+        openReaderNavigation()
         ui.onNodeWithTag("rss-tab-0").assertIsDisplayed()
+        ui.onNodeWithTag("rss-tab-0").performClick()
+        ui.onNodeWithText("阅读导航").assertDoesNotExist()
         ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
         ui.onNodeWithText("网关 · ", substring = true).assertDoesNotExist()
         val heading = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         ui.onNodeWithText("最新文章", useUnmergedTree = true).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(heading) }
         assertFalse("RSS 标题应完整显示", heading.single().hasVisualOverflow)
-        listOf("搜索文章", "同步文章", "自动刷新与频道提醒", "阅读选项").forEach {
+        listOf("搜索文章", "阅读选项").forEach {
             ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
         }
+        ui.onNodeWithTag("rss-refresh-alerts").assertDoesNotExist()
+        ui.onNodeWithTag("rss-list-count").assertDoesNotExist()
+        ui.onNodeWithTag("rss-options").performClick()
+        listOf("同步文章", "自动刷新与频道提醒", "最新优先，切换为最早优先").forEach {
+            ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
+        }
+        ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+        ui.onNodeWithTag("rss-refresh-alerts").assertDoesNotExist()
         waitForDescription("文章配图")
         gallery("rss-independent")
         assertEquals(1, calls.count { it.url.encodedPath == "/reeds.png" })
@@ -647,6 +672,278 @@ class RssWorkflowTest {
         ui.onNodeWithContentDescription("返回上页").performClick()
         ui.waitForIdle()
         assertNull(RssIntegration.installed(c))
+    }
+
+    @Test fun readerSearchSourceAndQueueUseTheVisibleOrderWithoutImplicitWrites() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = fixture()
+        val visible = mutableStateOf(true)
+        var active: ReaderSession? = null
+        try {
+            ReaderSchedule.changed(c, source.account)
+            val session = ReaderSession(c, source).also { active = it }
+            runBlocking {
+                session.style(ReadingStyle(markOnOpen = false, markOnScroll = true, autoFull = false, autoImages = false))
+                session.sync(source.account, null)
+            }
+            ui.setContent {
+                ChajianTheme {
+                    if (visible.value) ReaderInbox(session, "合成阅读", null, embedded = true, resume = false,
+                        syncFirst = false, consumed = {}, accounts = {})
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-source-link").fetchSemanticsNodes().isNotEmpty() }
+            ui.onAllNodesWithTag("rss-source-link").onFirst().performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("1 未读 · 2 篇")
+            ui.onNodeWithContentDescription("搜索文章").performClick()
+            ui.onNodeWithTag("rss-inbox-search").performTextInput("木栈道")
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("1 未读 · 1 篇")
+            ui.onNodeWithContentDescription("清空关键词").performClick()
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("1 未读 · 2 篇")
+            ui.onNodeWithContentDescription("关闭搜索").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            tap(source.story.title)
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-reading-title").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("阅读列表").performClick()
+            ui.onNodeWithTag("rss-queue").assertIsDisplayed()
+            val inQueue = hasAnyAncestor(hasTestTag("rss-queue"))
+            ui.onNode(inQueue and hasText(source.story.title)).assertIsSelected()
+            ui.onNode(inQueue and hasText(source.rows[1].title)).assertDoesNotExist()
+            ui.onNodeWithTag("rss-queue").performScrollToNode(hasText(source.rows.last().title))
+            ui.onNode(inQueue and hasText(source.rows.last().title)).performClick()
+            ui.waitUntil(12_000) {
+                ui.onAllNodes(hasTestTag("rss-reading-title") and hasText(source.rows.last().title))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithContentDescription("下一篇").assertIsNotEnabled()
+            ui.onNodeWithContentDescription("上一篇").assertIsEnabled()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            ui.onNodeWithTag("rss-inbox").performScrollToIndex(0)
+            ui.onNodeWithContentDescription("清除来源筛选").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            ui.onNodeWithTag("rss-list-count").assertDoesNotExist()
+            ui.onNodeWithTag("rss-options").performClick()
+            ui.onNodeWithText("2 未读 · 3 篇").assertIsDisplayed()
+            ui.onNodeWithContentDescription("最新优先，切换为最早优先").performClick()
+            ui.onNodeWithTag("rss-list-count").assertTextEquals("2 未读 · 3 篇")
+            ui.onNodeWithTag("rss-options").performClick()
+            ui.onNodeWithContentDescription("最早优先，切换为最新优先").performClick()
+            ui.onNodeWithTag("rss-list-count").assertDoesNotExist()
+            assertTrue(source.writes.isEmpty())
+            assertEquals(2, session.shelf.value.rows.count { it.entry.unread })
+        } finally {
+            try {
+                ui.runOnIdle { visible.value = false }
+                ui.waitForIdle()
+            } finally {
+                active?.stop()
+                ReaderSchedule.changed(c, previous)
+            }
+        }
+    }
+
+    @Test fun suppliedSummaryFoldsInPlaceAndFindRevealsItsOriginalParagraph() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = fixture()
+        val visible = mutableStateOf(true)
+        val article = source.story.copy(content = "<h2>AI 摘要</h2><p>白鹭清晨抵达河口。</p>" +
+            "<h2>中文译文</h2><p>退潮露出了浅滩。</p><h2>原文</h2><p>The tide receded.</p>")
+        source.page = { RssBatch(listOf(article), null) }
+        var active: ReaderSession? = null
+        try {
+            ReaderSchedule.changed(c, source.account)
+            val session = ReaderSession(c, source).also { active = it }
+            runBlocking {
+                session.style(ReadingStyle(markOnOpen = false, autoFull = false, autoImages = false))
+                session.sync(source.account, null)
+            }
+            ui.setContent {
+                ChajianTheme {
+                    if (visible.value) ReaderInbox(session, "合成阅读", null, embedded = true, resume = false,
+                        syncFirst = false, consumed = {}, accounts = {})
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(article.title).fetchSemanticsNodes().isNotEmpty() }
+            openReaderNavigation()
+            ui.onNodeWithTag("rss-sources").performScrollToNode(hasText("河岸观察"))
+            ui.onNode(hasText("河岸观察") and hasAnyAncestor(hasTestTag("rss-sources"))).performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            tap(article.title)
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-article-summary").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("rss-article-summary").assertTextContains("AI 摘要").assertIsDisplayed()
+            ui.onNodeWithText("白鹭清晨抵达河口。").assertIsDisplayed()
+            gallery("rss-summary")
+            ui.onNodeWithTag("rss-article-summary").performClick()
+            ui.onNodeWithText("白鹭清晨抵达河口。").assertDoesNotExist()
+            ui.onNodeWithText("退潮露出了浅滩。").assertIsDisplayed()
+            ui.onNodeWithContentDescription("目录与查找").performClick()
+            ui.onNodeWithTag("rss-article-find").performTextInput("河口")
+            val hit = hasText("白鹭清晨抵达河口。") and hasAnyAncestor(hasTestTag("rss-guide-list"))
+            ui.waitUntil(12_000) { ui.onAllNodes(hit).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(hit).performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-article-find").fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithText("白鹭清晨抵达河口。").assertIsDisplayed()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            assertTrue(source.writes.isEmpty())
+        } finally {
+            try {
+                ui.runOnIdle { visible.value = false }
+                ui.waitForIdle()
+            } finally {
+                active?.stop()
+                ReaderSchedule.changed(c, previous)
+            }
+        }
+    }
+
+    @Test fun readerBackRestoresTheSourceDraftFilteredDirectoryAndSettingsInOrder() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = fixture()
+        val edits = CopyOnWriteArrayList<ReaderSource>()
+        val requests = CopyOnWriteArrayList<RssQuery>()
+        val remote = object : ReaderRemote by source, ReaderSubscriptions {
+            override val editable = true
+            override suspend fun sources() = listOf(edits.lastOrNull()
+                ?: ReaderSource("河岸观察", "https://feed.invalid/river", "自然笔记", id = 81L))
+            override suspend fun subscribe(rows: List<ReaderSource>) = error("Unexpected subscription")
+            override suspend fun edit(before: ReaderSource, after: ReaderSource?) {
+                edits.add(checkNotNull(after))
+            }
+            override suspend fun directory(): RssSnapshot {
+                val data = source.directory()
+                val last = edits.lastOrNull() ?: return data
+                val group = data.categories.single { it.title == last.folder }
+                return data.copy(feeds = data.feeds.map { if (it.id == last.id) it.copy(categoryId = group.id) else it })
+            }
+        }
+        source.page = { query ->
+            requests.add(query)
+            RssBatch(source.rows.filter { query.feed == null || query.feed == it.feed }, null)
+        }
+        val visible = mutableStateOf(true)
+        var active: ReaderSession? = null
+        fun press(label: String) = ui.onNodeWithText(label).performSemanticsAction(SemanticsActions.OnClick)
+        fun back() = ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        fun openPhotoSource() {
+            openReaderNavigation()
+            ui.onNodeWithTag("rss-sources").performScrollToNode(hasText("山海摄影"))
+            ui.onNode(hasText("山海摄影") and hasAnyAncestor(hasTestTag("rss-sources"))).performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("山海摄影")
+            ui.onNodeWithContentDescription("返回文章列表").assertHasClickAction()
+        }
+        try {
+            ReaderSchedule.changed(c, source.account)
+            val session = ReaderSession(c, remote).also { active = it }
+            runBlocking {
+                session.style(ReadingStyle(markOnOpen = false, autoFull = false, autoImages = false))
+                session.sync(source.account, null)
+            }
+            ui.setContent {
+                ChajianTheme {
+                    if (visible.value) ReaderInbox(session, "合成阅读", null, embedded = true, resume = false,
+                        syncFirst = false, consumed = {}, accounts = {})
+                }
+            }
+            openPhotoSource()
+            openReaderNavigation()
+            ui.onNodeWithTag("rss-tab-3").performClick()
+            listItem("分区与提醒")
+            tap("分区与提醒")
+            ui.onNodeWithTag("rss-directory-query").performTextReplacement("河岸")
+            press("按名称")
+            ui.onNodeWithContentDescription("查找新来源").performClick()
+            ui.onNodeWithText("找订阅").assertIsDisplayed()
+            ui.runOnIdle {
+                val dispatcher = ui.activity.onBackPressedDispatcher
+                dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 200f, 0f, BackEventCompat.EDGE_LEFT,
+                    SystemClock.uptimeMillis()))
+                dispatcher.dispatchOnBackCancelled()
+            }
+            ui.onNodeWithText("找订阅").assertIsDisplayed()
+            back()
+            ui.onNodeWithTag("rss-directory-query").assertTextContains("河岸")
+            ui.onNodeWithText("未读最多").assertExists()
+            ui.onNodeWithTag("rss-directory").performScrollToNode(hasContentDescription("管理河岸观察"))
+            ui.onNodeWithContentDescription("管理河岸观察").performClick()
+            val image = hasText("图片") and isSelectable() and hasAnyAncestor(isDialog())
+            ui.onNode(image).performClick()
+            press("后台间隔")
+            ui.onNode(hasText("仅手动") and isSelectable()).performClick()
+            tap("使用此间隔")
+            press("管理订阅")
+            ui.waitUntil(12_000) { ui.onAllNodes(hasText("保存订阅") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            press("影像")
+            press("保存订阅")
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("保存订阅").fetchSemanticsNodes().isEmpty() }
+            assertEquals("影像", edits.single().folder)
+            ui.onNode(image).assertIsSelected()
+            press("只同步这个源")
+            ui.waitUntil(12_000) {
+                requests.any { it.feed == 81L } &&
+                    ui.onAllNodes(hasText("保存来源设置") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            press("查看此来源的文章")
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            // Re-enter even the same source from settings while its first editor is hidden.
+            openReaderNavigation()
+            ui.onNodeWithTag("rss-tab-3").performClick()
+            listItem("分区与提醒")
+            tap("分区与提醒")
+            ui.onNodeWithText("按名称").assertExists()
+            ui.onNodeWithText("保存来源设置").assertDoesNotExist()
+            ui.onNodeWithTag("rss-directory").performScrollToNode(hasContentDescription("管理河岸观察"))
+            ui.onNodeWithContentDescription("管理河岸观察").performClick()
+            ui.onNode(image).assertIsNotSelected()
+            ui.onNode(hasText("自动") and isSelectable()).assertIsSelected()
+            ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+            ui.onNodeWithContentDescription("返回阅读设置").performClick()
+            ui.onNodeWithText("分区与提醒").assertIsDisplayed()
+            back()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            ui.onNodeWithContentDescription("返回来源设置").performClick()
+            ui.onNode(image).assertIsSelected()
+            ui.onNodeWithText("仅手动").assertExists()
+            ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+            ui.onNodeWithContentDescription("管理河岸观察").assertIsDisplayed()
+            ui.onNodeWithTag("rss-directory").performScrollToIndex(0)
+            ui.onNodeWithTag("rss-directory-query").assertTextContains("河岸")
+            ui.onNodeWithText("未读最多").assertExists()
+            ui.onNodeWithTag("rss-directory").performScrollToNode(hasContentDescription("管理河岸观察"))
+            ui.onNode(hasText("河岸观察") and hasAnyAncestor(hasTestTag("rss-directory"))).performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("河岸观察")
+            ui.onNodeWithContentDescription("返回我的订阅").performClick()
+            ui.onNodeWithContentDescription("管理河岸观察").assertIsDisplayed()
+            ui.onNodeWithContentDescription("返回阅读设置").performClick()
+            ui.onNodeWithText("分区与提醒").assertIsDisplayed()
+            back()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("山海摄影")
+            ui.onNodeWithContentDescription("返回文章列表").assertHasClickAction()
+            back()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            ui.onNodeWithContentDescription("返回文章列表").assertDoesNotExist()
+            // Both entry points must also clear a new source without any settings history.
+            openPhotoSource()
+            back()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            openPhotoSource()
+            ui.onNodeWithContentDescription("返回文章列表").performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            ui.onNodeWithContentDescription("返回文章列表").assertDoesNotExist()
+            assertNull(ReaderSchedule.plan(c, source.account).intervals[81L])
+            assertNull(session.shelf.value.assigned[81L])
+            assertTrue(source.writes.isEmpty())
+        } finally {
+            try {
+                ui.runOnIdle { visible.value = false }
+                ui.waitForIdle()
+            } finally {
+                active?.stop()
+                ReaderSchedule.changed(c, previous)
+            }
+        }
     }
 
     @Test fun independentHomeLibraryResumeAndSettingsAreUsableWithoutMaintenance() {
@@ -696,6 +993,7 @@ class RssWorkflowTest {
             }
             ui.onNodeWithTag("home-open-READ_YOU").assertIsDisplayed().performClick()
             awaitText(source.story.title)
+            openReaderNavigation()
             ui.onNodeWithTag("rss-tab-1").performClick()
             awaitText("我的订阅")
             ui.onNodeWithContentDescription("返回上页").assertDoesNotExist()
@@ -754,11 +1052,31 @@ class RssWorkflowTest {
                     }
                 }
             }
+            openReaderNavigation()
             ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-tab-3").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("rss-tab-3").performClick()
             ui.onNodeWithText("阅读设置").assertIsDisplayed()
             val installed = checkNotNull(RssIntegration.installed(c))
             val ticket = RssRequests.reading.generation.value
+            listItem("阅读账号")
+            tap("阅读账号")
+            ui.onNodeWithText("添加阅读账号").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("返回账号列表").performScrollTo().performClick()
+            ui.onNodeWithText("添加阅读账号").assertHasClickAction()
+            ui.onNodeWithText("添加阅读账号").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("返回账号列表").performScrollTo().assertHasClickAction()
+            // The secure account dialog owns its own dispatcher, separate from the inbox.
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            ui.waitUntil(8_000) {
+                ui.onAllNodes(hasContentDescription("返回订阅") and hasAnyAncestor(isDialog()))
+                    .fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithContentDescription("返回账号列表").assertDoesNotExist()
+            ui.onNodeWithText("添加阅读账号").assertHasClickAction()
+            assertSame(installed, RssIntegration.installed(c))
+            ui.onNodeWithContentDescription("返回订阅").performClick()
+            ui.onNodeWithText("阅读设置").assertIsDisplayed()
+            assertSame(installed, RssIntegration.installed(c))
             ui.runOnIdle {
                 ReaderSchedule.gatewayChanged(c)
                 index.value = index.value.copy(account = second.account)
@@ -1721,6 +2039,10 @@ class RssWorkflowTest {
                     CompositionLocalProvider(LocalRssReader provides factory) { RssReaderHost(null, null) {} }
                 }
             }
+            ui.waitUntil(10_000) {
+                ui.onAllNodes(hasTestTag("rss-options") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            choose("rss-options")
             choose("rss-refresh-alerts")
             ui.onNodeWithTag("rss-alert-records").assertExists()
             ui.onNodeWithText("只记录实际处理结果", substring = true).assertDoesNotExist()
@@ -2393,6 +2715,11 @@ class RssWorkflowTest {
         assertTrue(actions.isEmpty())
     }
 
+    private fun closeSourcePanel() {
+        ui.onNode(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).performClick()
+        ui.waitForIdle()
+    }
+
     @Test fun sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch() {
         val owner = "a".repeat(64)
         val fixture = Pairing("https://test.invalid/pulse", "device-signature", "")
@@ -2451,7 +2778,31 @@ class RssWorkflowTest {
         ui.waitForIdle()
         ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertDoesNotExist()
         ui.onNodeWithContentDescription("返回文章列表").assertDoesNotExist()
+        ui.onNodeWithText("预览文章").assertDoesNotExist()
         assertEquals(listOf(81L), inputs)
+        assertTrue(actions.isEmpty())
+
+        ui.runOnIdle { index.value = index.value.copy(account = owner) }
+        ui.onNodeWithText("预览文章").assertDoesNotExist()
+        listItem("城市来信")
+        tap("城市来信")
+        ui.onNodeWithText("预览文章").performScrollTo().performClick()
+        tap("河岸慢行，听见春天的第一班渡船")
+        ui.onNodeWithContentDescription("返回文章列表").performClick()
+        ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertIsDisplayed()
+        closeSourcePanel()
+        ui.onNode(hasText("城市来信") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        ui.onNodeWithText("预览文章").performScrollTo().performClick()
+        ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertIsDisplayed()
+        ui.runOnIdle { index.value = index.value.copy(cached = true) }
+        ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertDoesNotExist()
+        ui.onNode(hasText("城市来信") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        ui.onNodeWithText("预览文章").assertDoesNotExist()
+        ui.runOnIdle { index.value = index.value.copy(cached = false) }
+        ui.onNodeWithText("预览文章").performScrollTo().assertIsDisplayed()
+        closeSourcePanel()
+        ui.onNodeWithText("城市来信").assertIsDisplayed()
+        assertEquals(listOf(81L, 81L, 81L), inputs)
         assertTrue(actions.isEmpty())
     }
 
@@ -3044,13 +3395,50 @@ class RssWorkflowTest {
             tap("保存 · 每周日 09:00")
             ui.waitUntil(5_000) { SourceSchedule.find(c,81)?.clock?.days == Schedule.SUNDAY }
             assertFalse(checkNotNull(SourceSchedule.find(c,81)).grab)
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().assertIsDisplayed()
+            closeSourcePanel()
+            ui.onNodeWithText("城市来信").assertIsDisplayed()
             listItem("城市来信")
             tap("城市来信")
             ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+            val saved = checkNotNull(SourceSchedule.find(c,81))
+            tap("按间隔")
+            closeSourcePanel()
+            assertEquals(saved, SourceSchedule.find(c,81))
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+            ui.onNodeWithText("保存 · 每周日 09:00").assertIsDisplayed()
             ui.onNodeWithText("移除单源计划，跟随订阅维护").performScrollTo().performClick()
             ui.waitUntil(5_000) { SourceSchedule.find(c,81) == null }
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().assertIsDisplayed()
+            closeSourcePanel()
+            ui.onNodeWithText("城市来信").assertIsDisplayed()
             assertTrue(actions.isEmpty())
         } finally { SourceSchedule.save(c, feed, null, false, false) }
+    }
+
+    @Test fun removedSourceDoesNotReopenTheOldPlanWhenItsIdReturns() {
+        val before = index.value
+        val saved = SourceSchedule.find(c,81)
+        open()
+        listItem("城市来信")
+        tap("城市来信")
+        ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+        ui.onNodeWithText("单源计划").assertIsDisplayed()
+        tap("定时")
+        tap("每周日")
+        ui.runOnIdle {
+            index.value = before.copy(feeds = before.feeds.map { if (it.id == 81L) it.copy(unread = 3) else it })
+        }
+        ui.onNodeWithText("保存 · 每周日", substring = true).assertIsDisplayed()
+        ui.runOnIdle { index.value = before.copy(feeds = before.feeds.filterNot { it.id == 81L }) }
+        ui.onNodeWithText("单源计划").assertDoesNotExist()
+        ui.onNodeWithText("单源刷新与提醒").assertDoesNotExist()
+        ui.runOnIdle { index.value = before }
+        ui.onNodeWithText("单源计划").assertDoesNotExist()
+        ui.onNodeWithText("单源刷新与提醒").assertDoesNotExist()
+        listItem("城市来信")
+        assertEquals(saved, SourceSchedule.find(c,81))
+        assertTrue(actions.isEmpty())
     }
 
     @Test fun clockAndIntervalJobsAreExclusiveAndManualRemovesBoth() {

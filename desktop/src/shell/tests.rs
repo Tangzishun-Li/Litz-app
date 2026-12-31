@@ -505,6 +505,39 @@ fn ledger_lock_clears_private_query_and_draft_without_disabling_navigation() {
 }
 
 #[test]
+fn opening_the_palette_with_enter_in_the_same_frame_keeps_rss_unread() {
+    let (ctx, mut app) = fixture();
+    let size = [1280., 780.];
+    app.enable(Feeds, true);
+    app.go(Feeds);
+    let rss = crate::pages::feeds::Feeds::unread_fixture(&mut app.store);
+    app.sessions.feeds = Some(Box::new(rss));
+    let preview = |out: &egui::FullOutput| {
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "开始阅读"))
+    };
+    assert!(preview(&frame(&ctx, &mut app, size, vec![])));
+    let pending = app.store.pending().len();
+    let opening = frame(
+        &ctx,
+        &mut app,
+        size,
+        vec![
+            key(Key::K, Modifiers::COMMAND),
+            key(Key::Enter, Modifiers::NONE),
+        ],
+    );
+    assert!(app.search.is_some());
+    assert!(preview(&opening));
+    assert_eq!(app.store.pending().len(), pending);
+    frame(&ctx, &mut app, size, vec![Event::Text("rustdesk".into())]);
+    frame(&ctx, &mut app, size, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.current, Tools);
+    assert!(app.search.is_none());
+}
+
+#[test]
 fn palette_ime_commit_and_button_enter_keep_the_input_and_result_separate() {
     let (ctx, mut app) = fixture();
     let size = [760., 570.];

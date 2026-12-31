@@ -4,7 +4,10 @@ package site.litzs.pulse.data
 internal data class LyricCue(val from: Int, val until: Int, val start: Int, val end: Int?)
 internal data class LyricLine(
     val at: Int, val text: String, val cues: List<LyricCue> = emptyList(),
-    val translation: String = "", val phonetic: String = "", val end: Int? = null
+    val translation: String = "", val phonetic: String = "", val end: Int? = null,
+    // Same-time LRC rows are also kept together in text for the compact queue preview.
+    // Word offsets refer only to the original main row, including any explicit line breaks.
+    val mainText: String = text
 ) {
     fun wordAt(position: Int): Int {
         val match = cues.binarySearchBy(position) { it.start }
@@ -75,6 +78,7 @@ internal object LyricTimeline {
             val rest = unique.filterNot { it === main }.take(2)
             if (rest.isEmpty()) main else main.copy(
                 text = (listOf(main.text)+rest.map { it.text }).joinToString("\n"),
+                mainText = main.text,
                 translation = rest.first().text, phonetic = rest.getOrNull(1)?.text.orEmpty()
             )
         }.sortedBy { it.at }
@@ -83,17 +87,24 @@ internal object LyricTimeline {
     /** Only pair lines at matching timecodes. A missing translation cannot shift later lines. */
     fun pair(lines: List<LyricLine>, other: List<LyricLine>): Map<Int,String> {
         if (lines.isEmpty() || other.isEmpty()) return emptyMap()
-        val available = java.util.TreeMap<Int,String>()
-        other.forEach { available[it.at] = it.text }
+        val available = java.util.TreeMap<Int,LyricLine>()
+        other.forEach { available[it.at] = it }
         val result = mutableMapOf<Int,String>()
-        for (line in lines) available.remove(line.at)?.let { result[line.at] = it }
+        fun match(line: LyricLine, candidate: LyricLine) {
+            // A bilingual file can contain the same original again. Pick one companion,
+            // never its joined queue-preview text. Reserve exact matches before nearby ones.
+            val original = line.mainText.trim()
+            result[line.at] = listOf(candidate.mainText, candidate.translation, candidate.phonetic)
+                .firstOrNull { it.isNotBlank() && it.trim() != original }.orEmpty()
+        }
+        for (line in lines) available.remove(line.at)?.let { match(line, it) }
         for (line in lines) {
             if (line.at in result) continue
             val near = listOfNotNull(available.floorKey(line.at), available.ceilingKey(line.at))
                 .minByOrNull { kotlin.math.abs(it-line.at) } ?: continue
-            if (kotlin.math.abs(near-line.at) <= 180) result[line.at] = available.remove(near)!!
+            if (kotlin.math.abs(near-line.at) <= 180) match(line, available.remove(near)!!)
         }
-        return result
+        return result.filterValues { it.isNotBlank() }
     }
 
     fun index(lines: List<LyricLine>, position: Int): Int {

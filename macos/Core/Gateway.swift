@@ -14,9 +14,9 @@ enum DesktopError: Error, Equatable {
         case .invalidData: return "服务器返回了无法识别的数据，请检查网关版本。"
         case .keychain: return "无法访问本机钥匙串，请解锁后再试。"
         case .pairAddress: return "当前支持 /pulse-edge，未发送配对码。请核对手机上的 HTTPS 地址，不能包含账号、参数或其他路径。"
-        case .badCode: return "请使用手机生成的 20 位配对码，或复制两行配对信息。"
-        case .rejectedCode: return "配对码无效、已使用或已过期。请用手机重新生成，并确认服务器支持配对。"
-        case .pairResponseLost: return "未收到有效配对结果，未自动重试。请检查网络，再从手机获取新的配对码。"
+        case .badCode: return "请填写 20 位旧式配对码，或粘贴两行配对信息。"
+        case .rejectedCode: return "请核对旧式配对码是否有效。手机选择权限后生成的码请在 Litz Desktop 使用。"
+        case .pairResponseLost: return "未收到有效配对结果，未自动重试。请先检查网络并核对旧绑定状态。"
         case .pairNotSaved: return "服务器已配对，但钥匙串未能保存。请在手机上撤销本次访问，解锁钥匙串后用新码再试。"
         }
     }

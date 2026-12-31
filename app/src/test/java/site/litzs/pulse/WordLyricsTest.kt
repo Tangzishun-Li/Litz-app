@@ -5,6 +5,31 @@ import org.junit.Test
 import site.litzs.pulse.data.LyricTimeline
 
 class WordLyricsTest {
+    @Test fun sameTimeCompanionsNeverExtendTheTimedMainRow() {
+        val main = LyricTimeline.parse("[00:01]<00:01>甲乙<00:03>\n[00:01]AB\n[00:01]ab")
+        val row = main.single()
+        assertEquals("甲乙\nAB\nab", row.text)
+        assertEquals("甲乙", row.mainText)
+        assertEquals("AB", row.translation)
+        assertEquals("ab", row.phonetic)
+        assertEquals(row.mainText.length, row.cues.single().until)
+        assertEquals(mapOf(1000 to "AB"), LyricTimeline.pair(main, main))
+        val alternate = LyricTimeline.parse("[00:01.1]甲乙\n[00:01.1]AB")
+        assertEquals(mapOf(1000 to "AB"), LyricTimeline.pair(main, alternate))
+        assertTrue(LyricTimeline.pair(main, LyricTimeline.parse("[00:01]甲乙")).isEmpty())
+    }
+
+    @Test fun explicitLineBreaksStayInsideTheCueWhenTranslationIsPresent() {
+        val row = LyricTimeline.parse(
+            """<tt><body><p begin="1s" end="5s"><span begin="1s" end="4s">甲<br/>乙</span><span begin="4s" end="5s">丙</span><span role="translation">ABC</span></p></body></tt>"""
+        ).single()
+        assertEquals("甲\n乙丙", row.mainText)
+        assertEquals("ABC", row.translation)
+        assertEquals(listOf("甲\n乙", "丙"), row.cues.map { row.mainText.substring(it.from, it.until) })
+        assertEquals(0, row.wordAt(3999))
+        assertEquals(1, row.wordAt(4000))
+    }
+
     @Test fun embeddedId3SkipsTheDescriptorAndHonorsEncoding() {
         val raw=byteArrayOf(3)+"engalt".toByteArray()+byteArrayOf(0)+"甲乙".toByteArray()
         assertEquals("甲乙",site.litzs.pulse.data.MusicProbe.unsynced(raw))

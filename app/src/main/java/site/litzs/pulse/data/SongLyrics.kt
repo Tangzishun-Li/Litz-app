@@ -107,8 +107,13 @@ internal object SongLyrics {
         if (prefs(c).getBoolean("no-words:"+t.key,false)) return@withContext WordsPage(instrumental=true)
         val inside=embedded.value?.takeIf { it.first==t.key }?.second
         val rev=revision.value
-        val tag=t.key+"|"+rev+"|"+inside?.hashCode()+"|"+MusicRoutes.onlyWifi(c)+"|"+NasAccess.changes.value+"|"+PhoneIdentity.EDGE
+        val binding = ServiceProfile.bindingRevision.value
+        val nas = NasAccess.changes.value
+        fun current() = binding == ServiceProfile.bindingRevision.value &&
+            nas == NasAccess.changes.value && rev == revision.value && Part.MUSIC.enabled(c)
+        val tag=t.key+"|"+rev+"|"+inside?.hashCode()+"|"+MusicRoutes.onlyWifi(c)+"|"+nas+"|"+PhoneIdentity.EDGE+"|"+binding
         gates[t.key.hashCode() and 7].withLock {
+            if (!current()) return@withLock WordsPage()
             if (!force) recent?.takeIf { it.tag==tag }?.let { return@withLock it.page }
             val variants=mutableListOf<Pair<String,String>>()
             val manual=personal(c,t)
@@ -145,7 +150,8 @@ internal object SongLyrics {
                 } else WordsVersion(label,raw,lines)
             }
             val result=WordsPage(rows,failed && rows.isEmpty(),manual.isFile)
-            if ((allowNetwork || rows.isNotEmpty()) && rev==revision.value && Part.MUSIC.enabled(c)) recent=Snapshot(tag,result)
+            if (!current()) return@withLock WordsPage()
+            if (allowNetwork || rows.isNotEmpty()) recent=Snapshot(tag,result)
             result
         }
     }

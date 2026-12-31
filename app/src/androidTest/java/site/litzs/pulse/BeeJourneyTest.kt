@@ -267,6 +267,25 @@ class BeeJourneyTest {
         assertNull(fake.saved!!.pending)
     }
 
+    @Test fun firstMeasureWaitsForTheLedgerBeforeMountingTheList() {
+        val fake = BeeFixture()
+        ui.setContent {
+            val scope = rememberCoroutineScope()
+            val state = remember { fake.start(scope).also { model = it } }
+            BeePage(state)
+        }
+        // Hold the initial composition for one layout before opening the synthetic ledger.
+        ui.onNodeWithText("正在打开").assertIsDisplayed()
+        ui.onNodeWithTag("bee-list").assertDoesNotExist()
+        ui.onNodeWithTag("bee-add").assertDoesNotExist()
+        ui.onNodeWithContentDescription("记账连接设置").assertDoesNotExist()
+        ui.runOnIdle { model.open() }
+        ready()
+        ui.onNodeWithTag("bee-list").assertIsDisplayed()
+        ui.onNodeWithContentDescription("记账连接设置").assertHasClickAction()
+        assertTrue(fake.writes.isEmpty())
+    }
+
     @Test fun changingEitherTargetClearsTypedTokenAndPrivateModeHidesExternalActions() {
         val fake = BeeFixture()
         mount(fake)
@@ -290,6 +309,7 @@ class BeeJourneyTest {
         ui.onNodeWithTag("bee-list").performScrollToNode(hasText("统计采用账本本位币", substring = true))
         ui.onNodeWithTag("bee-open-web").assertDoesNotExist()
         ui.onNodeWithText("打开原版 App").assertDoesNotExist()
+        ui.runOnIdle { assertNull(model.site) }
         assertNotNull(fake.saved!!.connection.privateRoute)
         assertTrue(fake.writes.isEmpty())
     }

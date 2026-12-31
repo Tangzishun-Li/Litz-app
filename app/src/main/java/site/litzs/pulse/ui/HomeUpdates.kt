@@ -31,6 +31,7 @@ internal data class HomeUpdate(
 }
 
 private val dailySources = setOf("每日邮件汇总", "每日邮件摘要", "每日简报", "每日摘要", "每日简要摘要")
+internal fun isDailyReaderSource(title: String) = title.label() in dailySources
 private val bilibiliHosts = setOf("www.bilibili.com", "m.bilibili.com", "bilibili.com")
 private val youtubeHosts = setOf("www.youtube.com", "m.youtube.com", "youtube.com", "youtu.be")
 private val youtubeId = Regex("[A-Za-z0-9_-]{11}")

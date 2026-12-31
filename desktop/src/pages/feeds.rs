@@ -7,6 +7,7 @@ use super::books::{decode, digest, markup, read_binary, runtime};
 mod article;
 mod controls;
 mod direct;
+mod toolbar;
 
 pub(crate) fn provision(
     store: &mut Store,
@@ -44,8 +45,7 @@ pub(crate) fn provision(
 use crate::shared::{now_ms, Context, Store};
 use egui::{Color32, RichText, Ui, Vec2};
 use runtime::{
-    accent, action, address, get, media, surface, tabs, time_label, Cache, Cancel, Job, Picture,
-    Pictures,
+    accent, action, address, get, media, surface, time_label, Cache, Cancel, Job, Picture, Pictures,
 };
 use state::{Account, Accounts, Body, Entry, Flag, Library, Origin, Provider, Source};
 use std::{
@@ -106,6 +106,7 @@ pub struct Feeds {
     from: String,
     group: String,
     query: String,
+    workspace_query: String,
     jobs: Option<Job<Update>>,
     task: String,
     message: String,
@@ -124,6 +125,8 @@ pub struct Feeds {
     url: String,
     source_filter: String,
     nav_query: String,
+    collapsed_groups: BTreeSet<String>,
+    view: article::View,
     hide_queue: bool,
     source_group: String,
     preview: Vec<Source>,
@@ -303,6 +306,7 @@ impl Feeds {
                         old.title = source.title;
                     }
                     self.data.merge(rows);
+                    self.reconcile_queue();
                     self.data.refreshed = now_ms();
                     self.dirty = true;
                 }
@@ -316,13 +320,7 @@ impl Feeds {
                 self.message = format!("已从服务器取得 {} 篇", batch.rows.len());
                 self.data.install_directory(batch.directory);
                 self.data.merge(batch.rows);
-                if self
-                    .reader
-                    .as_ref()
-                    .is_some_and(|r| self.data.row(&r.id).is_none())
-                {
-                    self.reader = None;
-                }
+                self.reconcile_queue();
                 self.data.refreshed = now_ms();
                 self.dirty = true;
             }
@@ -399,10 +397,8 @@ impl Feeds {
         }
     }
     pub fn back(&mut self) -> bool {
-        if let Some(r) = self.reader.as_mut() {
-            if !r.back() {
-                self.leave_article();
-            }
+        if self.reader.is_some() {
+            self.reader_back();
         } else if self.pending.take().is_some()
             || self.edit.take().is_some()
             || self.remove.take().is_some()
@@ -416,9 +412,8 @@ impl Feeds {
         } else if self.panel != Panel::Articles {
             self.connect = Connect::default();
             self.panel = Panel::Articles;
-        } else if !self.from.is_empty() || !self.group.is_empty() {
-            self.from.clear();
-            self.group.clear();
+        } else if self.filtered() {
+            self.clear_filters();
         } else {
             return false;
         }
@@ -598,6 +593,10 @@ impl Feeds {
             ui.label(&self.message);
             return;
         }
+        if self.workspace_query != cx.query {
+            self.reset_stream();
+            self.workspace_query = cx.query.to_owned();
+        }
         if self.jobs.is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
@@ -614,58 +613,14 @@ impl Feeds {
                 ui.weak(&self.message);
             });
         }
-        if self.reader.is_some() {
+        if self.reader.is_some() && (self.hide_queue || !article::can_split(ui.available_size())) {
             self.article_workspace(ui, cx);
             return;
         }
-        let wide = ui.available_width() >= 830.;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("RSS 阅读").size(24.).strong());
-            if !wide && ui.available_size_before_wrap().x < 266. {
-                ui.end_row();
-            }
-            tabs(ui).corner_radius(10).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.panel, Panel::Articles, "最新文章");
-                    ui.selectable_value(&mut self.panel, Panel::Subscriptions, "订阅源");
-                    ui.selectable_value(&mut self.panel, Panel::Settings, "设置");
-                });
-            });
-            let label = if self.accounts.list.len() > 1 || self.remote() {
-                self.accounts
-                    .active()
-                    .map(|a| a.user.clone())
-                    .unwrap_or_default()
-            } else {
-                "本地".to_string()
-            };
-            let mut controls = |ui: &mut Ui| {
-                if self.panel != Panel::Settings
-                    && self.jobs.is_none()
-                    && action(ui, "刷新").clicked()
-                {
-                    self.refresh(
-                        &ctx,
-                        cx.store,
-                        false,
-                        self.filter == Filter::Stars && self.panel == Panel::Articles,
-                    );
-                }
-                if ui
-                    .button(format!("账号 · {}", parser::clean(&label, 14)))
-                    .on_hover_text("选择账号")
-                    .clicked()
-                {
-                    self.panel = Panel::Settings;
-                }
-            };
-            if wide {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
-            } else {
-                controls(ui);
-            }
-        });
-        ui.add_space(5.);
+        self.header(ui, cx);
+        if self.panel != Panel::Articles {
+            self.leave_article();
+        }
         if self.panel != Panel::Settings {
             self.connect = Connect::default();
         }
@@ -753,6 +708,7 @@ mod tests {
             _ => false,
         }));
         feeds.nav_query = "测试来源".into();
+        feeds.collapsed_groups.insert("组一".into());
         frame(&mut feeds, &mut cx, 1280.);
         feeds.open_article(&ctx, cx.store, &key, vec![key.clone()]);
         frame(&mut feeds, &mut cx, 860.);
@@ -763,6 +719,7 @@ mod tests {
         feeds.load(next, cx.store, None, None).unwrap();
         assert!(feeds.reader.is_none() && feeds.data.entries.is_empty() && feeds.jobs.is_none());
         assert!(feeds.nav_query.is_empty());
+        assert!(feeds.collapsed_groups.is_empty());
         assert!(cx
             .store
             .get::<Vec<String>>("feeds.sync.ids.v1")
