@@ -126,19 +126,23 @@ def _empty():
     return {"v": 1, "devices": {}, "pending": {}, "netease": True}
 
 
-def _read_state(root):
+def _read_json(root, name, default):
     root = Path(root)
     try:
-        with desktop._file(root, FILE) as fd:
+        with desktop._file(root, name) as fd:
             raw = os.read(fd, MAX_FILE + 1)
     except FileNotFoundError:
-        return _empty()
+        return default
     if len(raw) > MAX_FILE:
         raise ValueError("large")
     try:
-        state = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
+        return json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise ValueError("state") from None
+
+
+def _read_state(root):
+    state = _read_json(root, FILE, _empty())
     if (not isinstance(state, dict)
             or not {"v", "devices", "pending"} <= set(state)
             or not set(state) <= {"v", "devices", "pending", "netease", "neteaseScope"}
@@ -183,11 +187,15 @@ def _read_state(root):
 
 
 def _write_state(root, state):
-    root = Path(root)
     if (not isinstance(state, dict)
             or len(state.get("devices", ())) > MAX_DEVICES
             or len(state.get("pending", ())) > LEGACY_PENDING_LIMIT):
         raise ValueError("state")
+    _write_json(root, FILE, state)
+
+
+def _write_json(root, name, state):
+    root = Path(root)
     raw = json.dumps(state, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
     if len(raw) > MAX_FILE:
         raise ValueError("state")
@@ -198,7 +206,7 @@ def _write_state(root, state):
             out.write(raw)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(temp, root / FILE)
+        os.replace(temp, root / name)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -481,6 +489,25 @@ def handle_link(root, raw, *, phone=None, netease_scope=None):
         return 503, _error("unavailable")
 
 
+def _issue_device_locked(root, state, digest, requested, books_only):
+    """Atomically consume one checked, unexpired invitation and add its device."""
+
+    if len(state["devices"]) >= MAX_DEVICES:
+        return 409, _error("capacity")
+    device = secrets.token_hex(8)
+    while device in state["devices"]:
+        device = secrets.token_hex(8)
+    token = secrets.token_urlsafe(32)
+    state["devices"][device] = {"token": _digest(token), "grants": list(requested)}
+    del state["pending"][digest]
+    _write_state(root, state)
+    return 200, {
+        "v": 2, "token": token, "device": device,
+        "grants": list(requested),
+        **({"booksOnly": True} if books_only else {}),
+    }
+
+
 def handle_pair(root, raw):
     """Redeem a v2 one-time code into a scoped desktop device token."""
 
@@ -510,20 +537,7 @@ def handle_pair(root, raw):
                 if dirty:
                     _write_state(root, state)
                 return 403, _error("grant_mismatch")
-            if len(state["devices"]) >= MAX_DEVICES:
-                return 409, _error("capacity")
-            device = secrets.token_hex(8)
-            while device in state["devices"]:
-                device = secrets.token_hex(8)
-            token = secrets.token_urlsafe(32)
-            state["devices"][device] = {"token": _digest(token), "grants": list(requested)}
-            del state["pending"][digest]
-            _write_state(root, state)
-            return 200, {
-                "v": 2, "token": token, "device": device,
-                "grants": list(requested),
-                **({"booksOnly": True} if books_only else {}),
-            }
+            return _issue_device_locked(root, state, digest, requested, books_only)
     except InvalidGrant as exc:
         extra = {"unsupported": list(exc.unsupported)} if exc.unsupported else {}
         return 400, _error(exc.kind, **extra)
