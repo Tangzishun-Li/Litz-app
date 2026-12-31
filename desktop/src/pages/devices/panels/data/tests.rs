@@ -3,7 +3,7 @@ use crate::pages::devices::{
     gateway::Access,
     panels::{matches_panel, view, Panel},
     tests::{layout, ui_context},
-    Devices, Store, View,
+    Devices, Insights, Store, View,
 };
 use serde_json::{json, Value};
 
@@ -102,13 +102,16 @@ fn authorization_is_bound_to_one_scoped_desktop_identity() {
         ("0123456789abcdef", vec!["monitor", "ops"], true, false),
         ("0123456789abcdef", vec!["nas"], false, true),
     ] {
-        d.insights.pin(
+        Insights::stage_access(
             &mut store,
-            Access {
+            &key,
+            Some(Access {
                 device: device.into(),
                 grants: grants.into_iter().map(String::from).collect(),
-            },
-        );
+            }),
+        )
+        .unwrap();
+        d.insights.restore(&store, Some(&key));
         assert_eq!(
             d.insights.panel_grants(&key, Kind::Fleet.grants()),
             Some(fleet)
