@@ -79,6 +79,7 @@ class ReleaseManifest(unittest.TestCase):
     def test_patch_upgrade_uses_the_new_base_version_on_all_three_platforms(self):
         self.check_stable_and_desktop_upgrade("5.4.1", 56, "5.4.0", 55, "5.4.0-preview.1")
         self.check_stable_and_desktop_upgrade("5.4.2", 57, "5.4.1", 56, "5.4.1-preview.1")
+        self.check_stable_and_desktop_upgrade("5.4.3", 58, "5.4.2", 57, "5.4.2-preview.1")
 
     def test_android_542_upgrades_without_a_desktop_preview(self):
         tag = "v5.4.2"
