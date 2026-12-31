@@ -106,6 +106,7 @@ pub struct Feeds {
     from: String,
     group: String,
     query: String,
+    workspace_query: String,
     jobs: Option<Job<Update>>,
     task: String,
     message: String,
@@ -124,6 +125,7 @@ pub struct Feeds {
     url: String,
     source_filter: String,
     nav_query: String,
+    collapsed_groups: BTreeSet<String>,
     hide_queue: bool,
     source_group: String,
     preview: Vec<Source>,
@@ -303,6 +305,7 @@ impl Feeds {
                         old.title = source.title;
                     }
                     self.data.merge(rows);
+                    self.reconcile_queue();
                     self.data.refreshed = now_ms();
                     self.dirty = true;
                 }
@@ -316,13 +319,7 @@ impl Feeds {
                 self.message = format!("已从服务器取得 {} 篇", batch.rows.len());
                 self.data.install_directory(batch.directory);
                 self.data.merge(batch.rows);
-                if self
-                    .reader
-                    .as_ref()
-                    .is_some_and(|r| self.data.row(&r.id).is_none())
-                {
-                    self.reader = None;
-                }
+                self.reconcile_queue();
                 self.data.refreshed = now_ms();
                 self.dirty = true;
             }
@@ -598,6 +595,11 @@ impl Feeds {
             ui.label(&self.message);
             return;
         }
+        if self.workspace_query != cx.query {
+            self.leave_article();
+            self.workspace_query = cx.query.to_owned();
+            self.shown = 40;
+        }
         if self.jobs.is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
@@ -614,19 +616,27 @@ impl Feeds {
                 ui.weak(&self.message);
             });
         }
-        if self.reader.is_some() {
+        if self.reader.is_some() && (self.hide_queue || !article::can_split(ui.available_size())) {
             self.article_workspace(ui, cx);
             return;
         }
-        let wide = ui.available_width() >= 830.;
+        let wide = ui.available_width() >= 730.;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("RSS 阅读").size(24.).strong());
+            ui.spacing_mut().button_padding = egui::vec2(9., 4.);
+            ui.spacing_mut().interact_size.y = 28.;
+            ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
+            ui.label(RichText::new("RSS 阅读").size(21.).strong());
             if !wide && ui.available_size_before_wrap().x < 266. {
                 ui.end_row();
             }
-            tabs(ui).corner_radius(10).show(ui, |ui| {
+            tabs(ui).corner_radius(9).inner_margin(3).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.panel, Panel::Articles, "最新文章");
+                    if ui
+                        .selectable_value(&mut self.panel, Panel::Articles, "最新文章")
+                        .clicked()
+                    {
+                        self.leave_article();
+                    }
                     ui.selectable_value(&mut self.panel, Panel::Subscriptions, "订阅源");
                     ui.selectable_value(&mut self.panel, Panel::Settings, "设置");
                 });
@@ -642,7 +652,9 @@ impl Feeds {
             let mut controls = |ui: &mut Ui| {
                 if self.panel != Panel::Settings
                     && self.jobs.is_none()
-                    && action(ui, "刷新").clicked()
+                    && action(ui, "刷新")
+                        .on_hover_text(format!("上次更新 · {}", time_label(self.data.refreshed)))
+                        .clicked()
                 {
                     self.refresh(
                         &ctx,
@@ -652,7 +664,7 @@ impl Feeds {
                     );
                 }
                 if ui
-                    .button(format!("账号 · {}", parser::clean(&label, 14)))
+                    .button(format!("账号 · {}", parser::clean(&label, 10)))
                     .on_hover_text("选择账号")
                     .clicked()
                 {
@@ -665,7 +677,9 @@ impl Feeds {
                 controls(ui);
             }
         });
-        ui.add_space(5.);
+        if self.panel != Panel::Articles {
+            self.leave_article();
+        }
         if self.panel != Panel::Settings {
             self.connect = Connect::default();
         }
@@ -753,6 +767,7 @@ mod tests {
             _ => false,
         }));
         feeds.nav_query = "测试来源".into();
+        feeds.collapsed_groups.insert("组一".into());
         frame(&mut feeds, &mut cx, 1280.);
         feeds.open_article(&ctx, cx.store, &key, vec![key.clone()]);
         frame(&mut feeds, &mut cx, 860.);
@@ -763,6 +778,7 @@ mod tests {
         feeds.load(next, cx.store, None, None).unwrap();
         assert!(feeds.reader.is_none() && feeds.data.entries.is_empty() && feeds.jobs.is_none());
         assert!(feeds.nav_query.is_empty());
+        assert!(feeds.collapsed_groups.is_empty());
         assert!(cx
             .store
             .get::<Vec<String>>("feeds.sync.ids.v1")

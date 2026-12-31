@@ -3,6 +3,14 @@ use crate::desktop_ui::{art, Scene};
 use egui::{Align, Layout, Pos2, Rect, Sense};
 use std::collections::HashMap;
 
+mod rows;
+mod tree;
+mod workspace;
+
+pub(super) fn can_split(size: Vec2) -> bool {
+    size.x >= 724.
+}
+
 const MIN_WIDTH: f32 = 380.;
 const MAX_WIDTH: f32 = 2560.;
 
@@ -42,18 +50,48 @@ struct Loaded {
     full: bool,
     key: Option<String>,
 }
+
+// Persist the same fraction of the fully expanded document that earlier
+// versions used. A folded section removes a single contiguous vertical span.
+#[derive(Clone, Copy, Default)]
+struct Fold {
+    start: f32,
+    height: f32,
+}
+
+impl Fold {
+    fn expanded(self, y: f32) -> f32 {
+        if y >= self.start && y > 0. {
+            y + self.height
+        } else {
+            y
+        }
+    }
+
+    fn visible(self, y: f32) -> f32 {
+        if y > self.start {
+            (y - self.height).max(self.start)
+        } else {
+            y
+        }
+    }
+}
+
 pub(super) struct Reader {
     pub id: String,
     queue: Vec<String>,
     reveal_current: bool,
     body: Body,
     task: Option<Job<Loaded>>,
+    summary_folded: bool,
+    summary_height: Option<([f32; 3], f32)>,
+    fold: Fold,
     full: bool,
     supplement: bool,
     status: String,
     seek: Option<f32>,
     extent: f32,
-    layout_width: Option<f32>,
+    layout: Option<[f32; 3]>,
     fraction: f32,
     saved: i64,
     find: Option<String>,
@@ -81,12 +119,15 @@ impl Reader {
             reveal_current: true,
             body: Body::default(),
             task: None,
+            summary_folded: false,
+            summary_height: None,
+            fold: Fold::default(),
             full: false,
             supplement: false,
             status: String::new(),
             seek: Some(entry.progress),
             extent: 0.,
-            layout_width: None,
+            layout: None,
             fraction: entry.progress,
             saved: now_ms(),
             find: None,
@@ -244,16 +285,15 @@ fn article_preview_keeps_room_for_text_and_scales_on_desktop() {
 }
 
 fn thumb(
-    ui: &mut Ui,
+    ui: &Ui,
     images: &mut Pictures,
     cache: Option<&Cache>,
     src: &str,
     title: &str,
-    size: Vec2,
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    rect: Rect,
+) {
     if !ui.is_rect_visible(rect) {
-        return response;
+        return;
     }
     let tex = cache.and_then(|dir| {
         let url = media(src, None)?;
@@ -268,7 +308,7 @@ fn thumb(
         let ts = tex.size_vec2();
         let crop = (rect.width() / ts.x).max(rect.height() / ts.y);
         let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), rect.size() / (ts * crop));
-        egui::Image::new((tex.id(), size))
+        egui::Image::new((tex.id(), rect.size()))
             .uv(uv)
             .corner_radius(9)
             .paint_at(ui, rect);
@@ -284,7 +324,6 @@ fn thumb(
             color,
         );
     }
-    response
 }
 
 fn welcome(ui: &mut Ui) -> Option<Panel> {
@@ -351,16 +390,226 @@ fn welcome(ui: &mut Ui) -> Option<Panel> {
     destination
 }
 
-fn navigation_row(ui: &mut Ui, selected: bool, text: RichText, height: f32) -> egui::Response {
-    let size = Vec2::new(ui.available_width(), height);
-    ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
-        ui.spacing_mut().interact_size.y = height;
-        ui.selectable_label(selected, text)
-    })
-    .inner
+const DISCOVERY: &str = "GitHub 仓库发现";
+const LEGACY_DISCOVERY: &str = "GitHub 项目雷达";
+
+fn display_name(source: &Source) -> &str {
+    match source.title.trim() {
+        DISCOVERY | LEGACY_DISCOVERY => DISCOVERY,
+        _ => &source.title,
+    }
 }
 
-fn matching<'a>(feeds: &'a Feeds, q: &str) -> Vec<usize> {
+fn source_matches(source: &Source, term: &str) -> bool {
+    source.title.to_lowercase().contains(term)
+        || (display_name(source) == DISCOVERY
+            && [DISCOVERY, LEGACY_DISCOVERY]
+                .iter()
+                .any(|title| title.to_lowercase().contains(term)))
+}
+
+// The list excerpt is just the first 220 characters of the same body. Only
+// publisher-supplied, delimited sections can be folded without guessing.
+#[derive(Clone, Copy)]
+struct SourceSummary {
+    heading: &'static str,
+    end: usize,
+}
+
+fn heading_text(line: &str) -> &str {
+    line.trim().trim_end_matches([':', '：']).trim_end()
+}
+
+fn source_summary(body: &Body) -> Option<SourceSummary> {
+    let heading = match heading_text(body.lines.first()?) {
+        "摘要" | "来源摘要" => "来源摘要",
+        title if title.eq_ignore_ascii_case("Summary") => "来源摘要",
+        "AI 摘要" | "AI摘要" => "AI 摘要",
+        title if title.eq_ignore_ascii_case("AI Summary") => "AI Summary",
+        _ => return None,
+    };
+    let end = body.lines.iter().position(|line| {
+        let title = heading_text(line);
+        matches!(title, "正文" | "全文" | "中文译文" | "译文" | "原文")
+            || ["Article", "Full text", "Original"]
+                .iter()
+                .any(|label| title.eq_ignore_ascii_case(label))
+    })?;
+    // Keep illustrations at their original anchors, including lead images.
+    (end > 1 && end + 1 < body.lines.len() && !body.pictures.iter().any(|p| p.0 < end))
+        .then_some(SourceSummary { heading, end })
+}
+
+impl Reader {
+    fn paragraph_text(&self, prefs: &state::Preferences, index: usize) -> RichText {
+        RichText::new(&self.body.lines[index])
+            .size(prefs.font)
+            .line_height(Some(prefs.font * prefs.spacing))
+    }
+
+    // A resize while folded invalidates the measured height. Lay out only
+    // text geometry in a separate child, without painting hidden paragraphs
+    // or adding invisible targets to the selection and accessibility trees.
+    fn measure_summary(
+        &self,
+        ui: &mut Ui,
+        prefs: &state::Preferences,
+        end: usize,
+        start: f32,
+    ) -> f32 {
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("rss.summary.measure")
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(Layout::top_down(Align::Min)),
+        );
+        for i in 1..end {
+            let text = egui::WidgetText::from(self.paragraph_text(prefs, i));
+            let galley = text.into_galley(
+                &probe,
+                Some(egui::TextWrapMode::Wrap),
+                probe.available_width(),
+                egui::TextStyle::Body,
+            );
+            probe.allocate_space(galley.size());
+            probe.add_space(6.);
+        }
+        (probe.min_rect().bottom() - start).max(0.)
+    }
+
+    fn paragraph_ui(
+        &self,
+        ui: &mut Ui,
+        prefs: &state::Preferences,
+        index: usize,
+        heading: bool,
+        speaking_jump: Option<usize>,
+        first: &mut Option<usize>,
+    ) {
+        let mut text = self.paragraph_text(prefs, index);
+        if heading {
+            text = text.strong();
+        }
+        if self.anchor == Some(index) || self.speech.paragraph() == Some(index) {
+            text = text.background_color(accent(ui).gamma_multiply(0.2));
+        }
+        let response = ui.add(egui::Label::new(text).wrap().selectable(true));
+        if first.is_none() && ui.is_rect_visible(response.rect) {
+            *first = Some(index);
+        }
+        if self.goto && self.anchor == Some(index) || speaking_jump == Some(index) {
+            response.scroll_to_me(Some(Align::Center));
+        }
+        ui.add_space(6.);
+    }
+
+    fn summary_ui(
+        &mut self,
+        ui: &mut Ui,
+        prefs: &state::Preferences,
+        summary: SourceSummary,
+        document_top: f32,
+        speaking_jump: Option<usize>,
+        first: &mut Option<usize>,
+    ) -> Fold {
+        if self.goto && self.anchor.is_some_and(|i| i < summary.end)
+            || speaking_jump.is_some_and(|i| i < summary.end)
+        {
+            self.summary_folded = false;
+        }
+        let tint = accent(ui);
+        let mut fold = Fold::default();
+        let background = ui.visuals().window_fill.lerp_to_gamma(tint, 0.08);
+        let block = egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(14, 9))
+            .corner_radius(8)
+            .fill(background)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let hint = if self.summary_folded {
+                    "展开"
+                } else {
+                    "收起"
+                };
+                let mut heading = RichText::new(format!("{}  ·  {hint}", summary.heading))
+                    .color(tint)
+                    .strong();
+                if self.anchor == Some(0) || self.speech.paragraph() == Some(0) {
+                    heading = heading.background_color(tint.gamma_multiply(0.2));
+                }
+                let toggle = ui
+                    .add(egui::Button::new(heading).frame(false))
+                    .on_hover_text(&self.body.lines[0]);
+                if toggle.clicked() {
+                    self.summary_folded = !self.summary_folded;
+                }
+                if self.goto && self.anchor == Some(0) || speaking_jump == Some(0) {
+                    toggle.scroll_to_me(Some(Align::Center));
+                }
+                let start = ui.min_rect().bottom();
+                let layout = [ui.available_width(), prefs.font, prefs.spacing];
+                if self.summary_folded {
+                    let height = self
+                        .summary_height
+                        .filter(|(key, _)| *key == layout)
+                        .map(|(_, height)| height)
+                        .unwrap_or_else(|| self.measure_summary(ui, prefs, summary.end, start));
+                    self.summary_height = Some((layout, height));
+                    fold = Fold {
+                        start: (start - document_top).max(0.),
+                        height,
+                    };
+                } else {
+                    if ui.is_rect_visible(toggle.rect) {
+                        *first = Some(0);
+                    }
+                    for i in 1..summary.end {
+                        self.paragraph_ui(ui, prefs, i, false, speaking_jump, first);
+                    }
+                    self.summary_height = Some((layout, (ui.min_rect().bottom() - start).max(0.)));
+                }
+            })
+            .response
+            .rect;
+        let rule = Rect::from_min_size(
+            block.min + egui::vec2(0., 6.),
+            egui::vec2(3., block.height() - 12.),
+        );
+        ui.painter().rect_filled(rule, 2, tint);
+        ui.add_space(12.);
+        fold
+    }
+}
+
+fn describe(response: egui::Response, label: &str) -> egui::Response {
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+    });
+    response.on_hover_text(label)
+}
+
+fn byline(ui: &mut Ui, row: &Entry, source: Option<&Source>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.;
+        ui.add(
+            egui::Label::new(
+                RichText::new(source.map_or("RSS", display_name))
+                    .strong()
+                    .size(15.)
+                    .color(accent(ui)),
+            )
+            .wrap(),
+        );
+        if row.date > 0 {
+            ui.label(RichText::new(time_label(row.date)).size(14.).weak());
+        }
+        if !row.author.is_empty() {
+            ui.add(egui::Label::new(RichText::new(&row.author).size(14.).weak()).wrap());
+        }
+    });
+}
+
+fn matching(feeds: &Feeds, q: &str) -> Vec<usize> {
     let filter = feeds.filter;
     let source_names: HashMap<_, _> = feeds.data.sources.iter().map(|s| (&s.id, s)).collect();
     let local = feeds.query.trim().to_lowercase();
@@ -385,7 +634,8 @@ fn matching<'a>(feeds: &'a Feeds, q: &str) -> Vec<usize> {
             }
             [&local, &global].into_iter().all(|q| {
                 q.is_empty()
-                    || [&e.title, &e.author, &e.summary, &source.title]
+                    || source_matches(source, q)
+                    || [&e.title, &e.author, &e.summary]
                         .iter()
                         .any(|t| t.to_lowercase().contains(q))
             })
@@ -395,6 +645,21 @@ fn matching<'a>(feeds: &'a Feeds, q: &str) -> Vec<usize> {
 }
 
 impl Feeds {
+    // Apply directory removals and cache eviction to the snapshot even when
+    // the stream is hidden. Read/star changes never reorder the snapshot.
+    pub(super) fn reconcile_queue(&mut self) {
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        let live: std::collections::HashSet<_> =
+            self.data.entries.iter().map(|e| e.key.as_str()).collect();
+        if live.contains(reader.id.as_str()) {
+            reader.queue.retain(|key| live.contains(key.as_str()));
+        } else {
+            self.reader = None;
+        }
+    }
+
     pub(super) fn leave_article(&mut self) {
         if let Some(reader) = self.reader.take() {
             if let Some(row) = self.data.row_mut(&reader.id) {
@@ -410,19 +675,20 @@ impl Feeds {
         key: &str,
         queue: Vec<String>,
     ) {
-        self.leave_article();
-        let Some(e) = self.data.row(key) else {
+        let Some(index) = self.data.entries.iter().position(|row| row.key == key) else {
             self.message = "该文章已移出当前账号".into();
             return;
         };
-        let Some(cache) = self.cache.as_ref() else {
+        let Some(cache) = self.cache.clone() else {
             return;
         };
+        self.leave_article();
+        let e = &self.data.entries[index];
         self.reader = Some(Reader::open(
             ctx,
             e,
             queue,
-            cache,
+            &cache,
             self.data.prefs.supplement,
         ));
         if self.data.prefs.mark && !e.read {
@@ -448,7 +714,12 @@ impl Feeds {
                         self.dirty = true;
                     }
                     r.speech.stop();
+                    if r.summary_folded {
+                        r.seek = Some(r.fraction);
+                    }
                     r.body = done.body;
+                    r.summary_folded = false;
+                    r.summary_height = None;
                     r.full = done.full;
                     r.status.clear();
                     r.anchor = None;
@@ -489,587 +760,17 @@ impl Feeds {
         }
     }
 
-    pub(super) fn article_workspace(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        let size = ui.available_size();
-        let reading = self.reader.is_some();
-        let can_show_queue = size.x >= 1020.
-            && size.y >= 360.
-            && self.reader.as_ref().is_some_and(|r| r.queue.len() > 1);
-        let sidebar = if reading {
-            can_show_queue && !self.hide_queue
-        } else {
-            size.x >= 890. && size.y >= 330. && !self.data.sources.is_empty()
-        };
-        if !sidebar {
-            if reading {
-                self.article_ui(ui, cx, can_show_queue);
-            } else {
-                self.articles_ui(ui, cx, false);
-            }
-            return;
-        }
-        let width = if reading {
-            (size.x * 0.27).clamp(278., 380.)
-        } else {
-            (size.x * 0.22).clamp(215., 290.)
-        };
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.;
-            ui.allocate_ui_with_layout(
-                Vec2::new(width, size.y),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(width);
-                    surface(ui)
-                        .corner_radius(11)
-                        .inner_margin(10)
-                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 5.;
-                            if reading {
-                                self.queue_nav(ui, cx.store);
-                            } else {
-                                self.source_nav(ui);
-                            }
-                        });
-                },
-            );
-            let remaining = ui.available_size();
-            ui.allocate_ui_with_layout(remaining, Layout::top_down(Align::Min), |ui| {
-                ui.set_width(remaining.x);
-                if reading {
-                    self.article_ui(ui, cx, true);
-                } else {
-                    self.articles_ui(ui, cx, true);
-                }
-            });
-        });
-    }
-
-    fn source_nav(&mut self, ui: &mut Ui) {
-        let mut unread = HashMap::<&str, usize>::new();
-        for entry in self.data.entries.iter().filter(|e| !e.read) {
-            *unread.entry(entry.source.as_str()).or_default() += 1;
-        }
-        let show_stamp = ui.available_width() >= 177.;
-        ui.horizontal(|ui| {
-            if show_stamp {
-                let (stamp, _) = ui.allocate_exact_size(Vec2::new(77., 43.), Sense::hover());
-                art(ui, stamp, Scene::News, 7);
-            }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.;
-                ui.strong("订阅源");
-                if ui
-                    .link(format!("管理 · {}", self.data.sources.len()))
-                    .clicked()
-                {
-                    self.panel = Panel::Subscriptions;
-                }
-            });
-        });
-        let width = ui.available_width();
-        ui.push_id(("rss-nav-search", &self.accounts.current), |ui| {
-            crate::desktop_ui::search(ui, &mut self.nav_query, "筛选来源", width);
-        });
-        let query = self.nav_query.trim().to_lowercase();
-        let sources: Vec<_> = self
-            .data
-            .sources
-            .iter()
-            .filter(|s| self.group.is_empty() || s.group == self.group)
-            .filter(|s| {
-                query.is_empty()
-                    || s.title.to_lowercase().contains(&query)
-                    || s.group.to_lowercase().contains(&query)
-            })
-            .collect();
-        if ui
-            .selectable_label(self.from.is_empty(), "全部来源")
-            .clicked()
-        {
-            self.from.clear();
+    // Source selection is a view operation. Keep the progress and cancel
+    // in-flight article work before rebuilding a different reading queue.
+    fn select_scope(&mut self, group: &str, source: &str) {
+        if self.group != group || self.from != source {
+            self.leave_article();
+            self.group = group.to_owned();
+            self.from = source.to_owned();
             self.shown = 40;
         }
-        ui.separator();
-        let row_height = ui.spacing().interact_size.y.max(34.);
-        crate::scroll::vertical()
-            .id_salt((
-                "rss-source-nav",
-                &self.accounts.current,
-                &self.group,
-                &self.nav_query,
-            ))
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, sources.len(), |ui, range| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                for i in range {
-                    let source = sources[i];
-                    let count = unread.get(source.id.as_str()).copied().unwrap_or(0);
-                    let label = if count > 0 {
-                        RichText::new(format!("{count}  ·  {}", source.title)).strong()
-                    } else {
-                        RichText::new(&source.title)
-                    };
-                    ui.push_id(&source.id, |ui| {
-                        let selected = self.from == source.id;
-                        if navigation_row(ui, selected, label, row_height)
-                            .on_hover_text(format!("{}  ·  未读 {count} 篇", source.title))
-                            .clicked()
-                        {
-                            self.from = if selected {
-                                String::new()
-                            } else {
-                                source.id.clone()
-                            };
-                            self.shown = 40;
-                        }
-                    });
-                }
-            });
     }
 
-    fn queue_nav(&mut self, ui: &mut Ui, store: &mut Store) {
-        let Some(reader) = self.reader.as_mut() else {
-            return;
-        };
-        // The queue is a snapshot. Opening an unread item may mark it read,
-        // so repeating the live filter would lose our selection immediately.
-        let lookup: HashMap<_, _> = self.data.entries.iter().map(|e| (&e.key, e)).collect();
-        let rows: Vec<_> = reader
-            .queue
-            .iter()
-            .filter_map(|k| lookup.get(k).copied())
-            .collect();
-        let current = rows.iter().position(|e| e.key == reader.id);
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("阅读列表");
-            ui.weak(format!("{} / {}", current.map_or(0, |n| n + 1), rows.len()));
-        });
-        ui.separator();
-        let mut jump = None;
-        let height = ui.spacing().interact_size.y.max(38.);
-        let mut scroll = crate::scroll::vertical()
-            .id_salt(("rss-queue", &self.accounts.current))
-            .auto_shrink([false, false]);
-        if std::mem::take(&mut reader.reveal_current) {
-            if let Some(n) = current {
-                let top = n as f32 * (height + ui.spacing().item_spacing.y);
-                scroll =
-                    scroll.vertical_scroll_offset((top - ui.available_height() * 0.32).max(0.));
-            }
-        }
-        scroll.show_rows(ui, height, rows.len(), |ui, range| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            for i in range {
-                let e = rows[i];
-                ui.push_id(&e.key, |ui| {
-                    let text = if e.starred {
-                        format!("★  {}", e.title)
-                    } else {
-                        e.title.clone()
-                    };
-                    let label = if e.read {
-                        RichText::new(text)
-                    } else {
-                        RichText::new(text).strong()
-                    };
-                    let hit = navigation_row(ui, e.key == reader.id, label, height);
-                    if hit.on_hover_text(&e.title).clicked() && e.key != reader.id {
-                        jump = Some(e.key.clone());
-                    }
-                });
-            }
-        });
-        if let Some(id) = jump {
-            let queue = reader.queue.clone();
-            self.open_article(ui.ctx(), store, &id, queue);
-        }
-    }
-
-    fn articles_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>, sidebar: bool) {
-        let mut open = None;
-        let mut mark = None;
-        let search_width = (ui.available_width() - 420.).clamp(202., 490.);
-        ui.horizontal_wrapped(|ui| {
-            let unread = self.data.unread();
-            for (target, label) in [
-                (Filter::All, "全部".into()),
-                (Filter::Unread, format!("未读 {unread}")),
-                (Filter::Stars, "星标".into()),
-            ] {
-                if ui
-                    .selectable_value(&mut self.filter, target, label)
-                    .changed()
-                {
-                    self.shown = 40;
-                }
-            }
-            if ui.available_size_before_wrap().x < search_width + 24. {
-                ui.end_row();
-            }
-            let field = ui
-                .push_id(("rss-article-query", &self.accounts.current), |ui| {
-                    crate::desktop_ui::search_limited(
-                        ui,
-                        &mut self.query,
-                        "搜索标题、来源或摘要",
-                        search_width,
-                        120,
-                    )
-                })
-                .inner;
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-                field.request_focus();
-            }
-            if field.changed() {
-                self.shown = 40;
-            }
-            let labels: BTreeSet<_> = self
-                .data
-                .sources
-                .iter()
-                .map(|s| s.group.as_str())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if !labels.is_empty() || !self.group.is_empty() {
-                if ui.available_size_before_wrap().x < 152. {
-                    ui.end_row();
-                }
-                crate::desktop_ui::select("feed-view")
-                    .width(138.)
-                    .truncate()
-                    .selected_text(if self.group.is_empty() {
-                        "全部分组"
-                    } else {
-                        self.group.as_str()
-                    })
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_value(&mut self.group, String::new(), "全部分组")
-                            .changed()
-                        {
-                            self.from.clear();
-                            self.shown = 40;
-                        }
-                        for g in labels {
-                            if ui
-                                .selectable_value(&mut self.group, g.to_owned(), g)
-                                .changed()
-                            {
-                                self.from.clear();
-                                self.shown = 40;
-                            }
-                        }
-                    });
-            }
-        });
-        let matching = matching(self, cx.query);
-        ui.horizontal_wrapped(|ui| {
-            let unread = matching
-                .iter()
-                .filter(|i| !self.data.entries[**i].read)
-                .count();
-            ui.weak(format!("当前 {} 篇 · 未读 {} 篇", matching.len(), unread));
-            if !self.from.is_empty() {
-                let name = self
-                    .data
-                    .sources
-                    .iter()
-                    .find(|s| s.id == self.from)
-                    .map_or("当前来源", |s| &s.title);
-                if ui
-                    .button(format!(
-                        "{} ×",
-                        parser::clean(name, if sidebar { 14 } else { 18 })
-                    ))
-                    .clicked()
-                {
-                    self.from.clear();
-                }
-            }
-            if let Some(last) = self.data.row(&self.data.last) {
-                if ui.link("继续阅读").on_hover_text(&last.title).clicked() {
-                    open = Some(last.key.clone());
-                }
-            }
-            if self.data.refreshed > 0 {
-                ui.weak(time_label(self.data.refreshed));
-            }
-            if self.remote()
-                && self.data.entries.iter().any(Entry::edited)
-                && ui.link("核对标记").clicked()
-            {
-                self.panel = Panel::Settings;
-                self.pending = Some(direct::changes(&self.data));
-            }
-        });
-        ui.add_space(3.);
-        let lookup: HashMap<_, _> = self.data.sources.iter().map(|s| (&s.id, s)).collect();
-        let pics = if self.data.prefs.images && !cx.store.is_preview() {
-            self.cache.as_ref()
-        } else {
-            None
-        };
-        let mut more = false;
-        let visible = self.shown.max(40).min(matching.len());
-        crate::scroll::vertical()
-            .id_salt((
-                "rss-stream",
-                &self.accounts.current,
-                self.filter as u8,
-                &self.from,
-                &self.group,
-                &self.query,
-                cx.query,
-            ))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if matching.is_empty() {
-                    if self.data.sources.is_empty() {
-                        if let Some(panel) = welcome(ui) {
-                            if panel == Panel::Settings {
-                                self.connect.kind = Provider::Fresh;
-                            }
-                            self.panel = panel;
-                        }
-                    } else {
-                        surface(ui).corner_radius(10).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add_space(12.);
-                            if self.data.entries.is_empty() {
-                                ui.strong("还没有文章，刷新后在这里阅读。");
-                            } else {
-                                ui.strong("目前没有符合条件的文章");
-                            }
-                            ui.add_space(12.);
-                        });
-                    }
-                }
-                for i in matching.iter().take(visible) {
-                    let row = &self.data.entries[*i];
-                    let Some(source) = lookup.get(&row.source) else {
-                        continue;
-                    };
-                    let mut clicked = false;
-                    ui.push_id(&row.key, |ui| {
-                        let card = surface(ui)
-                            .inner_margin(11)
-                            .corner_radius(10)
-                            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_top(|ui| {
-                                    let preview = preview_size(ui.available_width())
-                                        .filter(|_| pics.is_some() && !row.thumbnail.is_empty());
-                                    let width = ui.available_width()
-                                        - preview.map_or(0., |size| {
-                                            size.x + ui.spacing().item_spacing.x
-                                        });
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(width, 22.),
-                                        Layout::top_down(Align::Min),
-                                        |ui| {
-                                            ui.set_width(width);
-                                            ui.horizontal(|ui| {
-                                                if thumb(
-                                                    ui,
-                                                    &mut self.pictures,
-                                                    pics,
-                                                    &source.icon,
-                                                    &source.title,
-                                                    Vec2::splat(28.),
-                                                )
-                                                .on_hover_text("仅看这个来源")
-                                                .clicked()
-                                                {
-                                                    self.from = source.id.clone();
-                                                    self.group.clear();
-                                                }
-                                                let title =
-                                                    RichText::new(parser::clean(&source.title, 19))
-                                                        .color(accent(ui))
-                                                        .size(14.)
-                                                        .strong();
-                                                let show_date =
-                                                    row.date > 0 && ui.available_width() >= 350.;
-                                                let reserve = if show_date { 255. } else { 108. };
-                                                if ui
-                                                    .scope(|ui| {
-                                                        ui.set_max_width(
-                                                            (ui.available_width() - reserve)
-                                                                .max(32.),
-                                                        );
-                                                        ui.add(
-                                                            egui::Label::new(title)
-                                                                .truncate()
-                                                                .sense(Sense::click()),
-                                                        )
-                                                        .on_hover_text(&source.title)
-                                                        .clicked()
-                                                    })
-                                                    .inner
-                                                {
-                                                    self.from = source.id.clone();
-                                                    self.group.clear();
-                                                }
-                                                if show_date {
-                                                    ui.weak(time_label(row.date));
-                                                }
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    if row.starred {
-                                                                        RichText::new("★").color(
-                                                                            Color32::from_rgb(
-                                                                                197, 136, 30,
-                                                                            ),
-                                                                        )
-                                                                    } else {
-                                                                        RichText::new("☆")
-                                                                    }
-                                                                    .size(19.),
-                                                                )
-                                                                .frame(false),
-                                                            )
-                                                            .on_hover_text(if row.starred {
-                                                                "移除星标"
-                                                            } else {
-                                                                "添加星标"
-                                                            })
-                                                            .clicked()
-                                                        {
-                                                            mark = Some((
-                                                                row.key.clone(),
-                                                                Flag::Star,
-                                                                !row.starred,
-                                                            ));
-                                                        }
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(if row.read {
-                                                                    "○"
-                                                                } else {
-                                                                    "●"
-                                                                })
-                                                                .frame(false),
-                                                            )
-                                                            .on_hover_text(if row.read {
-                                                                "标为未读"
-                                                            } else {
-                                                                "标为已读"
-                                                            })
-                                                            .clicked()
-                                                        {
-                                                            mark = Some((
-                                                                row.key.clone(),
-                                                                Flag::Read,
-                                                                !row.read,
-                                                            ));
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(2.);
-                                            let text = RichText::new(&row.title).size(17.);
-                                            let title =
-                                                if row.read { text.weak() } else { text.strong() };
-                                            clicked |= ui
-                                                .add(
-                                                    egui::Label::new(title)
-                                                        .wrap()
-                                                        .sense(Sense::click()),
-                                                )
-                                                .clicked();
-                                            if self.data.prefs.summaries && !row.summary.is_empty()
-                                            {
-                                                clicked |= ui
-                                                    .add(
-                                                        egui::Label::new(
-                                                            RichText::new(parser::clean(
-                                                                &row.summary,
-                                                                (width / 5.).clamp(72., 180.)
-                                                                    as usize,
-                                                            ))
-                                                            .weak()
-                                                            .size(15.),
-                                                        )
-                                                        .wrap()
-                                                        .sense(Sense::click()),
-                                                    )
-                                                    .clicked();
-                                            }
-                                        },
-                                    );
-                                    if let Some(size) = preview {
-                                        clicked |= thumb(
-                                            ui,
-                                            &mut self.pictures,
-                                            pics,
-                                            &row.thumbnail,
-                                            &source.title,
-                                            size,
-                                        )
-                                        .clicked();
-                                    }
-                                });
-                            });
-                        if !row.read {
-                            let r = card.response.rect;
-                            let mark = Rect::from_min_size(
-                                r.left_top() + egui::vec2(1., 13.),
-                                egui::vec2(3., (r.height() - 26.).clamp(8., 48.)),
-                            );
-                            ui.painter().rect_filled(mark, 2, accent(ui));
-                        }
-                    });
-                    if clicked {
-                        open = Some(row.key.clone());
-                    }
-                    ui.add_space(3.);
-                }
-                if visible < matching.len() {
-                    if ui
-                        .button(format!("显示更多 · 还有 {} 篇", matching.len() - visible))
-                        .clicked()
-                    {
-                        self.shown += 40;
-                    }
-                } else if self.jobs.is_none() {
-                    let cursor = if self.filter == Filter::Stars {
-                        &self.star_cursor
-                    } else {
-                        &self.cursor
-                    };
-                    if !cursor.is_empty() {
-                        more = ui.button("读取较早的文章").clicked();
-                    }
-                }
-            });
-        if more {
-            self.refresh(ui.ctx(), cx.store, true, self.filter == Filter::Stars);
-        }
-        if let Some((id, flag, value)) = mark {
-            self.mark(cx.store, &id, flag, value);
-        }
-        if let Some(key) = open {
-            let mut queue: Vec<_> = matching
-                .iter()
-                .map(|i| self.data.entries[*i].key.clone())
-                .collect();
-            if !queue.contains(&key) {
-                queue.insert(0, key.clone());
-            }
-            self.open_article(ui.ctx(), cx.store, &key, queue);
-        }
-    }
-}
-
-impl Feeds {
     fn article_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>, can_show_queue: bool) {
         let Some(r) = self.reader.as_mut() else {
             return;
@@ -1090,42 +791,22 @@ impl Feeds {
         let prefs = &mut self.data.prefs;
         let preview = cx.store.is_preview();
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 28.;
+            ui.spacing_mut().button_padding = egui::vec2(7., 4.);
+            ui.spacing_mut().item_spacing = egui::vec2(5., 4.);
             close = ui.button("‹  返回").clicked();
             if can_show_queue && ui.selectable_label(!self.hide_queue, "阅读列表").clicked() {
                 self.hide_queue = !self.hide_queue;
                 r.reveal_current = !self.hide_queue;
             }
-            if let Some(s) =
-                source.filter(|_| prefs.images && !preview && ui.available_width() > 650.)
-            {
-                thumb(
-                    ui,
-                    &mut self.pictures,
-                    Some(cache),
-                    &s.icon,
-                    &s.title,
-                    Vec2::splat(22.),
-                );
-            }
-            ui.label(
-                RichText::new(source.map_or_else(|| "RSS".into(), |s| parser::clean(&s.title, 18)))
-                    .strong()
-                    .color(accent(ui)),
-            );
-            if row.date > 0 {
-                ui.weak(time_label(row.date));
-            }
-            if !row.author.is_empty() {
-                ui.weak(parser::clean(&row.author, 18));
-            }
             if r.task.is_none() {
                 r.speech.toolbar(ui, &r.body.lines, r.visible_line, preview);
             }
-            if ui.available_size_before_wrap().x < 274. {
+            if ui.available_size_before_wrap().x < 188. {
                 ui.end_row();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button("•••", |ui| {
+                let more = ui.menu_button("•••", |ui| {
                     if ui
                         .button(if row.read {
                             "标为未读"
@@ -1169,34 +850,26 @@ impl Feeds {
                         }
                     }
                 });
-                ui.menu_button("Aa", |ui| {
+                describe(more.response, "更多文章操作");
+                let type_menu = ui.menu_button("Aa", |ui| {
                     self.dirty |= type_controls(ui, prefs);
-                })
-                .response
-                .on_hover_text("字号、行距与正文宽度");
-                if ui
-                    .button(if row.starred { "★" } else { "☆" })
-                    .on_hover_text(if row.starred {
-                        "移除星标"
-                    } else {
-                        "添加星标"
-                    })
-                    .clicked()
-                {
+                });
+                describe(type_menu.response, "字号、行距与正文宽度");
+                let star = ui.button(if row.starred { "★" } else { "☆" });
+                let hint = if row.starred {
+                    "移除星标"
+                } else {
+                    "添加星标"
+                };
+                if describe(star, hint).clicked() {
                     mark = Some(Flag::Star);
                 }
-                if ui
-                    .add_enabled(r.next(1).is_some(), egui::Button::new("↓"))
-                    .on_hover_text("下一篇  ·  Alt + ↓")
-                    .clicked()
-                {
+                let next = ui.add_enabled(r.next(1).is_some(), egui::Button::new("↓"));
+                if describe(next, "下一篇  ·  Alt + ↓").clicked() {
                     jump = r.next(1);
                 }
-                if ui
-                    .add_enabled(r.next(-1).is_some(), egui::Button::new("↑"))
-                    .on_hover_text("上一篇  ·  Alt + ↑")
-                    .clicked()
-                {
+                let previous = ui.add_enabled(r.next(-1).is_some(), egui::Button::new("↑"));
+                if describe(previous, "上一篇  ·  Alt + ↑").clicked() {
                     jump = r.next(-1);
                 }
             });
@@ -1255,29 +928,32 @@ impl Feeds {
         let width = article_width(prefs, w - 64.);
         // Reflow changes the document height. Keep the existing reading fraction
         // through the layout pass, without overriding a search or speech jump.
-        if r.layout_width
-            .replace(width)
-            .is_some_and(|old| old != width)
+        let layout = [width, prefs.font, prefs.spacing];
+        if r.layout.replace(layout).is_some_and(|old| old != layout)
             && !r.goto
             && speaking_jump.is_none()
             && r.seek.is_none()
         {
             r.seek = Some(r.fraction);
         }
+        let summary = source_summary(&r.body);
+        let mut fold = Fold::default();
         let content = surface(ui)
+            .fill(ui.visuals().window_fill)
             .show(ui, |ui| {
                 let mut scroll = crate::scroll::vertical()
                     .auto_shrink([false, false])
                     .id_salt(("article", &r.id));
                 if let Some(seek) = r.seek {
-                    scroll = scroll.vertical_scroll_offset(seek * r.extent);
+                    scroll = scroll.vertical_scroll_offset(r.fold.visible(seek * r.extent));
                 }
                 scroll.show(ui, |ui| {
+                    let document_top = ui.max_rect().top();
                     ui.set_width((w - 38.).max(100.));
                     ui.vertical_centered(|ui| {
                         ui.set_width(width);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.add_space(20.);
+                            ui.add_space(8.);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&row.title).size(prefs.font + 9.).strong(),
@@ -1285,16 +961,23 @@ impl Feeds {
                                 .wrap()
                                 .selectable(true),
                             );
-                            ui.add_space(18.);
+                            ui.add_space(5.);
+                            byline(ui, row, source);
+                            ui.add_space(16.);
+                            if let Some(section) = summary {
+                                fold = r.summary_ui(
+                                    ui,
+                                    prefs,
+                                    section,
+                                    document_top,
+                                    speaking_jump,
+                                    &mut first,
+                                );
+                            }
                             let mut figures = r.body.pictures.iter().peekable();
-                            for (line_number, line) in r
-                                .body
-                                .lines
-                                .iter()
-                                .map(Some)
-                                .chain(std::iter::once(None))
-                                .enumerate()
-                            {
+                            // Retain source indices for image anchors, search and speech.
+                            let start = summary.map_or(0, |s| s.end);
+                            for line_number in start..=r.body.lines.len() {
                                 while figures.peek().is_some_and(|p| p.0 == line_number) {
                                     let Some((_, url, alt)) = figures.next() else {
                                         break;
@@ -1354,27 +1037,15 @@ impl Feeds {
                                         ui.add_space(6.);
                                     }
                                 }
-                                if let Some(line) = line {
-                                    let mut text = RichText::new(line)
-                                        .size(prefs.font)
-                                        .line_height(Some(prefs.font * prefs.spacing));
-                                    if r.anchor == Some(line_number)
-                                        || r.speech.paragraph() == Some(line_number)
-                                    {
-                                        text =
-                                            text.background_color(accent(ui).gamma_multiply(0.2));
-                                    }
-                                    let response =
-                                        ui.add(egui::Label::new(text).wrap().selectable(true));
-                                    if first.is_none() && ui.is_rect_visible(response.rect) {
-                                        first = Some(line_number);
-                                    }
-                                    if r.goto && r.anchor == Some(line_number)
-                                        || speaking_jump == Some(line_number)
-                                    {
-                                        response.scroll_to_me(Some(Align::Center));
-                                    }
-                                    ui.add_space(6.);
+                                if line_number < r.body.lines.len() {
+                                    r.paragraph_ui(
+                                        ui,
+                                        prefs,
+                                        line_number,
+                                        summary.is_some() && line_number == start,
+                                        speaking_jump,
+                                        &mut first,
+                                    );
                                 }
                             }
                             if r.body.truncated {
@@ -1401,18 +1072,22 @@ impl Feeds {
         if let Some(i) = first {
             r.visible_line = i;
         }
-        let extent = (content.content_size.y - content.inner_rect.height()).max(0.);
-        if r.seek.is_some() && !r.goto && (extent - r.extent).abs() > 1. {
+        let extent = (content.content_size.y + fold.height - content.inner_rect.height()).max(0.);
+        let needs_reflow = r.seek.is_some_and(|seek| {
+            (r.fold.visible(seek * r.extent) - fold.visible(seek * extent)).abs() > 1.
+        });
+        if needs_reflow && !r.goto && speaking_jump.is_none() {
             ui.ctx().request_repaint();
         } else {
             r.seek = None;
             r.fraction = if extent > 0. {
-                (content.state.offset.y / extent).clamp(0., 1.)
+                (fold.expanded(content.state.offset.y) / extent).clamp(0., 1.)
             } else {
                 0.
             };
         }
         r.extent = extent;
+        r.fold = fold;
         r.goto = false;
         if let Some(url) = r.focus.as_ref().and_then(|u| media(u, None)) {
             let mut open = true;
@@ -1458,6 +1133,74 @@ mod width_tests {
     use super::*;
 
     #[test]
+    fn folded_progress_uses_the_expanded_document_and_reflows_in_both_directions() {
+        let folded = Fold {
+            start: 120.,
+            height: 600.,
+        };
+        let visible_extent = 1000.;
+        let extent = visible_extent + folded.height;
+        assert_eq!(folded.expanded(0.), 0.);
+        assert_eq!(folded.expanded(72.), 72.);
+        let progress = folded.expanded(400.) / extent;
+        assert_eq!(progress, 0.625);
+        // Reopening expands the summary, while narrowing the window leaves it folded.
+        assert_eq!(Fold::default().visible(progress * extent), 1000.);
+        let narrow = Fold {
+            start: 180.,
+            height: 900.,
+        };
+        let y = narrow.visible(progress * 2400.);
+        assert_eq!(y, 600.);
+        assert_eq!(narrow.expanded(y) / 2400., progress);
+        assert_eq!(folded.visible(narrow.expanded(y) / 2400. * extent), 400.);
+        assert_eq!(folded.expanded(visible_extent) / extent, 1.);
+    }
+
+    #[test]
+    fn refresh_prunes_a_hidden_queue_and_a_stale_jump_keeps_the_reader() {
+        let ctx = egui::Context::default();
+        let mut store = Store::memory();
+        let mut feeds = Feeds::default();
+        feeds.initialize(&mut store).unwrap();
+        let scope = &feeds.accounts.current;
+        let keep = Source::local(scope, "https://example.org/keep", "Kept", "");
+        let removed = Source::local(scope, "https://example.org/remove", "Removed", "");
+        let body = Body::default()
+            .cache(feeds.cache.as_ref().unwrap(), &Cancel::default())
+            .unwrap();
+        let mut queue = Vec::new();
+        for (id, source) in [("a", &keep), ("b", &removed), ("c", &keep)] {
+            let key = state::article_key(scope, id);
+            feeds.data.entries.push(Entry {
+                key: key.clone(),
+                id: id.into(),
+                source: source.id.clone(),
+                body: body.clone(),
+                ..Default::default()
+            });
+            queue.push(key);
+        }
+        feeds.data.sources = vec![keep.clone(), removed];
+        feeds.open_article(&ctx, &mut store, &queue[0], queue.clone());
+        feeds.hide_queue = true;
+        let batch = direct::Batch {
+            directory: vec![keep],
+            rows: Vec::new(),
+            cursor: String::new(),
+        };
+        feeds
+            .receive(Update::Remote(batch, false), &mut store)
+            .unwrap();
+        let reader = feeds.reader.as_ref().unwrap();
+        assert_eq!(reader.queue.len(), 2);
+        assert_eq!(reader.next(1).as_ref(), Some(&queue[2]));
+        feeds.open_article(&ctx, &mut store, &queue[1], queue.clone());
+        assert_eq!(feeds.reader.as_ref().unwrap().id, queue[0]);
+        assert_eq!(feeds.data.last, queue[0]);
+    }
+
+    #[test]
     fn queue_follows_the_open_snapshot_only_when_there_is_room() {
         let ctx = egui::Context::default();
         let mut store = Store::memory();
@@ -1490,11 +1233,29 @@ mod width_tests {
         feeds.data.sources.push(source);
         feeds.filter = Filter::Unread;
         feeds.data.prefs.mark = true;
+        let preview = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 720.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| feeds.ui(ui, &mut cx));
+            },
+        );
+        assert!(preview
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "开始阅读"),));
+        assert!(feeds.reader.is_none());
+        assert!(feeds.data.last.is_empty());
+        assert_eq!(feeds.data.unread(), 2);
+        assert!(cx.store.pending().is_empty());
         let first = queue[0].clone();
         feeds.open_article(&ctx, cx.store, &first, queue);
         assert_eq!(matching(&feeds, ""), [1]);
         for (width, hidden, visible) in [
             (1280., false, true),
+            (820., false, true),
             (620., false, false),
             (1280., true, false),
             (1280., false, true),
@@ -1513,10 +1274,70 @@ mod width_tests {
                 |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "QueueSibling"),
             );
             assert_eq!(sibling, visible, "width={width} hidden={hidden}");
+            let tree = out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "全部来源"));
+            assert_eq!(tree, width == 1280. && !hidden);
             let reader = feeds.reader.as_ref().unwrap();
             assert_eq!(reader.id, first);
             assert_eq!(reader.queue.len(), 2);
         }
+        assert!(feeds.back());
+        assert!(feeds.reader.is_none());
+        assert_eq!(matching(&feeds, ""), [1]);
+        assert_eq!(feeds.data.last, first);
+    }
+
+    #[test]
+    fn only_fold_explicit_source_sections_with_a_body_boundary() {
+        let body = |lines: &[&str]| Body {
+            lines: lines.iter().map(|v| v.to_string()).collect(),
+            ..Default::default()
+        };
+        let summary_end = |body: &Body| source_summary(body).map(|section| section.end);
+        for (heading, label) in [
+            ("摘要：", "来源摘要"),
+            ("AI摘要:", "AI 摘要"),
+            ("AI SUMMARY:", "AI Summary"),
+        ] {
+            let section = source_summary(&body(&[heading, "概述", "译文：", "内容"])).unwrap();
+            assert_eq!(section.heading, label);
+            assert_eq!(section.end, 2);
+        }
+        for boundary in ["Article", "FULL TEXT:", "original", "全文："] {
+            let section = source_summary(&body(&["SuMmArY:", "Brief", boundary, "Text"])).unwrap();
+            assert_eq!((section.heading, section.end), ("来源摘要", 2));
+        }
+        assert_eq!(
+            summary_end(&body(&["摘要", "概述", "正文", "内容"])),
+            Some(2)
+        );
+        assert_eq!(
+            summary_end(&body(&[
+                "AI 摘要",
+                "段一",
+                "段二",
+                "中文译文",
+                "译文",
+                "原文",
+                "Text"
+            ])),
+            Some(3)
+        );
+        for lines in [
+            vec!["摘要", "内容"],
+            vec!["摘要", "正文", "内容"],
+            vec!["摘要", "概述", "正文"],
+            vec!["摘要：普通段落", "说明", "正文", "内容"],
+        ] {
+            assert_eq!(summary_end(&body(&lines)), None);
+        }
+        let mut illustrated = body(&["摘要", "概述", "正文", "内容"]);
+        illustrated
+            .pictures
+            .push((1, "https://example.org/photo.png".into(), "图".into()));
+        assert_eq!(summary_end(&illustrated), None);
     }
 
     #[test]
