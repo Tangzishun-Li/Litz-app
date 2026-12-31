@@ -35,16 +35,13 @@ import site.litzs.pulse.data.NasAccess
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.RssRequests
 import site.litzs.pulse.interests.InterestVault
+import site.litzs.pulse.ui.AccountRow
 import site.litzs.pulse.ui.CodeCamera
-import site.litzs.pulse.ui.Mark
-import site.litzs.pulse.ui.Shortcut
-import site.litzs.pulse.ui.SoftSea
-import site.litzs.pulse.ui.Tide
 
 @Composable
 internal fun RealtimeSyncEntry() {
     var showDialog by remember { mutableStateOf(false) }
-    Shortcut(Mark.REFRESH, "跨设备同步", "自建加密中转、同步范围与局域网互传", Tide, SoftSea) { showDialog = true }
+    AccountRow("跨设备同步") { showDialog = true }
     if (showDialog) SyncDialog { showDialog = false }
 }
 
