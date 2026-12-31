@@ -177,7 +177,7 @@ struct AccessView: View {
                 .onChange(of: advanced) { _, _ in clearDraft(); entryIssue = nil }
             if !advanced {
                 HStack {
-                    FinePrint("手机「设置 → 连接设置 → 连接 Mac」生成配对码，15 分钟内有效。")
+                    FinePrint("手机「账号设置 → 连接设备 → 手动配对码」生成，15 分钟内有效。")
                     Spacer()
                     Button("粘贴配对信息") { paste() }.disabled(store.changing)
                 }
@@ -236,7 +236,7 @@ struct AccessView: View {
                 Task { await store.forget() }
             }
         } message: {
-            Text("本机钥匙串中的令牌和服务器读数都会移除。要同时撤销权限，请在手机「连接 Mac」中点「撤销 Mac 授权」。")
+            Text("将移除本机钥匙串中的令牌和服务器读数。可在手机「连接设备 → 已授权设备」撤销访问。")
         }
         if advanced {
             Block {
