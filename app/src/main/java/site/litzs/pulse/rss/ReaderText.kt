@@ -13,6 +13,38 @@ internal data class ReaderBlock(
     val role: String, val depth: Int, val runs: List<ReaderRun>, val figure: ReaderFigure? = null,
 )
 
+/** A view of a supplied section. Keep the original block numbers for search, speech and saved positions. */
+internal data class ReaderSummarySection(val heading: Int, val body: IntRange, val ai: Boolean)
+
+private val articleStarts = setOf("正文", "中文译文", "译文", "原文", "全文", "article", "full text", "original")
+
+internal fun readerSummarySection(blocks: List<ReaderBlock>): ReaderSummarySection? {
+    val start = blocks.indexOfFirst { it.figure == null }
+    if (start < 0) return null
+    val first = blocks[start]
+    if ((!first.role.startsWith("h") && first.role != "body") || first.runs.any { it.link.isNotBlank() || it.code })
+        return null
+    val title = first.runs.joinToString("") { it.text }.trim().trimEnd('：', ':').trim()
+    val ai = isAiSummaryHeading(title)
+    if (!ai && title != "摘要" && title != "来源摘要" && !title.equals("Summary", true)) return null
+    // Never fold an unbounded prefix, media, code, or an ambiguous continuation into the summary.
+    var length = 0
+    for (i in start + 1 until minOf(blocks.lastIndex, start + 14)) {
+        val block = blocks[i]
+        val heading = block.role.startsWith("h")
+        if (!heading && block.role != "body" && block.role != "list") return null
+        val line = block.runs.joinToString("") { it.text }.trim().trimEnd('：', ':').trim()
+        val boundary = heading || (block.role == "body" && first.role == "body")
+        if (boundary && articleStarts.any { it.equals(line, ignoreCase = true) }) {
+            if (length == 0 || blocks[i + 1].role.startsWith("h")) return null
+            return ReaderSummarySection(start, start + 1 until i, ai)
+        }
+        length += line.length
+        if (heading || length > 2400) return null
+    }
+    return null
+}
+
 /** Accumulate only unconsumed movement at an actual boundary. A reversal starts from zero. */
 internal fun articlePull(current: Float, y: Float, previous: Boolean, next: Boolean) = when {
     previous && y > 0 -> current.coerceAtLeast(0f) + y

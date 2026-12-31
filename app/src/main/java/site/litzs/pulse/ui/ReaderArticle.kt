@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
@@ -36,6 +37,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import site.litzs.pulse.data.rssMessage
 import site.litzs.pulse.rss.*
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderArticle(
     row: Story, style: ReadingStyle, preferFull: Boolean, actions: ReaderActions, close: () -> Unit,
@@ -123,6 +125,11 @@ internal fun ReaderArticle(
         }
     }
     val displayed = full?.takeIf { useFull }
+    val summary = remember(blocks) { blocks?.let(::readerSummarySection) }
+    var expanded by remember(blocks) { mutableStateOf(true) }
+    fun revealBlock(index: Int) {
+        if (summary != null && index in summary.body) expanded = true
+    }
     LaunchedEffect(page, style.markdown, displayed, retry) {
         val entry = page?.entry ?: return@LaunchedEffect
         try {
@@ -212,7 +219,10 @@ internal fun ReaderArticle(
                 }
                 ReaderVoice(blocks, style, { list.firstVisibleItemIndex - 1 }, { status = it }) { index ->
                     speaking = index
-                    if (index != null) jobs.launch { list.animateScrollToItem(index + 1) }
+                    if (index != null) {
+                        revealBlock(index)
+                        jobs.launch { list.animateScrollToItem(index + 1) }
+                    }
                 }
                 IconButton(settings, Modifier.semantics { contentDescription = "正文排版" }) {
                     Text("Aa", color = style.foreground, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -291,23 +301,41 @@ internal fun ReaderArticle(
                                 fontFamily = style.typeface(), textAlign = articleAlignment(style.titleAlign),
                                 fontWeight = if (style.titleBold) FontWeight.Bold else FontWeight.Normal,
                                 lineHeight = (style.size + 16).sp)
-                            Spacer(Modifier.height(11.dp))
-                            if (author.isNotBlank()) Small(author, style.muted, lines = 2)
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                Small(if (useFull) "全文" else row.kind.label, style.accent)
-                                Small(if (item.published > 0) minuteTime(item.published) else "时间未知", style.muted)
-                                row.marker?.let {
-                                    Small(it.label, androidx.compose.ui.graphics.Color(if (style.paper == 2) it.dark else it.light))
+                            Spacer(Modifier.height(10.dp))
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (author.isNotBlank()) Text(author, color = style.accent, fontSize = 15.sp,
+                                    lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+                                if (item.published > 0) Text(minuteTime(item.published),
+                                    color = style.muted, fontSize = 15.sp, lineHeight = 21.sp)
+                                if (useFull) Text("全文", color = style.accent, fontSize = 15.sp, lineHeight = 21.sp)
+                                row.marker?.let { mark ->
+                                    Text(mark.label, fontSize = 15.sp, lineHeight = 21.sp,
+                                        color = androidx.compose.ui.graphics.Color(if (style.paper == 2) mark.dark else mark.light))
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(18.dp))
                         }
                         itemsIndexed(text) { index, block ->
                             val figure = block.figure
-                            if (figure == null) ArticleParagraph(block, style, speaking == index)
-                            else if (figure.type != "image" || figure.url in album.urls) DisableSelection {
-                                ReaderInlineFigure(figure, album, actions.session, style, item.link)
+                            when {
+                                summary != null && index == summary.heading -> DisableSelection {
+                                    SummaryHeader(summary.ai, style, expanded) { expanded = !expanded }
+                                }
+                                summary != null && index in summary.body -> if (expanded) {
+                                    val last = index == summary.body.last
+                                    val corners = if (last) 16.dp else 0.dp
+                                    Box(Modifier.fillMaxWidth().padding(bottom = if (last) 18.dp else 0.dp)
+                                        .background(style.accent.copy(alpha = .075f),
+                                            RoundedCornerShape(bottomStart = corners, bottomEnd = corners))
+                                        .padding(horizontal = 16.dp)) {
+                                        ArticleParagraph(block, style, speaking == index, inSummary = true)
+                                    }
+                                }
+                                figure == null -> ArticleParagraph(block, style, speaking == index)
+                                figure.type != "image" || figure.url in album.urls -> DisableSelection {
+                                    ReaderInlineFigure(figure, album, actions.session, style, item.link)
+                                }
                             }
                         }
                         item {
@@ -360,6 +388,7 @@ internal fun ReaderArticle(
     guideProgress?.let { percent ->
         ReaderGuide(blocks.orEmpty(), percent, style, { index ->
             guideProgress = null
+            revealBlock(index - 1)
             jobs.launch { list.scrollToItem(index); hidden = false }
         }, { actions.work { this.style(style.copy(focusWords = !style.focusWords)) } }) { guideProgress = null }
     }
@@ -384,6 +413,23 @@ internal fun ReaderArticle(
                 }
             }) { Text("清除全文") }
         }, dismissButton = { TextButton({ clear = false }) { Text("取消") } })
+}
+
+@Composable
+private fun SummaryHeader(ai: Boolean, style: ReadingStyle, expanded: Boolean, toggle: () -> Unit) {
+    val corners = if (expanded) 0.dp else 16.dp
+    val title = if (ai) "AI 摘要" else "来源摘要"
+    Row(Modifier.fillMaxWidth().padding(bottom = if (expanded) 0.dp else 18.dp)
+        .background(style.accent.copy(alpha = .075f), RoundedCornerShape(16.dp, 16.dp, corners, corners))
+        .testTag("rss-article-summary").semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+        .clickable(onClickLabel = if (expanded) "收起摘要" else "展开摘要", onClick = toggle)
+        .heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Glyph(Mark.NOTE, style.accent, 18.dp)
+        Text(title, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 22.sp, color = style.accent,
+            fontWeight = FontWeight.Bold)
+        Glyph(if (expanded) Mark.DOWN else Mark.NEXT, style.accent, 16.dp)
+    }
 }
 
 @Composable
@@ -433,7 +479,7 @@ private fun articleAlignment(value: Int) = when (value) {
 }
 
 @Composable
-private fun ArticleParagraph(block: ReaderBlock, style: ReadingStyle, speaking: Boolean) {
+private fun ArticleParagraph(block: ReaderBlock, style: ReadingStyle, speaking: Boolean, inSummary: Boolean = false) {
     val code = block.role == "pre" || block.role == "table"
     val quote = block.role == "quote"
     val caption = block.role == "caption"
@@ -441,6 +487,7 @@ private fun ArticleParagraph(block: ReaderBlock, style: ReadingStyle, speaking: 
     val decorated = code || quote
     val size = style.size + when {
         code || caption -> -2
+        inSummary -> -1
         heading -> if (block.role == "h1") 5 else 3
         else -> 0
     }
@@ -478,7 +525,8 @@ private fun ArticleParagraph(block: ReaderBlock, style: ReadingStyle, speaking: 
         else if (decorated) Modifier.background(style.accent.copy(alpha = .075f),
         RoundedCornerShape(12.dp)).padding(14.dp) else Modifier
     Text(content, modifier = Modifier.fillMaxWidth()
-        .padding(start = (block.depth * style.indent).dp, bottom = style.gap.dp).then(extra),
+        .padding(start = (block.depth * style.indent).dp,
+            bottom = if (inSummary) style.gap.coerceAtLeast(10).dp else style.gap.dp).then(extra),
         color = if (caption) style.muted else if (quote) style.accent else style.foreground,
         textAlign = if (caption) TextAlign.Center else if (code) TextAlign.Start else
             articleAlignment(if (heading) style.subheadAlign else style.align),

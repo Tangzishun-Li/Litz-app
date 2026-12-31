@@ -1,6 +1,7 @@
 // Adapted from Read You · Litz Timeline.kt and PersonalItem.kt by the Read You and Litz contributors.
 // https://github.com/Tangzishun-Li/ReadYou/tree/43bbe0f31ffbb13cd32805f10fd990f13a9e8e53
 // GPL-3.0-only. Modified 2026-12-16 for Litz: use native Litz IDs and a local display model.
+// Modified 2026-12-31: match the current and previous names of the repository briefing.
 package site.litzs.pulse.rss
 
 import java.util.Locale
@@ -154,7 +155,8 @@ internal data class InboxFilter(
             mode == ViewMode.Marked && item.marker == null) return false
         val term = query.trim()
         return term.isEmpty() || item.entry.title.contains(term, true) ||
-            item.source.contains(term, true) || item.entry.summary.contains(term, true)
+            BriefSource.matchesSource(item.source, term) || item.entry.summary.contains(term, true) ||
+            (BriefSource.isBriefFeed(item.source) && item.articleLabel.contains(term, true))
     }
     fun select(items: List<Story>): List<Story> {
         val rows = items.filter(::includes)

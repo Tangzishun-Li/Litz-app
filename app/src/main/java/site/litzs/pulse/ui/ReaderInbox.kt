@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -185,8 +186,8 @@ private fun ReaderToolbarButton(
         onClick = onClick,
         modifier = modifier,
         colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (selected) Navy else SoftSea,
-            contentColor = if (selected) Foam else Tide,
+            containerColor = if (selected) SoftSea else Panel,
+            contentColor = if (selected) Tide else Navy,
         ),
     ) { Glyph(mark, LocalContentColor.current, 21.dp, description) }
 }
@@ -260,15 +261,20 @@ internal fun ReaderInbox(
             confirm = rows.filter { it.entry.unread }.map { it.entry.id }
         } else if (nextFeed != null) filter = filter.copy(source = nextFeed.id)
     }
+    val scopeTitle = shelf.directory.feeds.find { it.id == filter.source }?.readerTitle
+        ?: shelf.directory.categories.find { it.id == filter.folder }?.title
+        ?: if (filter.source != null || filter.folder != null) "原订阅" else null
     val title = when (section) {
         1 -> "我的订阅"
         2 -> "发现"
         3 -> "阅读设置"
-        else -> if (brief) "本机简报" else "最新文章"
+        else -> when {
+            brief -> "本机简报"
+            filter.kind != null && filter.source == null -> listOfNotNull(scopeTitle, filter.kind?.label).joinToString(" · ")
+            else -> scopeTitle ?: "最新文章"
+        }
     }
-    val filterTitle = shelf.directory.feeds.find { it.id == filter.source }?.readerTitle
-        ?: shelf.directory.categories.find { it.id == filter.folder }?.title
-        ?: if (filter.source != null || filter.folder != null) "原订阅" else "所有订阅"
+    val unread = remember(rows) { rows.count { it.entry.unread } }
     fun reset() {
         brief = false
         filter = InboxFilter(oldest = filter.oldest)
@@ -485,17 +491,23 @@ internal fun ReaderInbox(
             actions.undo = emptyList()
         }
     }
-    Column(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
+    Column(Modifier.widthIn(max = 780.dp).fillMaxSize().background(if (section == 0) Panel else Paper)) {
         // Keep the controls together. On narrow screens let the group wrap before clipping the title.
         FlowRow(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (back != null) Tool(Mark.BACK, if (embedded) "返回上页" else "返回订阅维护", Navy, Paper, back)
-                Box(Modifier.clickable(onClickLabel = "个人资料") { profile = true }
-                    .heightIn(min = 48.dp).padding(end = 6.dp), contentAlignment = Alignment.CenterStart) {
-                    Strong(title, 24, Navy, lines = 2)
+                if (back != null) Tool(Mark.BACK, if (embedded) "返回上页" else "返回订阅维护",
+                    Navy, if (section == 0) Panel else Paper, back)
+                val browse = section == 0
+                Row(Modifier.then(if (browse) Modifier.testTag("rss-navigation") else Modifier)
+                    .clickable(enabled = !browse || actions.ready, onClickLabel = if (browse) "阅读导航" else "个人资料") {
+                        if (browse) sources = true else profile = true
+                    }.heightIn(min = 48.dp).padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Strong(title, if (browse && title.length > 8) 20 else 24, Navy, Modifier.weight(1f, fill = false), lines = 2)
+                    if (browse) Glyph(Mark.DOWN, Tide, 17.dp, "按分类或来源筛选")
                 }
             }
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -524,8 +536,8 @@ internal fun ReaderInbox(
             } else LinearProgressIndicator(Modifier.fillMaxWidth())
             return@Column
         }
-        if (embedded) ReaderHubBar(section, compact = true) { section = it }
         if (section != 0) {
+            if (embedded) ReaderHubBar(section, compact = true) { section = it }
             if (pendingRows.isNotEmpty() || actions.message.isNotBlank()) {
                 ReaderResult(actions, pendingRows.size) { pending = true }
             }
@@ -563,48 +575,47 @@ internal fun ReaderInbox(
             if (!brief) filter = filter.copy(mode = ViewMode.entries[mode],
                 oldest = if (mode == 1) shelf.style.oldestUnread else filter.oldest)
         }
+        HorizontalDivider(color = Line)
         if (pendingRows.isNotEmpty() || actions.message.isNotBlank()) {
             ReaderResult(actions, pendingRows.size) { pending = true }
         }
-        if (shelf.style.stickyDate && !brief) {
-            val visibleDay by remember(rows) { derivedStateOf {
-                rows.getOrNull(list.firstVisibleItemIndex - 1)?.let(::storyDay)
+        if (shelf.style.stickyDate && !brief && rows.isNotEmpty()) {
+            // Read-only accounts have one extra notice before the first story.
+            val firstStory = if (session.writable) 1 else 2
+            val visibleDay by remember(list, rows, firstStory) { derivedStateOf {
+                storyDay(rows[(list.firstVisibleItemIndex - firstStory).coerceIn(0, rows.lastIndex)])
             } }
-            visibleDay?.let { Caption(it, Tide, Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
+            Strong(visibleDay, 14, Tide, Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
         }
         ReaderListSurface(Modifier.fillMaxWidth().weight(1f), list, working, ::refresh, hint, ::advance) {
             LazyColumn(Modifier.fillMaxSize().testTag("rss-inbox"), state = list,
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 26.dp)) {
+                contentPadding = PaddingValues(bottom = 26.dp)) {
                 item(key = "filters") {
                     if (brief) {
-                        Section("过去七天", "偏好记录") { history = true }
+                        Box(Modifier.padding(horizontal = 18.dp)) { Section("过去七天", "偏好记录") { history = true } }
                     } else {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f).clip(CircleShape).clickable { sources = true }
-                                .heightIn(min = 44.dp).padding(horizontal = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Glyph(Mark.FOLDER, Tide, 18.dp)
-                                Strong(filterTitle, 14, Tide, Modifier.weight(1f, fill = false))
-                                Glyph(Mark.DOWN, Tide, 14.dp, "按分类或来源筛选")
+                        FlowRow(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            if (!shelf.style.stickyDate && rows.isNotEmpty()) {
+                                Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                                    Strong(storyDay(rows.first()), 15, Tide)
+                                }
                             }
-                            Small(
-                                rows.count { it.entry.unread }.toString() + " 未读 · " + rows.size + " 篇",
-                                Quiet,
-                                modifier = Modifier.testTag("rss-list-count"),
-                            )
-                            TextButton({ filter = filter.copy(oldest = !filter.oldest) }) {
-                                Glyph(Mark.SORT, Lime, 17.dp)
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (filter.oldest) "最早优先" else "最新优先", fontSize = 12.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("$unread 未读 · ${rows.size} 篇", Modifier.weight(1f, fill = false)
+                                    .testTag("rss-list-count"), color = Quiet, fontSize = 14.sp)
+                                IconButton({ filter = filter.copy(oldest = !filter.oldest) }) {
+                                    Glyph(Mark.SORT, if (filter.oldest) Tide else Quiet, 19.dp,
+                                        if (filter.oldest) "最早优先，切换为最新优先" else "最新优先，切换为最早优先",
+                                        Modifier.scale(1f, if (filter.oldest) -1f else 1f))
+                                }
                             }
                         }
-                        if (filter.source == null) ReaderKinds(filter.kind) { filter = filter.copy(kind = it) }
                     }
                 }
                 if (!session.writable) item { Notice("当前连接只读，仍可使用本机标记、分区和排版。") }
                 if (rows.isEmpty()) item {
-                    Spacer(Modifier.height(14.dp))
-                    PanelBox {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                         Badge(if (brief) Mark.NOTE else Mark.READ, Tide, SoftSea)
                         Spacer(Modifier.height(14.dp))
                         Strong(when {
@@ -628,21 +639,21 @@ internal fun ReaderInbox(
                 }
                 itemsIndexed(rows, key = { _, row -> "story-" + row.entry.id }) { i, row ->
                     val day = storyDay(row)
-                    if (!brief && (i == 0 || day != storyDay(rows[i - 1]))) {
-                        Caption(day, Tide, Modifier.padding(top = 12.dp, bottom = 8.dp, start = 3.dp))
+                    if (!brief && !shelf.style.stickyDate && i > 0 && day != storyDay(rows[i - 1])) {
+                        Strong(day, 15, Tide, Modifier.fillMaxWidth().background(Paper)
+                            .padding(horizontal = 18.dp, vertical = 10.dp))
                     }
                     val id = row.entry.id
                     val style = if (session.writable) shelf.style
                         else shelf.style.copy(left = SwipeAction.None, right = SwipeAction.None)
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))) {
-                        ArticleSwipe(row, style, actions::toggle) {
-                            StoryRow(row, style, session, reasons[id].takeIf { brief }, {
-                                readingOrder = rows.map { it.entry.id }
-                                go(id, fromList = true)
-                            }, { target = id })
-                        }
+                    ArticleSwipe(row, style, actions::toggle) {
+                        StoryRow(row, style, session, reasons[id].takeIf { brief },
+                            !brief && (filter.kind == Kind.Image || filter.kind == Kind.Video), {
+                            readingOrder = rows.map { it.entry.id }
+                            go(id, fromList = true)
+                        }, { target = id })
                     }
-                    Spacer(Modifier.height(9.dp))
+                    HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = Line)
                 }
                 if (!brief && shelf.rows.isNotEmpty() && !session.localOnly) item {
                     val scope = when {
@@ -653,7 +664,7 @@ internal fun ReaderInbox(
                     }
                     if (next != "") {
                         OutlinedButton({ actions.fetch(query.copy(cursor = next), 3) },
-                            Modifier.fillMaxWidth(), enabled = !working) {
+                            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), enabled = !working) {
                             Text((if (next == null) "读取" else "继续加载") + scope + "文章")
                         }
                     } else Small(scope + "已到末页", modifier = Modifier.padding(10.dp))
@@ -663,17 +674,20 @@ internal fun ReaderInbox(
                 }
             }
         }
-        if (!embedded) ReaderHubBar(section) { section = it }
     }
     if (profile) ReaderProfileEditor(shelf, accountName, actions) { profile = false }
     if (transfer) ReaderTransfer(shelf.style, session, { transfer = false; settings = true }) { transfer = false }
     if (syncSettings) ReaderSyncSettings(actions) { syncSettings = false }
     if (cards) ReaderCardSettings(actions, shelf) { cards = false }
-    if (sources) ReaderSources(shelf, filter, { sources = false }) {
+    if (sources) ReaderSources(shelf, filter, { sources = false }, navigate = {
+        sources = false
+        section = it
+    }) {
         filter = it
+        brief = false
         sources = false
     }
-    if (menu) ReaderMenu(accountName, rows.count { it.entry.unread }, actions,
+    if (menu) ReaderMenu(accountName, unread, actions, { menu = false; profile = true },
         { menu = false }, { menu = false; settings = true }, { menu = false; accounts() },
         { menu = false; history = true }, { menu = false; pending = true },
         { menu = false; confirm = rows.filter { it.entry.unread }.map { it.entry.id } })
@@ -741,29 +755,17 @@ private fun ReaderResult(actions: ReaderActions, count: Int, pending: () -> Unit
 
 @Composable
 private fun ReaderModes(current: Int, select: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)) {
-        (ViewMode.entries.map { it.label } + "简报").forEachIndexed { index, name ->
-            val on = index == current
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).semantics { selected = on }
-                .clickable { select(index) }.heightIn(min = 44.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center) {
-                Strong(name, 15, if (on) Tide else Quiet)
-                Spacer(Modifier.height(4.dp))
-                Box(Modifier.size(22.dp, 3.dp).background(if (on) Tide else Paper, CircleShape))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReaderKinds(kind: Kind?, set: (Kind?) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        (listOf(null) + Kind.entries).forEach { value ->
-            val on = kind == value
-            Row(Modifier.clip(CircleShape).background(if (on) SoftSea else Panel)
-                .clickable { set(value) }.heightIn(min = 38.dp).padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Small(value?.label ?: "全分区", if (on) Tide else Quiet)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        val tabs = ViewMode.entries.map { it.label } + "简报"
+        val tabWidth = maxWidth / tabs.size
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            tabs.forEachIndexed { index, name ->
+                val on = index == current
+                Box(Modifier.widthIn(min = tabWidth).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                    .semantics { selected = on }.clickable { select(index) }, contentAlignment = Alignment.Center) {
+                    Strong(name, 16, if (on) Tide else Quiet, Modifier.padding(horizontal = 10.dp, vertical = 9.dp))
+                    if (on) Box(Modifier.align(Alignment.BottomCenter).size(26.dp, 3.dp).background(Tide, CircleShape))
+                }
             }
         }
     }

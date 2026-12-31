@@ -20,7 +20,7 @@ private const val LEGACY_BRIEF_FEED_TITLE = "GitHub 项目雷达"
 
 // Display aliases only. Editing, exporting and routing still use the original source and IDs.
 internal val Feed.readerTitle get() = BriefSource.displayTitle(title)
-internal fun Feed.matchesReaderTitle(term: String) = title.contains(term, true) || readerTitle.contains(term, true)
+internal fun Feed.matchesReaderTitle(term: String) = BriefSource.matchesSource(title, term)
 internal val Story.sourceLabel get() = BriefSource.displayTitle(source)
 internal val Story.articleLabel get() = BriefSource.articleLabel(source, entry.title)
 
@@ -51,6 +51,10 @@ internal object BriefSource {
     }
 
     fun displayTitle(title: String): String = if (isBriefFeed(title)) BRIEF_FEED_TITLE else title
+
+    fun matchesSource(title: String, term: String): Boolean =
+        title.contains(term, true) || (isBriefFeed(title) &&
+            (BRIEF_FEED_TITLE.contains(term, true) || LEGACY_BRIEF_FEED_TITLE.contains(term, true)))
 
     fun articleLabel(source: String, title: String) = if (isBriefFeed(source)) displayIssueTitle(title) else title
 

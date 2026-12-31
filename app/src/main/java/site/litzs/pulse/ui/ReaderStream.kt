@@ -68,17 +68,18 @@ private fun StoryCover(row: Story, session: ReaderSession, style: ReadingStyle, 
     }
 }
 
-// The source and timestamp belong to the same line. Photo and video posts keep their landscape framing.
+// Mixed streams use small previews. Dedicated photo/video sections keep their landscape framing.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun StoryRow(
-    row: Story, style: ReadingStyle, session: ReaderSession, pick: Related?, open: () -> Unit, more: () -> Unit,
+    row: Story, style: ReadingStyle, session: ReaderSession, pick: Related?, mediaSection: Boolean,
+    open: () -> Unit, more: () -> Unit,
 ) {
     val article = row.entry
     val indicator = style.readIndicator != 2 && (style.readIndicator != 0 || !article.starred)
     val muted = indicator && !article.unread
-    val excerpt = remember(article.summary, article.title) {
-        article.summary.replace(Regex("\\s+"), " ").trim().removePrefix(article.title.trim()).trim()
+    val excerpt = remember(article.summary, article.title, row.source, style.compact) {
+        if (style.compact) "" else readerCardExcerpt(article.summary, article.title, row.source)
     }
     val time = remember(article.published, style.showTime) {
         if (!style.showTime || article.published <= 0) "" else Instant.ofEpochSecond(article.published)
@@ -89,35 +90,33 @@ internal fun StoryRow(
     BoxWithConstraints(Modifier.fillMaxWidth().background(Panel).testTag("rss-story-row")
         .semantics { stateDescription = mode }
         .combinedClickable(onClick = open, onLongClick = more, onLongClickLabel = "文章操作")
-        .padding(start = 15.dp, end = 13.dp, bottom = if (style.compact) 12.dp else 15.dp, top = 5.dp)) {
-        val narrow = maxWidth < with(LocalDensity.current) { 246.sp.toDp() }
-        val wide = narrow || row.kind == Kind.Image || row.kind == Kind.Video
-        val edge = (maxWidth * .28f).coerceAtMost(98.dp)
+        .padding(start = 18.dp, end = 8.dp, bottom = if (style.compact) 11.dp else 15.dp)) {
+        val narrow = maxWidth < with(LocalDensity.current) { 265.sp.toDp() }
+        val wide = narrow || mediaSection
+        val edge = (maxWidth * .235f).coerceAtMost(if (style.compact) 58.dp else 84.dp)
         Column(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (style.showIcon) ReaderSourceIcon(row.sourceLabel, row, session, style, 23.dp)
-                if (style.showSource) Text(row.sourceLabel, Modifier.weight(1f),
-                    color = if (muted) Quiet else Tide, fontSize = 13.sp, lineHeight = 18.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (time.isNotBlank()) Small(time, Quiet, lines = 1)
-                if (!style.showSource) Spacer(Modifier.weight(1f))
-                if (article.starred) Icon(Icons.Filled.Star, "已加星标", Modifier.size(17.dp), Copper)
+                if (indicator && article.unread) Box(Modifier.size(7.dp).background(Tide, CircleShape))
+                if (style.showIcon) ReaderSourceIcon(row.sourceLabel, row, session, style, 21.dp)
+                if (style.showSource) Text(row.sourceLabel, Modifier.weight(1f).padding(vertical = 5.dp),
+                    color = if (muted) Quiet else Tide, fontSize = 14.sp, lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = if (narrow) 2 else 1, overflow = TextOverflow.Ellipsis)
+                else Spacer(Modifier.weight(1f))
+                if (article.starred) Icon(Icons.Filled.Star, "已加星标", Modifier.size(16.dp), Copper)
                 if (row.pending) Glyph(Mark.CLOCK, Copper, 16.dp, "尚未同步")
-                IconButton(more, Modifier.size(44.dp)) { Glyph(Mark.MORE, Quiet, 18.dp, "文章操作") }
+                if (time.isNotBlank()) Text(time, color = Quiet, fontSize = 14.sp, maxLines = 1)
+                IconButton(more) { Glyph(Mark.MORE, Quiet, 18.dp, "文章操作") }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
+            Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        if (indicator && article.unread) Box(Modifier.padding(top = 9.dp).size(7.dp).background(Tide, CircleShape))
-                        Text(row.articleLabel, color = if (muted) Quiet else Navy,
-                            fontSize = if (style.compact) 16.sp else 18.sp,
-                            lineHeight = if (style.compact) 22.sp else 25.sp, maxLines = if (narrow) 3 else 2,
-                            overflow = TextOverflow.Ellipsis, fontWeight = if (muted) FontWeight.Medium else FontWeight.Bold)
-                    }
+                    Text(row.articleLabel, color = if (muted) Quiet else Navy,
+                        fontSize = if (style.compact) 16.sp else 18.sp,
+                        lineHeight = if (style.compact) 23.sp else 26.sp, maxLines = if (style.compact) 2 else 3,
+                        overflow = TextOverflow.Ellipsis, fontWeight = if (muted) FontWeight.Medium else FontWeight.Bold)
                     if (!style.compact && excerpt.isNotBlank()) Text(excerpt, color = Quiet,
-                        fontSize = 14.sp, lineHeight = 21.sp, maxLines = if (style.longSummary) 4 else 2,
+                        fontSize = 15.sp, lineHeight = 22.sp, maxLines = if (style.longSummary) 4 else 2,
                         overflow = TextOverflow.Ellipsis)
                     if (row.marker != null || pick != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.marker?.let { Small(it.label, Color(it.light)) }
@@ -126,8 +125,8 @@ internal fun StoryRow(
                 }
                 if (showPhoto && !wide) StoryCover(row, session, style, false, Modifier.size(edge))
             }
-            if (showPhoto && wide) StoryCover(row, session, style, true, Modifier.padding(top = 10.dp)
-                .fillMaxWidth().aspectRatio(if (row.kind == Kind.Video) 16f / 9 else 1.55f))
+            if (showPhoto && wide) StoryCover(row, session, style, true, Modifier.padding(top = 10.dp, end = 10.dp)
+                .fillMaxWidth().aspectRatio(if (mediaSection && row.kind == Kind.Image) 1.55f else 16f / 9))
         }
     }
 }

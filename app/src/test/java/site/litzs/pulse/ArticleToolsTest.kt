@@ -244,6 +244,53 @@ class ArticleToolsTest {
             assertNull(readerFigure("image", url, ""))
     }
 
+    @Test fun readerSearchRecognizesBothBriefingNamesWithoutRenamingTheSource() {
+        val entry = RssEntry("a", 11L, "GitHub 项目雷达 · 午刊", "", 123, "", true, false)
+        val old = Story(entry, "GitHub 项目雷达", "专栏", 8, Kind.Article)
+        val current = old.copy(source = BRIEF_FEED_TITLE, entry = entry.copy(title = "午刊"))
+        val other = current.copy(source = "其他来源")
+        assertEquals(listOf(old, current), InboxFilter(query = "仓库发现").select(listOf(old, current, other)))
+        assertTrue(InboxFilter(query = "仓库发现 · 午刊").includes(old))
+        assertTrue(InboxFilter(query = "项目雷达").includes(current))
+        assertFalse(InboxFilter(query = "项目雷达", source = 99).includes(current))
+        val feed = Feed(11, old.source, "", 0, false, 8)
+        assertTrue(feed.matchesReaderTitle("仓库发现"))
+        assertTrue(feed.copy(title = current.source).matchesReaderTitle("项目雷达"))
+        assertFalse(feed.copy(title = "普通来源").matchesReaderTitle("项目雷达"))
+        assertEquals("GitHub 项目雷达", old.source)
+    }
+
+    @Test fun sourceSummaryOnlyFoldsABoundedSectionAndKeepsTheOriginalIndices() {
+        val translated = readerText("<h2>AI 摘要</h2><p>第一段</p><p>第二段</p>" +
+            "<h2>中文译文</h2><p>译文内容</p><h2>原文</h2><p>Original text</p>", false)
+        assertEquals(ReaderSummarySection(0, 1..2, true), readerSummarySection(translated))
+        assertEquals(listOf(0, 3, 5), readerMatches(translated, "").map { it.first })
+        assertEquals(listOf(2 to "第二段"), readerMatches(translated, "第二段"))
+        assertTrue(hasStructuredSource("<h2>AI 摘要</h2><p>摘录</p><h2>正文</h2><p>文章内容</p>"))
+        for (html in listOf(
+            "<h2>Summary</h2><p>Overview</p><h2>Article</h2><p>The story.</p>",
+            "<h2>来源摘要</h2><p>已有摘录</p><h2>全文</h2><p>文章内容</p>",
+            "<p>AI 摘要</p><p>已有摘录</p><h2>正文</h2><p>文章内容</p>",
+        )) {
+            val entry = RssEntry("preview", 7L, "合成标题", "https://feeds.invalid/a", 1, "", true, false, html)
+            assertNotNull(readerSummarySection(readerText(html, true)))
+            assertFalse(needsArticleText(entry))
+            assertFalse(improvesArticle(entry, readerContent("<p>" + "更长的网页内容。".repeat(20) + "</p>", entry.link, true)))
+        }
+        val illustrated = readerText("<figure data-media='image' data-url='https://images.invalid/morning.png'></figure>" +
+            "<h2>摘要</h2><p>已有摘录</p><h2>正文</h2><p>文章内容</p>", false)
+        assertEquals(ReaderSummarySection(1, 2..2, false), readerSummarySection(illustrated))
+        assertEquals(ReaderSummarySection(0, 1..1, false), readerSummarySection(
+            readerText("<p>摘要：</p><p>已有摘录</p><p>正文</p><p>文章内容</p>", false)))
+        for (html in listOf(
+            "<p>第一段</p><h2>摘要</h2><p>故事</p><h2>正文</h2><p>最后一段</p>",
+            "<h2>摘要</h2><p>没有下一个标题</p>", "<h2>摘要</h2><h2>正文</h2><p>无摘要</p>",
+            "<h2>AI 摘要</h2><p>仅有一段</p><h2>正文</h2>",
+            "<h2>摘要</h2><p>段落</p><pre>代码</pre><h2>正文</h2><p>下一段</p>",
+            "<h2>摘要</h2><p>段落</p><h2>附录</h2><p>下一段</p>",
+        )) assertNull(readerSummarySection(readerText(html, false)))
+    }
+
     @Test fun readYouGuideFindsSplitRunsAndEdgePullOnlySwitchesWhereAllowed() {
         val blocks = readerText("<h2>河边</h2><p>沿着<b>河岸</b>走</p><h3>渡口</h3>", true)
         assertEquals(listOf(0, 2), readerMatches(blocks, "").map { it.first })

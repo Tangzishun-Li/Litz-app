@@ -10,19 +10,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import site.litzs.pulse.data.Feed
 import site.litzs.pulse.rss.*
 
 @Composable
 internal fun ReaderMenu(
-    name: String, unread: Int, actions: ReaderActions, close: () -> Unit,
+    name: String, unread: Int, actions: ReaderActions, profile: () -> Unit, close: () -> Unit,
     settings: () -> Unit, accounts: () -> Unit, history: () -> Unit, outbox: () -> Unit, mark: () -> Unit,
 ) {
     LibrarySheet("阅读选项", close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
             Shortcut(Mark.SETTINGS, "阅读偏好", tint = Tide, fill = SoftSea, click = settings)
+            Shortcut(Mark.EDIT, "个人资料", click = profile)
             Shortcut(Mark.DEVICE, "阅读账号", name, click = accounts)
             Shortcut(Mark.HEART, "偏好记录", tint = Plum, fill = SoftPlum, click = history)
             if (actions.session.writable && !actions.session.localOnly) {
@@ -38,44 +43,109 @@ internal fun ReaderMenu(
 
 @Composable
 internal fun ReaderSources(
-    shelf: ReaderShelf, filter: InboxFilter, close: () -> Unit, choose: (InboxFilter) -> Unit,
+    shelf: ReaderShelf, filter: InboxFilter, close: () -> Unit, navigate: ((Int) -> Unit)? = null,
+    choose: (InboxFilter) -> Unit,
 ) {
     var term by remember { mutableStateOf("") }
     val rows = shelf.rows
-    val counts = remember(rows) { rows.groupingBy { it.entry.feed }.eachCount() }
-    val folders = remember(shelf.directory) { shelf.directory.feeds.groupBy { it.categoryId } }
-    LibrarySheet("订阅范围", close) {
+    val library = navigate != null
+    val counts = remember(rows, library) {
+        rows.asSequence().filter { !library || it.entry.unread }.groupingBy { it.entry.feed }.eachCount()
+    }
+    val folders = remember(shelf.directory, library) {
+        val feeds = shelf.directory.feeds
+        (if (library) feeds.sortedBy { it.libraryOrder() } else feeds).groupBy { it.categoryId }
+    }
+    val categories = remember(shelf.directory, folders, library) {
+        if (!library) shelf.directory.categories else shelf.directory.categories.sortedBy {
+            folders[it.id]?.firstOrNull()?.libraryOrder() ?: Int.MAX_VALUE
+        }
+    }
+    val folded = remember { mutableStateMapOf<Long, Boolean>() }
+    LibrarySheet(if (library) "阅读导航" else "订阅范围", close) {
+        if (navigate != null) ReaderHubBar(0, compact = true, select = navigate)
         OutlinedTextField(term, { term = it.take(160) }, Modifier.fillMaxWidth(), singleLine = true,
             placeholder = { Text("查找分类和来源") }, leadingIcon = { Glyph(Mark.SEARCH, Quiet, 18.dp) },
             shape = RoundedCornerShape(18.dp))
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 10.dp)) {
-            item {
-                Shortcut(Mark.RSS, "所有订阅", "本机 " + rows.size + " 篇", Tide, SoftSea) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("rss-sources"), contentPadding = PaddingValues(vertical = 10.dp)) {
+            if (term.isBlank() || !library) item {
+                val total = if (library) counts.values.sum().toString() + " 未读" else "本机 " + rows.size + " 篇"
+                Shortcut(Mark.RSS, "所有订阅", total, Tide, SoftSea) {
                     choose(filter.copy(source = null, folder = null, kind = null))
                 }
+                if (library) ReaderKinds(filter.kind) { kind ->
+                    choose(filter.copy(source = null, kind = kind))
+                }
             }
-            for (category in shelf.directory.categories) {
+            var matched = false
+            for (category in categories) {
                 val feeds = folders[category.id].orEmpty().filter {
                     it.matchesReaderTitle(term.trim()) || category.title.contains(term.trim(), true)
                 }
                 if (feeds.isEmpty()) continue
+                matched = true
+                val collapsed = library && term.isBlank() && folded[category.id] == true
                 item(key = "folder-" + category.id) {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Paper).clickable {
-                        choose(filter.copy(folder = category.id, source = null, kind = null))
-                    }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Strong(category.title, 16, Navy, Modifier.weight(1f))
-                        Small(if (filter.folder == category.id) "当前分类" else "查看此分类", Tide)
+                    val active = filter.folder == category.id
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (active) SoftSea else Paper),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (library && term.isBlank()) IconButton({ folded[category.id] = !collapsed }) {
+                            Glyph(if (collapsed) Mark.NEXT else Mark.DOWN, Quiet, 16.dp,
+                                (if (collapsed) "展开" else "收起") + category.title)
+                        }
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = active }
+                            .clickable { choose(filter.copy(folder = category.id, source = null, kind = null)) }
+                            .padding(start = if (library && term.isBlank()) 0.dp else 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Strong(category.title.ifBlank { "未分类" }, 16, Navy, Modifier.weight(1f), lines = 2)
+                            if (library) {
+                                val count = folders[category.id].orEmpty().sumOf { counts[it.id] ?: 0 }
+                                if (count > 0) Text("$count 未读", color = Tide, fontSize = 14.sp)
+                            } else Small(if (active) "当前分类" else "查看此分类", Tide)
+                        }
                     }
                 }
+                if (collapsed) continue
                 items(feeds, key = { it.id }) { source ->
-                    Row(Modifier.fillMaxWidth().clickable {
+                    val active = source.id == filter.source
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { selected = active }.clickable {
                         choose(filter.copy(source = source.id, folder = null, kind = null))
-                    }.padding(horizontal = 18.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Strong(source.readerTitle, 15, if (source.id == filter.source) Tide else Print, Modifier.weight(1f))
-                        Small((counts[source.id] ?: 0).toString() + " 篇")
-                        Glyph(Mark.NEXT, Quiet, 16.dp)
+                    }.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (library) Glyph(if (active) Mark.DONE else Mark.RSS, if (active) Tide else Quiet, 17.dp)
+                        Strong(source.readerTitle, 16, if (active) Tide else Print, Modifier.weight(1f), lines = 2)
+                        val count = counts[source.id] ?: 0
+                        if (!library) {
+                            Small("$count 篇")
+                            Glyph(Mark.NEXT, Quiet, 16.dp)
+                        } else if (count > 0) Text("$count", color = Tide, fontSize = 15.sp,
+                            modifier = Modifier.semantics { contentDescription = "$count 篇未读" })
                     }
                 }
+            }
+            if (!matched && term.isNotBlank()) item {
+                Text("没有匹配的订阅", Modifier.padding(16.dp), color = Quiet)
+            }
+        }
+    }
+}
+
+private fun Feed.libraryOrder() = when {
+    BriefSource.isBriefFeed(title) -> 0
+    isDailyReaderSource(title) -> 1
+    else -> 2
+}
+
+@Composable
+private fun ReaderKinds(kind: Kind?, set: (Kind?) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        (listOf(null) + Kind.entries).forEach { value ->
+            val on = kind == value
+            Box(Modifier.clip(CircleShape).background(if (on) SoftSea else Panel).semantics { selected = on }
+                .clickable { set(value) }.heightIn(min = 46.dp).padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center) {
+                Strong(value?.label ?: "全分区", 15, if (on) Tide else Quiet)
             }
         }
     }
