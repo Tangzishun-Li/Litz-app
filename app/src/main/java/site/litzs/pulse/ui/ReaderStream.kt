@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -68,18 +70,33 @@ private fun StoryCover(row: Story, session: ReaderSession, style: ReadingStyle, 
     }
 }
 
+@Composable
+private fun matchingText(text: String, query: String) = remember(text, query) {
+    buildAnnotatedString {
+        append(text)
+        if (query.isNotEmpty()) {
+            val accent = SpanStyle(color = Tide, background = SoftSea, fontWeight = FontWeight.Bold)
+            var index = text.indexOf(query, ignoreCase = true)
+            while (index >= 0) {
+                addStyle(accent, index, index + query.length)
+                index = text.indexOf(query, index + query.length, ignoreCase = true)
+            }
+        }
+    }
+}
+
 // Mixed streams use small previews. Dedicated photo/video sections keep their landscape framing.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun StoryRow(
     row: Story, style: ReadingStyle, session: ReaderSession, pick: Related?, mediaSection: Boolean,
-    open: () -> Unit, more: () -> Unit,
+    query: String, source: (() -> Unit)?, open: () -> Unit, more: () -> Unit,
 ) {
     val article = row.entry
     val indicator = style.readIndicator != 2 && (style.readIndicator != 0 || !article.starred)
     val muted = indicator && !article.unread
-    val excerpt = remember(article.summary, article.title, row.source, style.compact) {
-        if (style.compact) "" else readerCardExcerpt(article.summary, article.title, row.source)
+    val excerpt = remember(article.summary, article.title, row.source, style.compact, query) {
+        if (style.compact) "" else readerCardExcerpt(article.summary, article.title, row.source, query)
     }
     val time = remember(article.published, style.showTime) {
         if (!style.showTime || article.published <= 0) "" else Instant.ofEpochSecond(article.published)
@@ -98,11 +115,25 @@ internal fun StoryRow(
             Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (indicator && article.unread) Box(Modifier.size(7.dp).background(Tide, CircleShape))
-                if (style.showIcon) ReaderSourceIcon(row.sourceLabel, row, session, style, 21.dp)
-                if (style.showSource) Text(row.sourceLabel, Modifier.weight(1f).padding(vertical = 5.dp),
-                    color = if (muted) Quiet else Tide, fontSize = 14.sp, lineHeight = 20.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = if (narrow) 2 else 1, overflow = TextOverflow.Ellipsis)
-                else Spacer(Modifier.weight(1f))
+                Box(Modifier.weight(1f)) {
+                    if (style.showIcon || style.showSource) {
+                        val tap = if (source == null) Modifier else Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .testTag("rss-source-link")
+                            .combinedClickable(onClickLabel = "只看" + row.sourceLabel,
+                                onClick = source, onLongClick = more, onLongClickLabel = "文章操作")
+                        Row(tap.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            if (style.showIcon) ReaderSourceIcon(row.sourceLabel, row, session, style, 21.dp)
+                            if (style.showSource) Text(matchingText(row.sourceLabel, query),
+                                Modifier.weight(1f, fill = false).padding(vertical = 5.dp),
+                                color = if (muted) Quiet else Tide, fontSize = 14.sp, lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = if (narrow) 2 else 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
                 if (article.starred) Icon(Icons.Filled.Star, "已加星标", Modifier.size(16.dp), Copper)
                 if (row.pending) Glyph(Mark.CLOCK, Copper, 16.dp, "尚未同步")
                 if (time.isNotBlank()) Text(time, color = Quiet, fontSize = 14.sp, maxLines = 1)
@@ -111,11 +142,11 @@ internal fun StoryRow(
             Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(row.articleLabel, color = if (muted) Quiet else Navy,
+                    Text(matchingText(row.articleLabel, query), color = if (muted) Quiet else Navy,
                         fontSize = if (style.compact) 16.sp else 18.sp,
                         lineHeight = if (style.compact) 23.sp else 26.sp, maxLines = if (style.compact) 2 else 3,
                         overflow = TextOverflow.Ellipsis, fontWeight = if (muted) FontWeight.Medium else FontWeight.Bold)
-                    if (!style.compact && excerpt.isNotBlank()) Text(excerpt, color = Quiet,
+                    if (!style.compact && excerpt.isNotBlank()) Text(matchingText(excerpt, query), color = Quiet,
                         fontSize = 15.sp, lineHeight = 22.sp, maxLines = if (style.longSummary) 4 else 2,
                         overflow = TextOverflow.Ellipsis)
                     if (row.marker != null || pick != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

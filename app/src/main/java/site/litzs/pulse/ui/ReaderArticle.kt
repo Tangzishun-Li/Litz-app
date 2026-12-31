@@ -28,6 +28,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
@@ -37,13 +38,25 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import site.litzs.pulse.data.rssMessage
 import site.litzs.pulse.rss.*
 
+@Composable
+private fun ArticleSurface(style: ReadingStyle, content: @Composable ColumnScope.(Dp) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(style.page).safeDrawingPadding()) {
+        val available = maxWidth
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) { content(available) }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderArticle(
     row: Story, style: ReadingStyle, preferFull: Boolean, actions: ReaderActions, close: () -> Unit,
-    settings: () -> Unit, menu: () -> Unit, previous: (() -> Unit)?, next: (() -> Unit)?,
+    settings: () -> Unit, menu: () -> Unit, queue: List<Story>, queueIndex: Int, navigate: (String) -> Unit,
 ) {
     val item = row.entry
+    val previous: (() -> Unit)? = queue.getOrNull(queueIndex - 1)?.let { story -> { navigate(story.entry.id) } }
+    val following = queue.getOrNull(queueIndex + 1)
+    val next: (() -> Unit)? = following?.let { story -> { navigate(story.entry.id) } }
+    var showQueue by remember { mutableStateOf(false) }
     val c = LocalContext.current
     var blocks by remember { mutableStateOf<List<ReaderBlock>?>(null) }
     var status by remember { mutableStateOf("") }
@@ -160,7 +173,7 @@ internal fun ReaderArticle(
                 // A late response must not move the reader, interrupt speech or replace an open picture.
                 if (!automatic) switchText(true)
                 else if (!list.canScrollBackward && !list.isScrollInProgress && guideProgress == null &&
-                    speaking == null && gallery.index < 0 && !menus) showFull = true
+                    speaking == null && gallery.index < 0 && !menus && !showQueue) showFull = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -203,8 +216,8 @@ internal fun ReaderArticle(
     }
     ReturnDialog(close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         PanelSystemBars(lightTop = style.paper != 2)
-        Column(Modifier.fillMaxSize().background(style.page).safeDrawingPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally) {
+        ArticleSurface(style) { width ->
+            val shareInMenu = width < 312.dp
             if (!hidden || speaking != null) Row(Modifier.widthIn(max = 740.dp).fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -230,6 +243,10 @@ internal fun ReaderArticle(
                 Box {
                     IconButton({ menus = true }) { Glyph(Mark.MORE, style.foreground, 21.dp, "更多文章操作") }
                     DropdownMenu(expanded = menus, onDismissRequest = { menus = false }) {
+                        if (shareInMenu) DropdownMenuItem({ Text("分享文章") }, {
+                            menus = false
+                            launch(true)
+                        }, leadingIcon = { Icon(Icons.Filled.Share, null, Modifier.size(19.dp), Tide) })
                         if (item.link.isNotBlank()) DropdownMenuItem({ Text("查看原文") }, {
                             menus = false
                             launch(false)
@@ -297,7 +314,8 @@ internal fun ReaderArticle(
                             top = 24.dp, bottom = 34.dp)) {
                         item {
                             Text(if (style.titleUppercase) row.articleLabel.uppercase() else row.articleLabel,
-                                Modifier.fillMaxWidth(), color = style.foreground, fontSize = (style.size + 7).sp,
+                                Modifier.fillMaxWidth().testTag("rss-reading-title"),
+                                color = style.foreground, fontSize = (style.size + 7).sp,
                                 fontFamily = style.typeface(), textAlign = articleAlignment(style.titleAlign),
                                 fontWeight = if (style.titleBold) FontWeight.Bold else FontWeight.Normal,
                                 lineHeight = (style.size + 16).sp)
@@ -352,8 +370,23 @@ internal fun ReaderArticle(
                                     Small("本篇内容较长，可在更多操作中查看原文。", style.muted)
                                 else -> Small("读完了", style.muted)
                             }
-                            if (style.swipeNext && next != null)
-                                Small(if (pull <= -threshold) "松开进入下一篇" else "上拉进入下一篇", style.muted)
+                            if (following != null && next != null) DisableSelection {
+                                Row(Modifier.fillMaxWidth().padding(top = 10.dp)
+                                    .background(style.accent.copy(alpha = .08f), RoundedCornerShape(16.dp))
+                                    .clickable(onClick = next).padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(if (style.swipeNext && pull <= -threshold) "松开进入下一篇"
+                                            else "接下来 · " + following.sourceLabel,
+                                            color = style.accent, fontSize = 14.sp, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
+                                        Text(following.articleLabel, color = style.foreground, fontSize = 17.sp,
+                                            fontWeight = FontWeight.SemiBold, lineHeight = 24.sp, maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Glyph(Mark.NEXT, style.accent, 20.dp, modifier = Modifier.padding(start = 12.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -361,7 +394,8 @@ internal fun ReaderArticle(
             HorizontalDivider(color = style.muted.copy(alpha = .22f))
             if (hidden) TextButton({ hidden = false }, Modifier.heightIn(min = 40.dp)) {
                 Text("显示阅读工具", color = style.accent)
-            } else Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
+            } else Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp)
+                .then(if (width < 256.dp) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
                 horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ previous?.invoke() }, enabled = previous != null) {
                     Glyph(Mark.BACK, style.muted.copy(alpha = if (previous == null) .35f else 1f), 19.dp, "上一篇")
@@ -377,7 +411,11 @@ internal fun ReaderArticle(
                             if (!item.starred) style.muted else if (style.paper == 2) Apricot else Copper)
                     }
                 } else Small("只读", style.muted)
-                IconButton({ launch(true) }) { Icon(Icons.Filled.Share, "分享文章", Modifier.size(21.dp), style.foreground) }
+                ReadingQueueButton(queueIndex, queue.size, style,
+                    if (width < 256.dp) Modifier else Modifier.weight(1f, fill = false)) { showQueue = true }
+                if (!shareInMenu) IconButton({ launch(true) }) {
+                    Icon(Icons.Filled.Share, "分享文章", Modifier.size(21.dp), style.foreground)
+                }
                 IconButton({ next?.invoke() }, enabled = next != null) {
                     Glyph(Mark.NEXT, style.muted.copy(alpha = if (next == null) .35f else 1f), 19.dp, "下一篇")
                 }
@@ -385,6 +423,10 @@ internal fun ReaderArticle(
         }
     }
     ReaderGallery(album, actions.session, style)
+    if (showQueue) ReadingQueueSheet(queue, queueIndex, { showQueue = false }) { id ->
+        showQueue = false
+        if (id != item.id) navigate(id)
+    }
     guideProgress?.let { percent ->
         ReaderGuide(blocks.orEmpty(), percent, style, { index ->
             guideProgress = null
