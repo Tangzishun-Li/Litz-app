@@ -391,6 +391,8 @@ internal fun Workspace(
     val visit = rememberHomeVisit(news, onUpdate)
     val alerts = if (!library && Part.DEVICES in active && !settings.localOnly)
         homeDeviceAlerts(settings) else emptyList()
+    val panel = if (library && Part.DEVICES in enabled)
+        rememberOnlinePanel(settings, visible) { open(Destination.CONNECTION) } else null
     val media = Part.MUSIC in active || Part.READER in active
     val reminders = Part.TOOLS in active && settings.reminders.isNotEmpty()
     val utilities = Part.AI in active || reminders
@@ -463,6 +465,18 @@ internal fun Workspace(
             }
         if (library && Part.RSS in active)
             item { SubscriptionTools(rss, open) }
+        if (panel != null) item(key = "online-panels") {
+            ToolPair(
+                left = {
+                    ServiceTool(it, OnlinePanel.FLEET.title, Mark.SERVER, Lime, SoftBlue,
+                        "服务器监控", "library-fleet") { panel(OnlinePanel.FLEET) }
+                },
+                right = {
+                    ServiceTool(it, OnlinePanel.LOGAN.title, Mark.DEVICE, Tide, SoftSea,
+                        "飞牛概览", "library-logan") { panel(OnlinePanel.LOGAN) }
+                },
+            )
+        }
         if (library && Part.INTERESTS in active) item {
             Shortcut(Mark.BOOKMARK, "收藏夹", tint = Plum, fill = SoftPlum) {
                 open(Destination.INTERESTS)

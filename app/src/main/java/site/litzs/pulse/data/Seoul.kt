@@ -54,6 +54,9 @@ internal object Seoul {
     internal fun gatewayCall(routes: ServiceRoutes) =
         post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
 
+    internal fun panelCall(routes: ServiceRoutes, panel: OnlinePanel) =
+        post.signedCall(PhoneIdentity.request(routes.edge, "/gateway/panels/" + panel.route))
+
     private suspend fun playlistRequest(p: Pairing?, path: String, json: String, detailed: Boolean = false): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             require(supports(p)) { "请先验证手机" }
