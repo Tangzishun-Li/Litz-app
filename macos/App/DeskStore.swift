@@ -214,7 +214,7 @@ final class DeskStore: ObservableObject {
         do {
             _ = try await Vault.perform(.remove)
             clearAccount()
-            connectNote = "已移除本机连接。可在手机的「连接 Mac」中撤销 Mac 授权。"
+            connectNote = "已移除本机连接。可在手机「连接设备 → 已授权设备」撤销访问。"
         } catch { connectNote = DesktopError.keychain.message }
     }
 
