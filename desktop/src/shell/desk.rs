@@ -178,6 +178,8 @@ impl Shell {
                     });
                     let filter = self.library_filter.trim().to_lowercase();
                     let mut first = None;
+                    let show_panels =
+                        live(&self.store, Devices) && crate::pages::devices::matches_panel(&filter);
                     for group in [Books.section(), Blog.section(), Devices.section()] {
                         let rows: Vec<_> = MODULES
                             .into_iter()
@@ -185,11 +187,22 @@ impl Shell {
                                 p.section() == group && live(&self.store, *p) && p.matches(&filter)
                             })
                             .collect();
-                        if !rows.is_empty() {
-                            first.get_or_insert(rows[0]);
+                        let panels = group == Devices.section() && show_panels;
+                        if !rows.is_empty() || panels {
                             ui.add_space(5.);
                             section(ui, group);
-                            self.grid(ui, &rows);
+                            if let Some(row) = rows.first() {
+                                first.get_or_insert(*row);
+                                self.grid(ui, &rows);
+                            }
+                            if panels
+                                && self.sessions.devices.as_mut().is_some_and(|d| {
+                                    d.panel_links(ui, &filter, enter && first.is_none())
+                                })
+                            {
+                                self.go(Devices);
+                                return;
+                            }
                             ui.add_space(10.);
                         }
                     }
@@ -197,7 +210,7 @@ impl Shell {
                         if enter {
                             self.go(page);
                         }
-                    } else if !filter.is_empty() {
+                    } else if !filter.is_empty() && !show_panels {
                         ui.weak("没有匹配的模块");
                     }
                     let off = MODULES.iter().filter(|&&p| !live(&self.store, p)).count();

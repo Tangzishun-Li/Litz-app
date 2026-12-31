@@ -357,7 +357,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64, cached: bool, inspection: Opti
     card.clicked()
 }
 
-fn metric(ui: &mut Ui, label: &str, percent: Option<f64>, color: Color32) {
+pub(super) fn metric(ui: &mut Ui, label: &str, percent: Option<f64>, color: Color32) {
     ui.horizontal(|ui| {
         let bounds = ui.available_rect_before_wrap();
         ui.label(RichText::new(label).size(15.));

@@ -7,6 +7,7 @@ mod meter;
 mod monitor;
 mod net;
 mod nodes;
+mod panels;
 mod providers;
 mod traffic;
 
@@ -15,6 +16,7 @@ mod nas;
 
 pub use ai::Ai;
 pub use nodes::Nodes;
+pub(crate) use panels::matches_panel;
 
 use crate::shared::{now_ms, Context, Store};
 use chrono::{DateTime, Local};
@@ -795,6 +797,7 @@ enum Outcome {
 #[derive(Default)]
 pub struct Devices {
     nas: Option<nas::Panel>,
+    online: Option<panels::Panel>,
     loaded: bool,
     blocked: bool,
     read: Option<Credentials>,
@@ -921,6 +924,13 @@ impl Devices {
             }
         }
         self.insights.record(store, self.read.as_ref(), &report);
+        if let Some(panel) = self
+            .online
+            .as_mut()
+            .filter(|panel| !panel.permitted(&report))
+        {
+            panel.cancel();
+        }
         store.remove(CODEX_CACHE);
         let codex = report
             .subscriptions
@@ -935,6 +945,7 @@ impl Devices {
     }
 
     fn revoke_read(&mut self, store: &mut Store) {
+        self.online = None;
         self.auto_read = false;
         self.next_read = None;
         if self
@@ -987,6 +998,7 @@ impl Devices {
             Ok(Outcome::Connected(keys, report, access)) => {
                 let agent = matches!(keys, Credentials::Agent { .. });
                 if !agent {
+                    self.online = None;
                     self.report = None;
                     self.auto_read = false;
                     cx.store.remove(CODEX_CACHE);
@@ -1054,6 +1066,9 @@ impl Devices {
         }
         self.meter.tick(ctx);
         if let Some(done) = Job::poll(&mut self.work) {
+            if let Some(panel) = &mut self.online {
+                panel.verifying = false;
+            }
             self.problem = self.complete(ctx, cx, done).err();
         }
         if !self.blocked && !self.revoked && !self.pairing {
@@ -1120,9 +1135,13 @@ impl Devices {
 
     pub(crate) fn leave_gateway(&mut self) {
         self.nas = None;
+        self.leave_online();
     }
 
     pub fn back(&mut self) -> bool {
+        if self.leave_online() {
+            return true;
+        }
         if let Some(panel) = &mut self.nas {
             if !panel.back() {
                 self.leave_gateway();
@@ -1149,6 +1168,7 @@ impl Devices {
 
     fn disconnect(&mut self, store: &mut Store, agent: bool) -> Result<()> {
         if !agent {
+            self.online = None;
             if !self.uploading {
                 self.work = None;
             }
@@ -1312,6 +1332,10 @@ impl Devices {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        if self.online.is_some() {
+            self.online_ui(ui, cx.store, cx.query);
+            return;
+        }
         if let Some(panel) = &mut self.nas {
             if panel.show(ui, cx.store) {
                 self.leave_gateway();
@@ -1361,6 +1385,7 @@ impl Devices {
                             self.nas = Some(nas::Panel::new(read_origin(cx.store)));
                         }
                     });
+                    self.panel_links(ui, "", false);
                 }
                 if self.work.is_some() {
                     ui.horizontal_wrapped(|ui| {
