@@ -135,8 +135,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     var cloudPlaylists by rememberSaveable { mutableStateOf(false) }
     var cloudLikes by rememberSaveable { mutableStateOf(false) }
     var managing by rememberSaveable { mutableStateOf(false) }
-    var controls by remember {mutableStateOf(false)}
-    if(controls)MusicPreferences(pairing=p) {controls=false}
+    var controls by rememberSaveable { mutableStateOf(false) }
+    if (controls) MusicPreferences(pairing = p, showFloatingLyrics = true) { controls = false }
     var mine by remember {mutableStateOf<MusicView?>(null)}
     var phoneMixes by remember {mutableStateOf(false)}
     var files by remember {mutableStateOf(false)}
