@@ -288,6 +288,18 @@ impl Insights {
     fn allows(&self, scope: &str) -> bool {
         self.cache.grants.iter().any(|g| g == scope)
     }
+    pub(super) fn panel_grants(&self, keys: &Credentials, required: &[&str]) -> Option<bool> {
+        let device = self.cache.device.as_deref()?;
+        Some(
+            matches!(keys, Credentials::Read { .. })
+                && device.len() == 16
+                && device
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                && self.cache.owner == identity(keys)
+                && required.iter().all(|scope| self.allows(scope)),
+        )
+    }
     fn schedule(&mut self) {
         self.next =
             Some(Instant::now() + Duration::from_secs(u64::from(self.cache.prefs.interval) * 60));

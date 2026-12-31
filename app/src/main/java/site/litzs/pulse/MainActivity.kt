@@ -559,7 +559,7 @@ private fun RemoteControlApp(
                                             }
                                         }
                                         Destination.LIBRARY ->
-                                            Workspace(settings, status, open, true)
+                                            Workspace(settings, status, open, library = true, visible = !behind)
                                         Destination.TRAFFIC -> TrafficDesk(active = !behind)
                                         Destination.MUSIC -> MusicDesk(settings, active = !behind)
                                         Destination.BOOKS -> Bookshelf(

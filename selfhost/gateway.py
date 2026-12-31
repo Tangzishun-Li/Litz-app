@@ -28,6 +28,7 @@ import desktop_books
 import desktop_music
 import gateway_status
 import gateway_delivery
+import gateway_panels
 import update_cache
 import library_store
 import ops
@@ -334,6 +335,10 @@ class Gateway:
         audience="hub" if prefix=="pulse" else "seoul"
         path="/"+suffix
         handler=SimpleNamespace(headers=headers(env),command=method,path=path,rfile=env["wsgi.input"])
+        if path.startswith("/gateway/panels/"):
+            check(audience == "seoul", 404)
+            data = gateway_panels.authorized(env, handler, self.root, self.phone[audience], secure_entry(env))
+            return result(start, 200, data)
         if audience == "seoul" and path == "/gateway/delivery":
             body = self.delivery.authorized(env, handler, self.root, self.phone[audience], secure_entry(env))
             return result(start, 204 if body is None else 200, body)
