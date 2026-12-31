@@ -16,7 +16,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import site.litzs.pulse.rss.ViewMode
@@ -34,19 +36,38 @@ internal fun ReaderMasthead(
         if (back != null) IconButton(back) {
             Glyph(Mark.BACK, Navy, 21.dp, backLabel ?: if (embedded) "返回上页" else "返回订阅维护")
         }
-        BoxWithConstraints(Modifier.weight(1f)) {
+        BoxWithConstraints(Modifier.weight(1f).testTag("rss-navigation").clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = ready, onClickLabel = "阅读导航", role = Role.Button, onClick = browse)
+            .heightIn(min = 48.dp).padding(end = 4.dp), contentAlignment = Alignment.CenterStart) {
             val density = LocalDensity.current
-            val compact = title.length > 7 || maxWidth < with(density) { 140.sp.toDp() }
-            val showArrow = maxWidth >= 25.dp + with(density) { 42.sp.toDp() }
-            Row(Modifier.testTag("rss-navigation").clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = ready, onClickLabel = "阅读导航", role = Role.Button, onClick = browse)
-                .heightIn(min = 48.dp).padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(title, Modifier.weight(1f, fill = false).padding(vertical = 6.dp),
-                    fontWeight = FontWeight.Bold, color = Navy,
-                    fontSize = if (compact) 21.sp else 26.sp, lineHeight = if (compact) 28.sp else 34.sp,
-                    maxLines = if (!showArrow && title.length <= 4) 4 else 2, overflow = TextOverflow.Ellipsis)
-                if (showArrow) Glyph(Mark.DOWN, Quiet, 16.dp, "按分类或来源筛选")
+            val measurer = rememberTextMeasurer()
+            val arrow = 16.dp
+            val gap = 5.dp
+            val slot = arrow + gap
+            val regular = LocalTextStyle.current.copy(color = Navy, fontWeight = FontWeight.Bold,
+                fontSize = 26.sp, lineHeight = 34.sp)
+            fun widthOf(style: TextStyle) = with(density) {
+                measurer.measure(title, style, softWrap = false, maxLines = 1).size.width.toDp()
+            }
+            val regularWidth = if (title.length <= 7) widthOf(regular) else Dp.Infinity
+            val compact = regularWidth + slot > maxWidth
+            val style = if (compact) regular.copy(fontSize = 21.sp, lineHeight = 28.sp) else regular
+            // Remote names can be thousands of characters. Only measure a short label
+            // on one line for the chevron, and let the constrained Text handle long feeds.
+            val textWidth = when {
+                !compact -> regularWidth
+                title.length <= 64 -> widthOf(style)
+                else -> Dp.Infinity
+            }
+            val showArrow = if (textWidth <= maxWidth) textWidth + slot <= maxWidth
+                else maxWidth >= slot + with(density) { style.fontSize.toDp() * 2f }
+
+            // Give the paragraph the full remaining width, including room for glyph rounding.
+            Text(title, Modifier.fillMaxWidth().padding(end = if (showArrow) slot else 0.dp, top = 6.dp, bottom = 6.dp),
+                style = style, maxLines = if (title.length <= 4) 4 else 2, overflow = TextOverflow.Ellipsis)
+            if (showArrow) {
+                val start = (textWidth + gap).coerceAtMost(maxWidth - arrow)
+                Glyph(Mark.DOWN, Quiet, arrow, "按分类或来源筛选", Modifier.offset(x = start))
             }
         }
         if (search != null) IconButton(search, enabled = ready) { Glyph(Mark.SEARCH, Navy, 22.dp, "搜索文章") }
