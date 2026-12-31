@@ -24,6 +24,7 @@ from device_access import DeviceAccess
 from device_profile import profile
 import desktop
 import desktop_grants
+import desktop_qr
 import desktop_books
 import desktop_music
 import gateway_status
@@ -78,6 +79,22 @@ def secure_entry(env):
         return scheme == "https" and (peer.is_loopback or any(peer in net for net in LOCAL_NETWORKS))
     except ValueError:
         return False
+
+
+def qr_size(env, *, signed):
+    check(secure_entry(env) and env["REQUEST_METHOD"] == "POST"
+          and not env.get("HTTP_AUTHORIZATION") and not env.get("HTTP_PROXY_AUTHORIZATION")
+          and (signed or not any(k.startswith("HTTP_X_PULSE_") for k in env)), 401)
+    length = env.get("CONTENT_LENGTH", "")
+    media = env.get("CONTENT_TYPE", "")
+    # Signed PhoneIdentity byte bodies can omit the media type.
+    check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING")
+          and not env.get("HTTP_CONTENT_ENCODING")
+          and isinstance(length, str) and re.fullmatch("[1-9][0-9]{0,3}", length)
+          and int(length) <= desktop_qr.MAX_BODY
+          and ((signed and not media) or re.fullmatch(
+              r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', media, re.I)), 400)
+    return int(length)
 
 
 def quota(provider, body):
@@ -223,7 +240,7 @@ class Gateway:
         return result(start, 200, body)
 
     def desktop_pair(self, env, start):
-        # The only unsigned desktop POST. No phone activation, bearer fallback or query parameters.
+        # Manual desktop pairing. No phone activation, bearer fallback or query parameters.
         length = env.get("CONTENT_LENGTH", "")
         check(secure_entry(env) and env["REQUEST_METHOD"] == "POST"
               and not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING")
@@ -237,6 +254,18 @@ class Gateway:
         if desktop_grants.is_v2_body(body):
             desktop_music.sync_scope(self.root, self.db)
         status, reply = desktop.pair(self.root, body)
+        return result(start, status, reply)
+
+    def qr_desktop(self, env, start):
+        length = qr_size(env, signed=False)
+        try:
+            body = env["wsgi.input"].read(length)
+        except (OSError, HTTPException, ValueError):
+            return result(start, 400)
+        check(isinstance(body, bytes) and len(body) == length, 400)
+        status, reply = desktop_qr.handle_desktop(
+            self.root, body, access=self.phone["seoul"],
+            scope=lambda: desktop_music.sync_scope(self.root, self.db, defer=True))
         return result(start, status, reply)
 
     def backup(self,env,start):
@@ -323,6 +352,8 @@ class Gateway:
             return self.desktop_view(env, start)
         if uri == "/pulse-edge/desktop/pair":
             return self.desktop_pair(env, start)
+        if uri == "/pulse-edge/desktop/qr":
+            return self.qr_desktop(env, start)
         check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"),400)
         if uri=="/healthz" and method=="GET":
             return result(start,204)
@@ -362,6 +393,16 @@ class Gateway:
         if audience == "seoul" and path == desktop_books.PHONE:
             check(secure_entry(env), 401)
             return result(start, 200, desktop_books.phone(self.root, self.phone[audience], handler))
+        if audience == "seoul" and path == "/desktop/qr/confirm":
+            qr_size(env, signed=True)
+            access = self.phone[audience]
+            check(access.verify(handler), 401)
+            binding = getattr(handler, "verified_binding", None)
+            check(binding is not None, 401)
+            status, reply = desktop_qr.handle_phone(
+                self.root, handler.verified_body, phone=(access, binding),
+                scope=lambda: desktop_music.sync_scope(self.root, self.db, defer=True))
+            return result(start, status, reply)
         check(self.phone[audience].verify(handler),401)
         if audience == "seoul" and path == "/gateway/status":
             check(method == "GET", 405)
