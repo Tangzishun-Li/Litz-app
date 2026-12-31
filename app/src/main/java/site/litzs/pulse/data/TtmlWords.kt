@@ -50,7 +50,7 @@ internal object TtmlWords {
                     for (child in e.childNodes()) {
                         if (text.length>=640) break
                         when (child) {
-                            is Element -> if (child.xmlName()=="br") text.append(' ') else append(child,depth+1)
+                            is Element -> if (child.xmlName()=="br") text.append('\n') else append(child,depth+1)
                             is TextNode -> {
                                 val part = child.wholeText
                                 if (!part.isBlank() || ('\n' !in part && text.isNotEmpty())) text.append(part.take(640))

@@ -234,7 +234,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     var details by key(deck.currentId) { rememberSaveable { mutableStateOf(false) } }
     val favorite = rememberCloudFavorite(pairing, t)
     var options by remember(deck.currentId, page) { mutableStateOf(false) }
-    var controls by remember {mutableStateOf(false)}
+    var controls by rememberSaveable { mutableStateOf(false) }
+    var floatingLyrics by rememberSaveable { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val activePath by LitzPlayer.route.collectAsStateWithLifecycle()
     val sound by LitzPlayer.format.collectAsStateWithLifecycle()
@@ -278,7 +279,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     }
     fun up() { motion.complete(::exitPage) }
     val samePage = page == 1 && focusWords || page == 2 && (browser.searching || browser.drag != null)
-    PlayerStage(motion,page,!versions && !details && !controls && !options && !timer && !confirmClear,
+    PlayerStage(motion,page,!versions && !details && !controls && !options && !timer && !confirmClear && !floatingLyrics,
         ::exitPage,tint.value,bounds, samePage = samePage) {
             val compact=maxHeight<675.dp || maxWidth<340.dp
             val largeText=androidx.compose.ui.platform.LocalDensity.current.fontScale>1.3f
@@ -290,6 +291,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                 OptionGroup {
                     PlayerOption(Mark.NOTE, "歌曲详情与离线") { select { details = true } }
                     PlayerOption(Mark.SEARCH, "切换音源") { select { versions = true } }
+                    PlayerOption(Mark.WIDGET, "桌面歌词") { select { floatingLyrics = true } }
                 }
                 OptionGroup {
                     if (LitzPlayer.service != null) PlayerOption(Mark.CLOCK, "定时停止") { select { timer = true } }
@@ -442,7 +444,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     } }, dismissButton = { TextButton({ confirmClear=false }) { Text("取消") } })
                 if(versions)key(deck.currentId, pairing) { MusicFinder(pairing,{versions=false},t,expectedEntry=deck.currentId){_,_->} }
                 if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) },pairing=pairing){if(!playing)deck.toggleHere(c)}
-                if(controls)MusicPreferences(pairing=pairing) {controls=false}
+                if (controls) MusicPreferences(pairing = pairing, showFloatingLyrics = true) { controls = false }
+                if (floatingLyrics) FloatingLyricsSettings { floatingLyrics = false }
                 if (timer) PlaybackTimer(deck) { timer=false }
                 if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
                 if (page == 2) {
@@ -494,7 +497,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
 }
 
 @Composable
-internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
+internal fun MusicPreferences(pairing: Pairing? = null, showFloatingLyrics: Boolean = false, close: () -> Unit) {
     val c=LocalContext.current
     val prefs=remember {MusicRoutes.prefs(c)}
     var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
@@ -514,6 +517,7 @@ internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
     var nas by remember {mutableStateOf(false)}
     var folders by remember {mutableStateOf(false)}
     var handoff by remember {mutableStateOf(false)}
+    var floatingLyrics by rememberSaveable { mutableStateOf(false) }
     if(handoff)QueueHandoff {handoff=false}
     LibrarySheet("音乐设置",close,"播放、网络与隐私") {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(13.dp)) {
@@ -555,16 +559,18 @@ internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
                 follow=it; InboxMonitor.toggle(c,it)
             }
             Shortcut(Mark.CLOCK,"跨设备续播","预览或交接加密队列，不传账号与路径"){handoff=true}
+            if (showFloatingLyrics) PlayerOption(Mark.WIDGET, "桌面歌词") { floatingLyrics = true }
             BookSwitch("记录听歌",record,"关闭后暂停新增听歌时长与最近听过，仍保留继续播放所需的队列。"){
                 record=it;prefs.edit().putBoolean("record",it).apply()
             }
-            BookSwitch("隐藏桌面曲名",privacy,"所有播放卡隐藏曲名、歌手、封面与歌词。"){
+            BookSwitch("隐藏桌面曲名",privacy,"播放卡隐藏曲名、歌手和封面，桌面歌词暂停显示。"){
                 privacy=it
                 setMusicHideSong(c,it)
             }
             Small("手机队列最多 20,000 项，允许重复。服务器歌单按曲目去重，单张上限 1,000 首。",lines=3)
         }
     }
+    if (showFloatingLyrics && floatingLyrics) FloatingLyricsSettings { floatingLyrics = false }
     if(folders)MusicFolders {folders=false}
     if(nas)NasListening(close={nas=false}, pairing=pairing) {songs,start->
         if(LitzPlayer.play(c,songs,start).accepted){nas=false;close()}

@@ -572,6 +572,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private var notice=""
     private var stopping=false
     private var sampler:Job?=null
+    private var desktopLyrics: FloatingLyricsController? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -622,6 +623,11 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             }).build()
         addSession(session)
         LitzPlayer.service=this
+        desktopLyrics = FloatingLyricsController(applicationContext, scope) { occurrence ->
+            if (stopping || rebuilding || !player.isPlaying || LitzPlayer.service !== this ||
+                player.currentMediaItem?.mediaId != occurrence.toString()) null
+            else player.currentPosition.coerceAtLeast(0L)
+        }
         onHomeNetwork=PlaybackTransport.home(MusicRoutes.wifi(this))
         runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network) }
     }
@@ -1354,6 +1360,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if(stopping) return
         stopping=true
         currentEntryId = null
+        desktopLyrics?.close()
+        desktopLyrics = null
         runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(network) }
         cancelReconnect()
         networkBuffer.release()
