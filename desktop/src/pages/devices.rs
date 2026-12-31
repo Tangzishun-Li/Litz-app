@@ -8,6 +8,7 @@ mod monitor;
 mod net;
 mod nodes;
 mod providers;
+mod qr;
 mod traffic;
 
 // The NAS web session is independent of desktop monitoring credentials.
@@ -512,6 +513,7 @@ struct SuggestedScopes {
 
 struct Form {
     address: String,
+    scan: Option<qr::Window>,
     input: String,
     mode: Mode,
     confirm: Option<Pairing>,
@@ -525,6 +527,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             address: String::new(),
+            scan: None,
             input: String::new(),
             mode: Mode::default(),
             confirm: None,
@@ -721,10 +724,10 @@ impl Form {
             muted(
                 ui,
                 match self.mode {
-                    Mode::Pair => {
-                        "手机「设置 → 连接设置 → 连接 Mac 或 Windows」（旧版叫「连接 Mac」）。两端选择须一致。配对码 15 分钟内有效，可在第二栏粘贴两行配对信息。"
+                    Mode::Pair => "在手机「连接设备」生成配对码，选择相同权限。15 分钟内有效。",
+                    Mode::Token => {
+                        "只填写已保存的桌面只读令牌。旧版网关重新签发会让原电脑的授权失效。"
                     }
-                    Mode::Token => "只填写已保存的桌面只读令牌。旧版网关重新签发会让原电脑的授权失效。",
                     Mode::Join => {
                         "手机设备管理 → 添加监控设备。这里使用主机配对码，与只读码用途不同。"
                     }
@@ -828,7 +831,7 @@ impl Devices {
     }
 
     pub(crate) fn pairing(&self) -> bool {
-        self.pairing
+        self.pairing || self.scanning()
     }
     fn restore(&mut self, store: &mut Store) -> Result<()> {
         self.loaded = true;
@@ -940,7 +943,7 @@ impl Devices {
         if self
             .form
             .as_ref()
-            .is_some_and(|form| form.suggestion.is_some())
+            .is_some_and(|form| form.suggestion.is_some() || form.scan.is_some())
         {
             self.form = None;
         }
@@ -986,17 +989,23 @@ impl Devices {
             }
             Ok(Outcome::Connected(keys, report, access)) => {
                 let agent = matches!(keys, Credentials::Agent { .. });
-                if !agent {
-                    self.report = None;
-                    self.auto_read = false;
-                    cx.store.remove(CODEX_CACHE);
-                }
-                save(
-                    cx.store,
-                    if agent { AGENT_KEY } else { READ_KEY },
-                    Some(&keys),
-                )
-                .map_err(|_| "未能保存授权，请先在手机核对登记状态。已兑换的配对码不能再次使用")?;
+                keys.checked()?;
+                let raw = Zeroizing::new(serde_json::to_string(&keys).map_err(|_| SAVE_ERROR)?);
+                cx.store
+                    .install(|draft| {
+                        draft.set_secret(
+                            if agent { AGENT_KEY } else { READ_KEY },
+                            Some(raw.as_str()),
+                        )?;
+                        if !agent {
+                            draft.remove(CODEX_CACHE);
+                            Insights::stage_access(draft, &keys, access)?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(|_| {
+                        "未能保存授权，请先在手机核对登记状态。已兑换的配对码不能再次使用"
+                    })?;
                 self.form = None;
                 if agent {
                     self.agent = Some(keys);
@@ -1005,13 +1014,13 @@ impl Devices {
                     self.last_upload = None;
                     cx.notice = Some("已登记，尚未上传本机负载".into());
                 } else {
-                    self.insights.clear(cx.store);
+                    // Replace visible data only after secure storage succeeds.
+                    self.report = None;
+                    self.auto_read = false;
+                    self.insights.reset();
                     self.host_filters.reset();
                     self.read = Some(keys);
                     self.insights.restore(cx.store, self.read.as_ref());
-                    if let Some(access) = access {
-                        self.insights.pin(cx.store, access);
-                    }
                     self.revoked = false;
                     cx.notice = Some("只读连接已保存".into());
                     if let Some(report) = report {
@@ -1056,7 +1065,7 @@ impl Devices {
         if let Some(done) = Job::poll(&mut self.work) {
             self.problem = self.complete(ctx, cx, done).err();
         }
-        if !self.blocked && !self.revoked && !self.pairing {
+        if !self.blocked && !self.revoked && !self.pairing() {
             if let Err(e) = self.insights.tick(ctx, cx, self.read.as_ref()) {
                 if !self.uploading {
                     self.work = None;
@@ -1120,6 +1129,9 @@ impl Devices {
 
     pub(crate) fn leave_gateway(&mut self) {
         self.nas = None;
+        if self.scanning() {
+            self.form = None;
+        }
     }
 
     pub fn back(&mut self) -> bool {
@@ -1189,8 +1201,20 @@ impl Devices {
                     }));
                 }
             }
-            if !self.pairing && ui.button("取消").clicked() {
-                self.form = None;
+            if !self.pairing {
+                let mut cancel = false;
+                ui.horizontal_wrapped(|ui| {
+                    if form.mode != Mode::Join
+                        && form.confirm.is_none()
+                        && ui.link("改用扫码").clicked()
+                    {
+                        form.switch_to_scan();
+                    }
+                    cancel = ui.button("取消").clicked();
+                });
+                if cancel {
+                    self.form = None;
+                }
             }
             return;
         }
@@ -1240,29 +1264,23 @@ impl Devices {
                         cx.notice = Some(e);
                     }
                 }
-            } else if primary(ui, "连接服务器") {
-                self.form = Some(Form::default());
+            } else if primary(ui, "连接设备") {
+                self.form = Some(Form::connect(None, self.agent.as_ref(), None));
             }
         });
         if let Some(keys) = &self.read {
             ui.label(keys.address());
             ui.horizontal_wrapped(|ui| {
                 if ui.button("更换授权").clicked() {
-                    self.form = Some(Form::replacement(keys, self.report.as_ref()));
+                    self.form = Some(Form::connect(Some(keys), None, self.report.as_ref()));
                 }
                 if ui.button("忘记只读连接").clicked() {
                     self.forget = Some(false);
                 }
             });
-            muted(
-                ui,
-                "如需调整，先刷新，再用手机「连接 Mac 或 Windows」生成新码，在这里更换授权。",
-            );
+            muted(ui, "更换授权时，在手机上重新选择权限。");
         } else {
-            muted(
-                ui,
-                "在手机「连接 Mac 或 Windows」选择范围，生成电脑配对码。",
-            );
+            muted(ui, "用手机扫码确认，也可以输入配对码。");
         }
     }
 
@@ -1312,6 +1330,10 @@ impl Devices {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        if self.scanning() {
+            self.scan_ui(ui, cx);
+            return;
+        }
         if let Some(panel) = &mut self.nas {
             if panel.show(ui, cx.store) {
                 self.leave_gateway();
@@ -1419,8 +1441,8 @@ impl Devices {
                             (
                                 Mark::Server,
                                 "查看其他设备",
-                                "手机「连接 Mac 或 Windows」生成配对码，按所选范围只读查看。",
-                                "连接服务器",
+                                "用手机扫码，选择这台电脑可查看的内容。",
+                                "连接设备",
                             ),
                             (
                                 Mark::Phone,
@@ -1430,9 +1452,13 @@ impl Devices {
                             ),
                         ],
                     ) {
-                        self.form = Some(Form {
-                            mode: if index == 0 { Mode::Pair } else { Mode::Join },
-                            ..Form::default()
+                        self.form = Some(if index == 0 {
+                            Form::connect(None, None, None)
+                        } else {
+                            Form {
+                                mode: Mode::Join,
+                                ..Form::default()
+                            }
                         });
                     }
                     return;

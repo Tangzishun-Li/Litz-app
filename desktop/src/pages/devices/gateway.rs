@@ -34,7 +34,7 @@ pub(super) fn requires_monitor(key: &str) -> bool {
     matches!(key, "details" | "processes" | "flow")
 }
 
-fn checked_grants(mut selected: Vec<String>) -> Result<Vec<String>> {
+pub(super) fn checked_grants(mut selected: Vec<String>) -> Result<Vec<String>> {
     if selected.len() > GRANTS.len()
         || selected
             .iter()

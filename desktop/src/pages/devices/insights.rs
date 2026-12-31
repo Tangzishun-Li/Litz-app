@@ -274,9 +274,12 @@ impl Insights {
         }
     }
     pub fn clear(&mut self, store: &mut Store) {
+        self.reset();
+        store.remove(KEY);
+    }
+    pub fn reset(&mut self) {
         crate::pages::music::delivery::invalidate();
         *self = Self::default();
-        store.remove(KEY);
     }
     fn save(&self, store: &mut Store) {
         if !self.cache.owner.is_empty() {
@@ -292,10 +295,25 @@ impl Insights {
         self.next =
             Some(Instant::now() + Duration::from_secs(u64::from(self.cache.prefs.interval) * 60));
     }
-    pub fn pin(&mut self, store: &mut Store, access: gateway::Access) {
-        self.cache.device = Some(access.device);
-        self.cache.grants = access.grants;
-        self.save(store);
+    // Stage a fresh grant boundary in the same Store::install as the bearer.
+    // A restart before the first report must not forget the phone's choices.
+    pub fn stage_access(
+        store: &mut Store,
+        keys: &Credentials,
+        access: Option<gateway::Access>,
+    ) -> std::result::Result<(), String> {
+        if let Some(access) = access {
+            let cache = Cache {
+                owner: identity(keys),
+                device: Some(access.device),
+                grants: access.grants,
+                ..Default::default()
+            };
+            store.put(KEY, &cache)
+        } else {
+            store.remove(KEY);
+            Ok(())
+        }
     }
     // A token never gains a category. Keep the receipt across restarts and
     // reject a legacy-shaped response after a scoped pairing.
