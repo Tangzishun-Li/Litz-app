@@ -179,6 +179,7 @@ private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mod
 private data class ReaderLocation(
     val section: Int, val filter: InboxFilter, val parentScope: InboxFilter?,
     val sourceAfterSearch: Boolean, val searching: Boolean, val brief: Boolean,
+    val openedDirectory: ReaderDirectoryState?, val nestedSettings: LazyListState?,
 ) {
     val backLabel get() = when (section) {
         1 -> "返回我的订阅"
@@ -215,7 +216,9 @@ internal fun ReaderInbox(
     var history by remember { mutableStateOf(false) }
     var section by remember(session) { mutableIntStateOf(0) }
     var trail by remember(session) { mutableStateOf<List<ReaderLocation>>(emptyList()) }
-    val directory = remember(session) { ReaderDirectoryState() }
+    val primaryDirectory = remember(session) { ReaderDirectoryState() }
+    val directories = trail.mapNotNull { it.openedDirectory }
+    val directory = directories.lastOrNull() ?: primaryDirectory
     val discovery = remember(session) { ReaderDiscoveryState() }
     val settingsList = remember(session) { LazyListState() }
     var profile by remember { mutableStateOf(false) }
@@ -307,17 +310,22 @@ internal fun ReaderInbox(
     fun push(next: Int) {
         cancelBriefLoad()
         focus.clearFocus()
-        if (next == 1) directory.editing = null
-        trail = trail + ReaderLocation(section, filter, parentScope, sourceAfterSearch, searching, brief)
+        val openedDirectory = when {
+            next != 1 -> null
+            directories.isEmpty() -> primaryDirectory
+            else -> ReaderDirectoryState()
+        }
+        val nestedSettings = if (next == 3 && trail.any { it.section == 3 }) LazyListState() else null
+        trail = trail + ReaderLocation(section, filter, parentScope, sourceAfterSearch, searching, brief,
+            openedDirectory, nestedSettings)
         section = next
     }
     fun restore(index: Int) {
         val previous = trail[index]
         cancelBriefLoad()
         focus.clearFocus()
-        // A shortcut can skip the directory altogether. Do not reopen a discarded editor
-        // the next time this tab is visited.
-        if (trail.drop(index + 1).any { it.section == 1 }) directory.editing = null
+        // A shortcut can skip a directory. Discard only editors opened by the removed links.
+        trail.drop(index).forEach { it.openedDirectory?.editing = null }
         section = previous.section
         filter = previous.filter
         parentScope = previous.parentScope
@@ -328,9 +336,15 @@ internal fun ReaderInbox(
     }
     fun selectTab(next: Int) {
         if (section == next) return
-        // Revisit a tab without growing a cycle. Links inside a page still push a child.
         val index = trail.indexOfLast { it.section == next }
-        if (index >= 0) restore(index) else push(next)
+        // Going to settings from an editor's feed must not pop through the hidden draft.
+        val crossesEditor = next == 3 && index >= 0 && trail.drop(index).any { it.openedDirectory?.editing != null }
+        if (index >= 0 && !crossesEditor) restore(index) else push(next)
+    }
+    fun openSourceSettings() {
+        // Allow one independent settings directory over the original. Repeating this
+        // same detour returns to the nearest directory instead of stacking more editors.
+        if (directories.size >= 2) selectTab(1) else push(1)
     }
     fun showFeed(feed: Long) {
         push(0)
@@ -669,8 +683,9 @@ internal fun ReaderInbox(
                         push(0)
                         brief = true
                     }, { selectTab(1) })
-                    3 -> ReaderSettingsPage(shelf, accountName, actions, settingsList, { profile = true }, accounts,
-                        { settings = true }, { history = true }, { push(1) }, { transfer = true },
+                    3 -> ReaderSettingsPage(shelf, accountName, actions, trail.last().nestedSettings ?: settingsList,
+                        { profile = true }, accounts, { settings = true }, { history = true },
+                        ::openSourceSettings, { transfer = true },
                         { syncSettings = true }, { cards = true }, { pending = true })
                 }
             }
@@ -807,7 +822,9 @@ internal fun ReaderInbox(
         // Successful sync and undo feedback must not push the first visible story down.
         if (!persistentResult && actions.message.isNotBlank()) ReaderResult(actions, 0) { pending = true }
     }
-    ReaderDirectoryOptions(directory, shelf, actions, visible = section == 1, show = ::showFeed)
+    for (owner in directories) key(owner) {
+        ReaderDirectoryOptions(owner, shelf, actions, visible = section == 1 && owner === directory, show = ::showFeed)
+    }
     if (profile) ReaderProfileEditor(shelf, accountName, actions) { profile = false }
     if (transfer) ReaderTransfer(shelf.style, session, { settings = true }) { transfer = false }
     if (cards) ReaderCardSettings(actions, shelf) { cards = false }
