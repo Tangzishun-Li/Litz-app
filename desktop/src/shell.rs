@@ -418,6 +418,12 @@ impl Shell {
                     Page::Home | Page::Library => self.desk(ui),
                     Page::Settings => self.settings_ui(ui),
                     page => {
+                        // The palette paints after this page. Block the underlying
+                        // RSS controls even on the opening pass, before egui has
+                        // a modal layer, and leave all input for the palette.
+                        if page == Page::Feeds && self.search.is_some() {
+                            ui.disable();
+                        }
                         let mut cx = Context {
                             store: &mut self.store,
                             query: &self.query,

@@ -71,7 +71,8 @@ fn take_column(ui: &Ui, area: &mut Rect, divider: Divider, preference: &mut Opti
         if let Some(pos) = hit.interact_pointer_pos() {
             *preference = Some(divider.width(area.width(), Some((pos.x - area.left()).round())));
         }
-    } else if hit.has_focus()
+    } else if hit.enabled()
+        && hit.has_focus()
         && !ui
             .ctx()
             .memory(|m| m.any_popup_open() || m.top_modal_layer().is_some())
@@ -565,32 +566,39 @@ mod tests {
         assert_eq!(Divider::List.width(1500., None), 414.);
     }
 
+    impl Feeds {
+        pub(crate) fn unread_fixture(store: &mut Store) -> Self {
+            let mut feeds = Feeds::default();
+            feeds.initialize(store).unwrap();
+            let scope = &feeds.accounts.current;
+            let source = Source::local(scope, "https://example.org/rss", "Example", "");
+            let body = Body::default()
+                .cache(feeds.cache.as_ref().unwrap(), &Cancel::default())
+                .unwrap();
+            for id in ["a", "b", "c"] {
+                feeds.data.entries.push(Entry {
+                    key: state::article_key(scope, id),
+                    id: id.into(),
+                    title: id.into(),
+                    source: source.id.clone(),
+                    body: body.clone(),
+                    ..Default::default()
+                });
+            }
+            feeds.data.sources.push(source);
+            feeds.data.prefs.supplement = false;
+            feeds.data.prefs.images = false;
+            feeds.data.prefs.mark = true;
+            feeds.filter = Filter::Unread;
+            feeds
+        }
+    }
+
     #[test]
     fn keyboard_preview_stays_local_and_enter_opens_only_outside_search() {
         let ctx = egui::Context::default();
         let mut store = Store::memory();
-        let mut feeds = Feeds::default();
-        feeds.initialize(&mut store).unwrap();
-        let scope = &feeds.accounts.current;
-        let source = Source::local(scope, "https://example.org/rss", "Example", "");
-        let body = Body::default()
-            .cache(feeds.cache.as_ref().unwrap(), &Cancel::default())
-            .unwrap();
-        for id in ["a", "b", "c"] {
-            feeds.data.entries.push(Entry {
-                key: state::article_key(scope, id),
-                id: id.into(),
-                title: id.into(),
-                source: source.id.clone(),
-                body: body.clone(),
-                ..Default::default()
-            });
-        }
-        feeds.data.sources.push(source);
-        feeds.data.prefs.supplement = false;
-        feeds.data.prefs.images = false;
-        feeds.data.prefs.mark = true;
-        feeds.filter = Filter::Unread;
+        let mut feeds = Feeds::unread_fixture(&mut store);
         let frame = |feeds: &mut Feeds, store: &mut Store, key, modifiers| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),

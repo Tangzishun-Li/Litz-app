@@ -284,7 +284,8 @@ impl Reader {
                     self.anchor = Some(hits[(current.unwrap_or(0) + hits.len() - 1) % hits.len()]);
                     self.goto = true;
                 }
-                let enter = input.lost_focus()
+                let enter = input.enabled()
+                    && input.lost_focus()
                     && ui.input(|i| {
                         i.key_pressed(egui::Key::Enter)
                             && !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
@@ -693,15 +694,42 @@ impl Feeds {
     // Apply directory removals and cache eviction to the snapshot even when
     // the stream is hidden. Read/star changes never reorder the snapshot.
     pub(super) fn reconcile_queue(&mut self) {
-        let Some(reader) = self.reader.as_mut() else {
+        let Some(mut reader) = self.reader.take() else {
             return;
         };
         let live: std::collections::HashSet<_> =
             self.data.entries.iter().map(|e| e.key.as_str()).collect();
         if live.contains(reader.id.as_str()) {
             reader.queue.retain(|key| live.contains(key.as_str()));
+            self.reader = Some(reader);
+            return;
+        }
+        // Refresh removed the article itself. New arrivals and changed filters
+        // can make a numeric row stale. Prefer a surviving neighbor of the
+        // open article in its original queue, without opening or marking it.
+        let list = matching(self, &self.workspace_query);
+        let slots: HashMap<_, _> = list
+            .iter()
+            .enumerate()
+            .map(|(slot, &row)| (self.data.entries[row].key.as_str(), slot))
+            .collect();
+        let index = reader
+            .queue
+            .iter()
+            .position(|key| key == &reader.id)
+            .unwrap_or(0);
+        let (before, rest) = reader.queue.split_at(index);
+        let next = rest
+            .iter()
+            .skip(1)
+            .chain(before.iter().rev())
+            .find_map(|key| slots.get(key.as_str()).copied());
+        if let Some(slot) = next.or_else(|| list.len().checked_sub(1).map(|last| index.min(last))) {
+            self.view
+                .cursor
+                .select(&self.data.entries[list[slot]].key, slot, true);
         } else {
-            self.reader = None;
+            self.view.reset_cursor();
         }
     }
 
@@ -1303,6 +1331,52 @@ mod width_tests {
         feeds.open_article(&ctx, &mut store, &queue[1], queue.clone());
         assert_eq!(feeds.reader.as_ref().unwrap().id, queue[0]);
         assert_eq!(feeds.data.last, queue[0]);
+    }
+
+    #[test]
+    fn refresh_of_the_open_article_previews_a_surviving_queue_neighbor() {
+        for (hide_next, expected) in [(false, "c"), (true, "a")] {
+            let ctx = egui::Context::default();
+            let mut store = Store::memory();
+            let mut feeds = Feeds::unread_fixture(&mut store);
+            let scope = feeds.accounts.current.clone();
+            let keep = feeds.data.sources[0].clone();
+            let removed = Source::local(&scope, "https://example.org/b", "Removed", "");
+            feeds.data.entries[1].source = removed.id.clone();
+            feeds.data.sources.push(removed);
+            feeds.data.prefs.mark = false;
+            let queue: Vec<_> = feeds.data.entries.iter().map(|e| e.key.clone()).collect();
+            feeds.view.cursor.select(&queue[0], 0, true);
+            feeds.view.cursor.reveal = false;
+            feeds.open_article(&ctx, &mut store, &queue[1], queue.clone());
+            feeds.hide_queue = true;
+            feeds.data.entries[2].read = hide_next;
+            let rows = ["new-1", "new-2"]
+                .into_iter()
+                .map(|id| Entry {
+                    source: keep.id.clone(),
+                    key: state::article_key(&scope, id),
+                    id: id.into(),
+                    date: 100,
+                    ..Default::default()
+                })
+                .collect();
+            let batch = direct::Batch {
+                directory: vec![keep],
+                rows,
+                cursor: String::new(),
+            };
+            feeds
+                .receive(Update::Remote(batch, false), &mut store)
+                .unwrap();
+            let list = matching(&feeds, "");
+            let slot = feeds.view.cursor.position(&feeds.data, &list).unwrap();
+            assert_eq!(feeds.data.entries[list[slot]].id, expected);
+            assert!(feeds.view.cursor.reveal);
+            assert!(feeds.reader.is_none());
+            assert!(feeds.data.last.is_empty());
+            assert!(store.pending().is_empty());
+        }
     }
 
     #[test]
