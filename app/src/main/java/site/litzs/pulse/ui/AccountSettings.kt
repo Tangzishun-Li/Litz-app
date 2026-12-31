@@ -129,9 +129,7 @@ internal fun LegacyToolsEntry(
     AccountRow("旧版工具", if (settings.legacyEnabled) "已开启" else "已关闭") { open = true }
     if (open) AccountEditor("旧版工具", { open = false }) {
         AccountSwitch("启用旧版 WebSocket 工具", settings.legacyEnabled, change = onLegacy)
-        if (!settings.legacyEnabled) {
-            Text("仅在电脑运行旧版 Agent 时开启。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
+        if (settings.legacyEnabled) {
             var serverUrl by remember { mutableStateOf(settings.serverUrl) }
             var token by remember { mutableStateOf(settings.token) }
             var deviceId by remember { mutableStateOf(settings.deviceId) }

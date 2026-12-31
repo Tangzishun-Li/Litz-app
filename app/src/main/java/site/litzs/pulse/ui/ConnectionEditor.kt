@@ -33,9 +33,7 @@ private fun ServicePairingForm(known: Boolean, submitting: MutableState<Boolean>
     var token by remember { mutableStateOf("") }
     var sending by submitting
     var note by remember { mutableStateOf("") }
-    if (fixed) Text("已保存服务地址。换机请使用新令牌。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    else {
-        Text("填写 Litz 服务端提供的 HTTPS 地址与一次性令牌。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!fixed) {
         OutlinedTextField(base, {base = it.take(1024)}, Modifier.fillMaxWidth(), singleLine = true, enabled = !sending,
             label = { Text(if (split) "监控地址（含路径）" else "服务器地址") },
             placeholder = {Text(if (split) "https://cloud.example.org/pulse" else "https://cloud.example.org")},
@@ -48,7 +46,7 @@ private fun ServicePairingForm(known: Boolean, submitting: MutableState<Boolean>
         shape = RoundedCornerShape(18.dp), singleLine = true, enabled = !sending,
         label = { Text("一次性令牌") }, visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
-    Text("只连接你信任的服务器。验证后用设备密钥签名。账号密钥和订阅链接仅在你启用相应的服务器代查时发送。",
+    Text("只连接可信的 HTTPS 服务器。启用代查后，会向该服务器发送所选账号的密钥或订阅地址。",
         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 21.sp)
     if (note.isNotEmpty()) Text(note, color = MaterialTheme.colorScheme.error)
     Button(onClick={
