@@ -1,6 +1,7 @@
 package site.litzs.pulse
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -39,6 +40,43 @@ class GalleryTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui=createAndroidComposeRule<ComponentActivity>()
     private val c=InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun rssTitleOnScreen(): Rect {
+        val title = ui.onNode(
+            hasText(GalleryRssRemote.TITLE) and hasAnyAncestor(hasTestTag("rss-story-row")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed().fetchSemanticsNode()
+        return ui.runOnIdle {
+            val box = title.boundsInWindow
+            val origin = IntArray(2)
+            ui.activity.window.decorView.getLocationOnScreen(origin)
+            Rect(box.left.toInt(), box.top.toInt(), box.right.toInt(), box.bottom.toInt()).apply {
+                offset(origin[0], origin[1])
+            }
+        }
+    }
+
+    // A one-story inbox can put every line of text between the whole-screen grid points.
+    // Require contrast inside the expected title so the toolbar cannot pass by itself.
+    private fun sampleRssTitle(image: Bitmap, bounds: Rect, colors: MutableSet<Int>): Boolean {
+        val area = Rect(bounds)
+        if (!area.intersect(0, 0, image.width, image.height)) return false
+        val stepX = maxOf(1, area.width() / 128)
+        val stepY = maxOf(1, area.height() / 32)
+        var dark = 0
+        var light = 0
+        for (y in area.top until area.bottom step stepY) {
+            for (x in area.left until area.right step stepX) {
+                val pixel = image.getPixel(x, y)
+                colors += pixel
+                val luminance = android.graphics.Color.luminance(pixel)
+                if (luminance < .23f) dark++
+                if (luminance > .60f) light++
+            }
+        }
+        return dark >= 16 && light >= 16
+    }
+
     private fun ownedScreens(output: File, capture: (String) -> Unit) {
         val data = runBlocking { seedOwnedTraffic(c) }
         try {
@@ -327,8 +365,9 @@ class GalleryTest {
             return md.digest().joinToString("") { "%02x".format(it) }
         }
         fun capture(name:String){
+            val rssList = name == "b5-rss-list"
             // The source-management bottom sheet owns its own window and focus.
-            if (name=="home" || (name=="music-welcome" && preview=="preview-music")) ui.waitUntil(12_000L) {
+            if (rssList || name=="home" || (name=="music-welcome" && preview=="preview-music")) ui.waitUntil(12_000L) {
                 ui.activity.hasWindowFocus() && ui.activity.window.decorView.isShown
             }
             ui.waitForIdle()
@@ -348,15 +387,20 @@ class GalleryTest {
                 }
                 return false
             }
+            var lastFrame = ""
             // Some emulators still display the system launch surface while Compose is idle.
             repeat(12) {
                 android.os.SystemClock.sleep(if(it==0) 850 else 280)
+                val titleBounds = if (rssList) rssTitleOnScreen() else null
                 val bmp=checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
                 try {
                     val colors=mutableSetOf<Int>()
                     for(y in 1..22) for(x in 1..14) colors+=bmp.getPixel(bmp.width*x/15,bmp.height*y/23)
                     val minimumColors = if (name.startsWith("b5-")) 12 else 6
-                    if (colors.size >= minimumColors && readableStatus(bmp)) {
+                    val titleVisible = titleBounds == null || sampleRssTitle(bmp, titleBounds, colors)
+                    val statusVisible = readableStatus(bmp)
+                    lastFrame = "colors=${colors.size}/$minimumColors, title=$titleVisible, status=$statusVisible (${bar}px)"
+                    if (colors.size >= minimumColors && titleVisible && statusVisible) {
                         val digest = frameDigest(bmp)
                         if (name.startsWith("b5-")) {
                             val duplicate = capturedFrameDigests.entries.firstOrNull { it.value == digest }
@@ -374,7 +418,7 @@ class GalleryTest {
                     }
                 } finally { bmp.recycle() }
             }
-            error("Blank capture or unreadable status bar on $name")
+            error("Blank capture, missing title or unreadable status bar on $name ($lastFrame)")
         }
         for((name,screen) in images){
             if (preview == "preview-music") break
@@ -796,6 +840,7 @@ class GalleryTest {
         ui.waitUntil(12_000) { ui.onAllNodesWithText("1 未读 · 1 篇").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText(GalleryRssRemote.TITLE).assertIsDisplayed()
         ui.onAllNodesWithTag("rss-story-row").assertCountEquals(1)
+        ui.onNodeWithTag("rss-story-row").assertIsDisplayed()
         ui.onNodeWithText("这里还没有文章").assertDoesNotExist()
         ui.onNodeWithText("从喜欢的来源开始").assertDoesNotExist()
         ui.onNodeWithText("此范围暂时没有更多文章").assertDoesNotExist()

@@ -175,6 +175,8 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
 private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mode == ViewMode.Unread,
     starredOnly = mode == ViewMode.Stars, limit = 12)
 
+private val InboxFilter.hasScope get() = source != null || folder != null || kind != null
+
 // Only the current ReaderSession owns these locations. Never persist search text or drafts.
 private data class ReaderLocation(
     val section: Int, val filter: InboxFilter, val parentScope: InboxFilter?,
@@ -249,7 +251,6 @@ internal fun ReaderInbox(
     // A read-only connection has an extra notice between the filters and the first story.
     val firstStory = if (session.writable) 1 else 2
     val list = rememberTimeline(session, filter, brief, rows, firstStory)
-    val scoped = filter.source != null || filter.folder != null || filter.kind != null
     val query = filter.remoteQuery()
     val next = shelf.pages[query.pageKey]
     val working = actions.updating != null
@@ -355,7 +356,7 @@ internal fun ReaderInbox(
         cancelBriefLoad()
         focus.clearFocus()
         if (feed != filter.source) {
-            parentScope = if (filter.source == null && scoped)
+            parentScope = if (filter.source == null && filter.hasScope)
                 InboxFilter(folder = filter.folder, kind = filter.kind) else null
             sourceAfterSearch = searching
         }
@@ -368,19 +369,17 @@ internal fun ReaderInbox(
         filter = filter.copy(source = null, folder = parentScope?.folder, kind = parentScope?.kind)
         parentScope = null
     }
-    fun stepBack() {
-        if (briefOpening != null) {
-            cancelBriefLoad()
-            return
-        }
+    // The system callback outlives the first composition. Read the restored filter on each press.
+    val stepBack: () -> Unit = {
         when {
+            briefOpening != null -> cancelBriefLoad()
             section != 0 -> restore(trail.lastIndex)
             brief && trail.lastOrNull()?.section == 2 -> restore(trail.lastIndex)
             brief -> brief = false
-            scoped && sourceAfterSearch -> leaveScope()
+            filter.hasScope && sourceAfterSearch -> leaveScope()
             searching -> closeSearch()
             trail.isNotEmpty() -> restore(trail.lastIndex)
-            scoped -> leaveScope()
+            filter.hasScope -> leaveScope()
             else -> back?.invoke()
         }
     }
@@ -389,14 +388,14 @@ internal fun ReaderInbox(
         brief && trail.lastOrNull()?.section != 2 -> "返回文章列表"
         trail.lastOrNull()?.section == 1 && directory.editing != null -> "返回来源设置"
         trail.isNotEmpty() -> trail.last().backLabel
-        scoped -> if (parentScope != null) "返回分类" else "返回文章列表"
+        filter.hasScope -> if (parentScope != null) "返回分类" else "返回文章列表"
         else -> null
     }
     val localBack = rememberLocalReturn(
-        enabled = (trail.isNotEmpty() || brief || searching || scoped || briefOpening != null) &&
+        enabled = (trail.isNotEmpty() || brief || searching || filter.hasScope || briefOpening != null) &&
             selected == null && briefDocument == null,
         target = listOf(section, trail, brief, searching, filter.source, filter.folder, filter.kind),
-        commit = ::stepBack,
+        commit = stepBack,
     )
     val visibleTitle = with(LocalDensity.current) { 96.dp.roundToPx() }
     fun returnToList(id: String) {
@@ -629,12 +628,12 @@ internal fun ReaderInbox(
     Column(Modifier.widthIn(max = 780.dp).fillMaxSize().localReturn(localBack)
         .background(if (section == 0) Panel else Paper)) {
         if (section == 0 && searching && !brief) {
-            ReaderInboxSearch(filter.query, title.takeIf { scoped }, {
+            ReaderInboxSearch(filter.query, title.takeIf { filter.hasScope }, {
                 cancelBriefLoad()
                 filter = filter.copy(query = it)
             }, ::closeSearch, stopSync = cancelUpdate)
         } else if (section == 0) {
-            ReaderMasthead(title, actions.ready, embedded, if (back == null && backLabel == null) null else ::stepBack,
+            ReaderMasthead(title, actions.ready, embedded, if (back == null && backLabel == null) null else stepBack,
                 backLabel = backLabel,
                 browse = { cancelBriefLoad(); sources = true },
                 search = if (brief) null else ({ cancelBriefLoad(); searching = true }),
@@ -644,7 +643,7 @@ internal fun ReaderInbox(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Tool(Mark.BACK, trail.last().backLabel, Navy, Paper, ::stepBack)
+                Tool(Mark.BACK, trail.last().backLabel, Navy, Paper, stepBack)
                 Row(Modifier.clickable(onClickLabel = "个人资料") { profile = true }
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Strong(title, 23, Navy, lines = 2)
@@ -723,10 +722,10 @@ internal fun ReaderInbox(
                 item(key = "filters") {
                     if (brief) {
                         Box(Modifier.padding(horizontal = 18.dp)) { Section("过去七天", "偏好记录") { history = true } }
-                    } else if (scoped || searching || filter.oldest) {
+                    } else if (filter.hasScope || searching || filter.oldest) {
                         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 18.dp),
                             horizontalArrangement = Arrangement.SpaceBetween) {
-                            if (scoped) {
+                            if (filter.hasScope) {
                                 TextButton(::leaveScope, contentPadding = PaddingValues(horizontal = 2.dp)) {
                                     Glyph(Mark.CLOSE, Tide, 16.dp, "清除来源筛选")
                                     Spacer(Modifier.width(5.dp))

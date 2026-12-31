@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -826,6 +827,13 @@ class RssWorkflowTest {
         var active: ReaderSession? = null
         fun press(label: String) = ui.onNodeWithText(label).performSemanticsAction(SemanticsActions.OnClick)
         fun back() = ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        fun openPhotoSource() {
+            openReaderNavigation()
+            ui.onNodeWithTag("rss-sources").performScrollToNode(hasText("山海摄影"))
+            ui.onNode(hasText("山海摄影") and hasAnyAncestor(hasTestTag("rss-sources"))).performClick()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("山海摄影")
+            ui.onNodeWithContentDescription("返回文章列表").assertHasClickAction()
+        }
         try {
             ReaderSchedule.changed(c, source.account)
             val session = ReaderSession(c, remote).also { active = it }
@@ -839,10 +847,7 @@ class RssWorkflowTest {
                         syncFirst = false, consumed = {}, accounts = {})
                 }
             }
-            openReaderNavigation()
-            ui.onNodeWithTag("rss-sources").performScrollToNode(hasText("山海摄影"))
-            ui.onNode(hasText("山海摄影") and hasAnyAncestor(hasTestTag("rss-sources"))).performClick()
-            ui.onNodeWithTag("rss-navigation").assertTextContains("山海摄影")
+            openPhotoSource()
             openReaderNavigation()
             ui.onNodeWithTag("rss-tab-3").performClick()
             listItem("分区与提醒")
@@ -915,7 +920,16 @@ class RssWorkflowTest {
             ui.onNodeWithText("分区与提醒").assertIsDisplayed()
             back()
             ui.onNodeWithTag("rss-navigation").assertTextContains("山海摄影")
+            ui.onNodeWithContentDescription("返回文章列表").assertHasClickAction()
             back()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            ui.onNodeWithContentDescription("返回文章列表").assertDoesNotExist()
+            // Both entry points must also clear a new source without any settings history.
+            openPhotoSource()
+            back()
+            ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            openPhotoSource()
+            ui.onNodeWithContentDescription("返回文章列表").performClick()
             ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
             ui.onNodeWithContentDescription("返回文章列表").assertDoesNotExist()
             assertNull(ReaderSchedule.plan(c, source.account).intervals[81L])
@@ -1049,6 +1063,17 @@ class RssWorkflowTest {
             ui.onNodeWithText("添加阅读账号").performScrollTo().performClick()
             ui.onNodeWithContentDescription("返回账号列表").performScrollTo().performClick()
             ui.onNodeWithText("添加阅读账号").assertHasClickAction()
+            ui.onNodeWithText("添加阅读账号").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("返回账号列表").performScrollTo().assertHasClickAction()
+            // The secure account dialog owns its own dispatcher, separate from the inbox.
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            ui.waitUntil(8_000) {
+                ui.onAllNodes(hasContentDescription("返回订阅") and hasAnyAncestor(isDialog()))
+                    .fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithContentDescription("返回账号列表").assertDoesNotExist()
+            ui.onNodeWithText("添加阅读账号").assertHasClickAction()
+            assertSame(installed, RssIntegration.installed(c))
             ui.onNodeWithContentDescription("返回订阅").performClick()
             ui.onNodeWithText("阅读设置").assertIsDisplayed()
             assertSame(installed, RssIntegration.installed(c))

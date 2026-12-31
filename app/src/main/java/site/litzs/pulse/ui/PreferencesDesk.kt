@@ -191,7 +191,7 @@ internal fun SettingRow(icon: Mark, title: String, value: String = "", action: (
             verticalAlignment = Alignment.CenterVertically) {
             Badge(icon, tint, surface, 34.dp)
             Column(Modifier.weight(1f)) {
-                Strong(title, 16, lines = Int.MAX_VALUE)
+                Strong(title, 16, modifier = Modifier.fillMaxWidth(), lines = Int.MAX_VALUE)
                 if (stacked && value.isNotBlank()) Strong(value, 14, Quiet, lines = 2)
             }
             if (!stacked && value.isNotBlank())
