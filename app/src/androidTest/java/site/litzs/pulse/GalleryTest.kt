@@ -786,7 +786,14 @@ class GalleryTest {
         ui.waitUntil(12_000) { ui.onAllNodesWithText(GalleryRssRemote.TITLE).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("b5-rss-list-page").assertIsDisplayed()
         ui.onNodeWithTag("rss-inbox").assertIsDisplayed()
-        ui.onNodeWithTag("rss-list-count").assertIsDisplayed().assertTextContains("1 未读 · 1 篇")
+        ui.onNodeWithTag("rss-list-count").assertDoesNotExist()
+        ui.waitUntil(12_000) {
+            ui.onAllNodes(hasTestTag("rss-options") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithTag("rss-options").performClick()
+        ui.onNodeWithText("1 未读 · 1 篇").assertIsDisplayed()
+        ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+        ui.waitUntil(12_000) { ui.onAllNodesWithText("1 未读 · 1 篇").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText(GalleryRssRemote.TITLE).assertIsDisplayed()
         ui.onAllNodesWithTag("rss-story-row").assertCountEquals(1)
         ui.onNodeWithText("这里还没有文章").assertDoesNotExist()

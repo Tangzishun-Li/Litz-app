@@ -652,9 +652,17 @@ class RssWorkflowTest {
         ui.onNodeWithText("最新文章", useUnmergedTree = true).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(heading) }
         assertFalse("RSS 标题应完整显示", heading.single().hasVisualOverflow)
-        listOf("搜索文章", "同步文章", "自动刷新与频道提醒", "阅读选项").forEach {
+        listOf("搜索文章", "阅读选项").forEach {
             ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
         }
+        ui.onNodeWithTag("rss-refresh-alerts").assertDoesNotExist()
+        ui.onNodeWithTag("rss-list-count").assertDoesNotExist()
+        ui.onNodeWithTag("rss-options").performClick()
+        listOf("同步文章", "自动刷新与频道提醒", "最新优先，切换为最早优先").forEach {
+            ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
+        }
+        ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+        ui.onNodeWithTag("rss-refresh-alerts").assertDoesNotExist()
         waitForDescription("文章配图")
         gallery("rss-independent")
         assertEquals(1, calls.count { it.url.encodedPath == "/reeds.png" })
@@ -714,7 +722,14 @@ class RssWorkflowTest {
             ui.onNodeWithTag("rss-inbox").performScrollToIndex(0)
             ui.onNodeWithContentDescription("清除来源筛选").performClick()
             ui.onNodeWithTag("rss-navigation").assertTextContains("最新文章")
+            ui.onNodeWithTag("rss-list-count").assertDoesNotExist()
+            ui.onNodeWithTag("rss-options").performClick()
+            ui.onNodeWithText("2 未读 · 3 篇").assertIsDisplayed()
+            ui.onNodeWithContentDescription("最新优先，切换为最早优先").performClick()
             ui.onNodeWithTag("rss-list-count").assertTextEquals("2 未读 · 3 篇")
+            ui.onNodeWithTag("rss-options").performClick()
+            ui.onNodeWithContentDescription("最早优先，切换为最新优先").performClick()
+            ui.onNodeWithTag("rss-list-count").assertDoesNotExist()
             assertTrue(source.writes.isEmpty())
             assertEquals(2, session.shelf.value.rows.count { it.entry.unread })
         } finally {
@@ -1857,6 +1872,10 @@ class RssWorkflowTest {
                     CompositionLocalProvider(LocalRssReader provides factory) { RssReaderHost(null, null) {} }
                 }
             }
+            ui.waitUntil(10_000) {
+                ui.onAllNodes(hasTestTag("rss-options") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            choose("rss-options")
             choose("rss-refresh-alerts")
             ui.onNodeWithTag("rss-alert-records").assertExists()
             ui.onNodeWithText("只记录实际处理结果", substring = true).assertDoesNotExist()
