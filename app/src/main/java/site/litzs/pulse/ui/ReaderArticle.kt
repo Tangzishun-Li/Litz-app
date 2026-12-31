@@ -5,6 +5,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
@@ -14,7 +16,12 @@ import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -22,10 +29,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +55,6 @@ private fun ArticleSurface(style: ReadingStyle, content: @Composable ColumnScope
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderArticle(
     row: Story, style: ReadingStyle, preferFull: Boolean, actions: ReaderActions, close: () -> Unit,
@@ -86,6 +94,7 @@ internal fun ReaderArticle(
     }
     val gallery by rememberUpdatedState(album)
     val list = rememberLazyListState(row.position ushr 16, row.position and 65535)
+    val pastHeading by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     val progress by remember(list) {
         derivedStateOf {
             val info = list.layoutInfo
@@ -218,17 +227,20 @@ internal fun ReaderArticle(
         PanelSystemBars(lightTop = style.paper != 2)
         ArticleSurface(style) { width ->
             val shareInMenu = width < 312.dp
+            val scrollTools = width < 252.dp
             if (!hidden || speaking != null) Row(Modifier.widthIn(max = 740.dp).fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+                .then(if (scrollTools) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(close) { Glyph(Mark.BACK, style.accent, desc = "返回最新文章") }
-                Row(Modifier.weight(1f).heightIn(min = 48.dp)
-                    .semantics { contentDescription = "目录与查找" }
-                    .clickable(enabled = blocks != null) { guideProgress = (progress * 100).toInt() },
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (style.showIcon) ReaderSourceIcon(row.sourceLabel, row, actions.session, style, 25.dp)
-                    Strong(row.sourceLabel, 15, style.accent, Modifier.weight(1f, fill = false))
-                    Glyph(Mark.SEARCH, style.muted, 16.dp)
+                IconButton(close) { Glyph(Mark.BACK, style.foreground, 22.dp, "返回最新文章") }
+                if (!scrollTools) {
+                    if (pastHeading && width - 252.dp >= with(LocalDensity.current) { 75.sp.toDp() }) {
+                        Text(row.sourceLabel, Modifier.weight(1f), color = style.muted, fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else Spacer(Modifier.weight(1f))
+                }
+                IconButton({ guideProgress = (progress * 100).toInt() }, enabled = blocks != null) {
+                    Glyph(Mark.SEARCH, if (blocks != null) style.foreground else style.muted, 20.dp, "目录与查找")
                 }
                 ReaderVoice(blocks, style, { list.firstVisibleItemIndex - 1 }, { status = it }) { index ->
                     speaking = index
@@ -279,8 +291,14 @@ internal fun ReaderArticle(
                     }
                 }
             }
-            LinearProgressIndicator(progress = { progress }, color = style.accent,
-                trackColor = style.muted.copy(alpha = .14f), modifier = Modifier.fillMaxWidth().height(2.dp))
+            val track = Modifier.fillMaxWidth().height(2.dp)
+            val trackColor = style.muted.copy(alpha = .12f)
+            if (blocks == null && status.isBlank()) {
+                LinearProgressIndicator(modifier = track, color = style.accent, trackColor = trackColor)
+            } else {
+                LinearProgressIndicator(progress = { progress }, color = style.accent, modifier = track,
+                    trackColor = trackColor, strokeCap = StrokeCap.Butt, gapSize = 0.dp, drawStopIndicator = {})
+            }
             if (pull > 0f && previous != null)
                 Small(if (pull >= threshold) "松开进入上一篇" else "下拉进入上一篇", style.accent)
             if (status.isNotBlank()) {
@@ -291,7 +309,6 @@ internal fun ReaderArticle(
                 style.accent, Modifier.padding(vertical = 4.dp), lines = 2)
             val text = blocks
             if (text == null) {
-                if (status.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Spacer(Modifier.weight(1f))
             } else {
                 fun position() = (list.firstVisibleItemIndex.coerceAtMost(32767) shl 16) +
@@ -311,28 +328,9 @@ internal fun ReaderArticle(
                 SelectionContainer(Modifier.weight(1f).widthIn(max = 740.dp).fillMaxWidth()) {
                     LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(gesture),
                         contentPadding = PaddingValues(start = style.margin.dp, end = style.margin.dp,
-                            top = 24.dp, bottom = 34.dp)) {
+                            top = 20.dp, bottom = 28.dp)) {
                         item {
-                            Text(if (style.titleUppercase) row.articleLabel.uppercase() else row.articleLabel,
-                                Modifier.fillMaxWidth().testTag("rss-reading-title"),
-                                color = style.foreground, fontSize = (style.size + 7).sp,
-                                fontFamily = style.typeface(), textAlign = articleAlignment(style.titleAlign),
-                                fontWeight = if (style.titleBold) FontWeight.Bold else FontWeight.Normal,
-                                lineHeight = (style.size + 16).sp)
-                            Spacer(Modifier.height(10.dp))
-                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (author.isNotBlank()) Text(author, color = style.accent, fontSize = 15.sp,
-                                    lineHeight = 21.sp, fontWeight = FontWeight.Medium)
-                                if (item.published > 0) Text(minuteTime(item.published),
-                                    color = style.muted, fontSize = 15.sp, lineHeight = 21.sp)
-                                if (useFull) Text("全文", color = style.accent, fontSize = 15.sp, lineHeight = 21.sp)
-                                row.marker?.let { mark ->
-                                    Text(mark.label, fontSize = 15.sp, lineHeight = 21.sp,
-                                        color = androidx.compose.ui.graphics.Color(if (style.paper == 2) mark.dark else mark.light))
-                                }
-                            }
-                            Spacer(Modifier.height(18.dp))
+                            ArticleHeading(row, style, actions.session, author, useFull)
                         }
                         itemsIndexed(text) { index, block ->
                             val figure = block.figure
@@ -342,11 +340,9 @@ internal fun ReaderArticle(
                                 }
                                 summary != null && index in summary.body -> if (expanded) {
                                     val last = index == summary.body.last
-                                    val corners = if (last) 16.dp else 0.dp
                                     Box(Modifier.fillMaxWidth().padding(bottom = if (last) 18.dp else 0.dp)
-                                        .background(style.accent.copy(alpha = .075f),
-                                            RoundedCornerShape(bottomStart = corners, bottomEnd = corners))
-                                        .padding(horizontal = 16.dp)) {
+                                        .summaryPanel(style, first = false, last = last)
+                                        .padding(horizontal = 14.dp)) {
                                         ArticleParagraph(block, style, speaking == index, inSummary = true)
                                     }
                                 }
@@ -357,67 +353,72 @@ internal fun ReaderArticle(
                             }
                         }
                         item {
-                            Spacer(Modifier.height(12.dp))
-                            HorizontalDivider(color = style.muted.copy(alpha = .22f))
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(10.dp))
+                            HorizontalDivider(color = style.muted.copy(alpha = .18f))
                             when {
                                 !useFull && full != null -> TextButton({ switchText(true) }) {
                                     Text("阅读全文", color = style.accent)
                                 }
-                                request != null -> Small("正在补全正文…", style.muted)
-                                unavailable -> Small("原站暂时不可用，已保留订阅内容。", style.muted)
+                                request != null -> ArticleEndStatus("正在补全正文…", style)
+                                unavailable -> ArticleEndStatus("原站暂时不可用，已保留订阅内容。", style)
                                 (if (useFull) full?.truncated == true else item.truncated) ->
-                                    Small("本篇内容较长，可在更多操作中查看原文。", style.muted)
-                                else -> Small("读完了", style.muted)
+                                    ArticleEndStatus("本篇内容较长，可在更多操作中查看原文。", style)
+                                following == null -> ArticleEndStatus("读完了", style)
                             }
                             if (following != null && next != null) DisableSelection {
-                                Row(Modifier.fillMaxWidth().padding(top = 10.dp)
-                                    .background(style.accent.copy(alpha = .08f), RoundedCornerShape(16.dp))
-                                    .clickable(onClick = next).padding(16.dp),
+                                Row(Modifier.fillMaxWidth().clickable(onClickLabel = "阅读下一篇", onClick = next)
+                                    .padding(vertical = 17.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(if (style.swipeNext && pull <= -threshold) "松开进入下一篇"
                                             else "接下来 · " + following.sourceLabel,
-                                            color = style.accent, fontSize = 14.sp, maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis)
-                                        Text(following.articleLabel, color = style.foreground, fontSize = 17.sp,
-                                            fontWeight = FontWeight.SemiBold, lineHeight = 24.sp, maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis)
+                                            color = style.accent, fontSize = 15.sp, lineHeight = 21.sp,
+                                            fontWeight = FontWeight.Medium)
+                                        Text(following.articleLabel, color = style.foreground, fontSize = style.size.sp,
+                                            fontFamily = style.typeface(), fontWeight = FontWeight.SemiBold,
+                                            lineHeight = (style.size * 1.4f).sp)
                                     }
-                                    Glyph(Mark.NEXT, style.accent, 20.dp, modifier = Modifier.padding(start = 12.dp))
+                                    Glyph(Mark.NEXT, style.muted, 20.dp, modifier = Modifier.padding(start = 12.dp))
                                 }
                             }
                         }
                     }
                 }
             }
-            HorizontalDivider(color = style.muted.copy(alpha = .22f))
-            if (hidden) TextButton({ hidden = false }, Modifier.heightIn(min = 40.dp)) {
+            HorizontalDivider(color = style.muted.copy(alpha = .16f))
+            if (hidden) TextButton({ hidden = false }, Modifier.heightIn(min = 48.dp)) {
                 Text("显示阅读工具", color = style.accent)
-            } else Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp)
+            } else Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
                 .then(if (width < 256.dp) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
-                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ previous?.invoke() }, enabled = previous != null) {
-                    Glyph(Mark.BACK, style.muted.copy(alpha = if (previous == null) .35f else 1f), 19.dp, "上一篇")
-                }
-                if (actions.session.writable) {
-                    IconButton({ actions.toggle(row, SwipeAction.Read) }) {
-                        Glyph(if (item.unread) Mark.DONE else Mark.EYE, style.accent, 23.dp,
-                            if (item.unread) "标为已读" else "标为未读")
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                val sizeToFit = if (width < 256.dp) Modifier else Modifier.weight(1f, fill = false)
+                Row(sizeToFit.background(style.accent.copy(alpha = .065f), RoundedCornerShape(24.dp)),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ previous?.invoke() }, enabled = previous != null) {
+                        Glyph(Mark.BACK, if (previous == null) style.muted.copy(alpha = .4f) else style.foreground,
+                            20.dp, "上一篇")
                     }
-                    IconButton({ actions.toggle(row, SwipeAction.Star) }) {
-                        Icon(if (item.starred) Icons.Filled.Star else Icons.Outlined.Star,
-                            if (item.starred) "取消星标" else "加星标", Modifier.size(25.dp),
-                            if (!item.starred) style.muted else if (style.paper == 2) Apricot else Copper)
+                    ReadingQueueButton(queueIndex, queue.size, style, sizeToFit) { showQueue = true }
+                    IconButton({ next?.invoke() }, enabled = next != null) {
+                        Glyph(Mark.NEXT, if (next == null) style.muted.copy(alpha = .4f) else style.foreground,
+                            20.dp, "下一篇")
                     }
-                } else Small("只读", style.muted)
-                ReadingQueueButton(queueIndex, queue.size, style,
-                    if (width < 256.dp) Modifier else Modifier.weight(1f, fill = false)) { showQueue = true }
-                if (!shareInMenu) IconButton({ launch(true) }) {
-                    Icon(Icons.Filled.Share, "分享文章", Modifier.size(21.dp), style.foreground)
                 }
-                IconButton({ next?.invoke() }, enabled = next != null) {
-                    Glyph(Mark.NEXT, style.muted.copy(alpha = if (next == null) .35f else 1f), 19.dp, "下一篇")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (actions.session.writable) {
+                        IconButton({ actions.toggle(row, SwipeAction.Read) }) {
+                            Glyph(if (item.unread) Mark.DONE else Mark.EYE, style.foreground, 21.dp,
+                                if (item.unread) "标为已读" else "标为未读")
+                        }
+                        IconButton({ actions.toggle(row, SwipeAction.Star) }) {
+                            Icon(if (item.starred) Icons.Filled.Star else Icons.Outlined.Star,
+                                if (item.starred) "取消星标" else "加星标", Modifier.size(23.dp),
+                                if (!item.starred) style.foreground else if (style.paper == 2) Apricot else Copper)
+                        }
+                    } else Text("只读", color = style.muted, fontSize = 14.sp)
+                    if (!shareInMenu) IconButton({ launch(true) }) {
+                        Icon(Icons.Filled.Share, "分享文章", Modifier.size(20.dp), style.foreground)
+                    }
                 }
             }
         }
@@ -457,23 +458,72 @@ internal fun ReaderArticle(
         }, dismissButton = { TextButton({ clear = false }) { Text("取消") } })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArticleHeading(row: Story, style: ReadingStyle, session: ReaderSession, author: String, full: Boolean) {
+    val titleSize = style.size + 8
+    Text(if (style.titleUppercase) row.articleLabel.uppercase() else row.articleLabel,
+        Modifier.fillMaxWidth().testTag("rss-reading-title").semantics { heading() },
+        color = style.foreground, fontSize = titleSize.sp, lineHeight = (titleSize * 1.32f).sp,
+        fontFamily = style.typeface(), textAlign = articleAlignment(style.titleAlign),
+        fontWeight = if (style.titleBold) FontWeight.Bold else FontWeight.Normal)
+    val alignment = when (style.titleAlign) {
+        1 -> Alignment.End
+        2 -> Alignment.CenterHorizontally
+        else -> Alignment.Start
+    }
+    val source = row.sourceLabel
+    FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, alignment),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (style.showIcon) ReaderSourceIcon(source, row, session, style, 21.dp)
+            Text(source, color = style.accent, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (author.isNotBlank() && author.trim() != source.trim()) {
+            Text(author, color = style.muted, fontSize = 15.sp, lineHeight = 21.sp)
+        }
+        if (row.entry.published > 0) Text(minuteTime(row.entry.published),
+            color = style.muted, fontSize = 15.sp, lineHeight = 21.sp)
+        if (full) Text("全文", color = style.accent, fontSize = 15.sp, lineHeight = 21.sp)
+        row.marker?.let { mark ->
+            Text(mark.label, fontSize = 15.sp, lineHeight = 21.sp,
+                color = Color(if (style.paper == 2) mark.dark else mark.light))
+        }
+    }
+}
+
+@Composable
+private fun ArticleEndStatus(message: String, style: ReadingStyle) {
+    Text(message, Modifier.padding(top = 14.dp), color = style.muted, fontSize = 14.sp, lineHeight = 21.sp)
+}
+
+// Keep each summary paragraph in its original lazy item for search, speech and saved positions.
+private fun Modifier.summaryPanel(style: ReadingStyle, first: Boolean, last: Boolean): Modifier {
+    val shape = RoundedCornerShape(topEnd = if (first) 12.dp else 0.dp, bottomEnd = if (last) 12.dp else 0.dp)
+    return clip(shape).background(style.accent.copy(alpha = .06f)).drawBehind {
+        val rail = 2.dp.toPx()
+        val x = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - rail
+        drawRect(style.accent.copy(alpha = .6f), Offset(x, 0f), Size(rail, size.height))
+    }
+}
+
 @Composable
 private fun SummaryHeader(ai: Boolean, style: ReadingStyle, expanded: Boolean, toggle: () -> Unit) {
-    val corners = if (expanded) 0.dp else 16.dp
     val title = if (ai) "AI 摘要" else "来源摘要"
     Row(Modifier.fillMaxWidth().padding(bottom = if (expanded) 0.dp else 18.dp)
-        .background(style.accent.copy(alpha = .075f), RoundedCornerShape(16.dp, 16.dp, corners, corners))
+        .summaryPanel(style, first = true, last = !expanded)
         .testTag("rss-article-summary").semantics { stateDescription = if (expanded) "已展开" else "已收起" }
         .clickable(onClickLabel = if (expanded) "收起摘要" else "展开摘要", onClick = toggle)
-        .heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Glyph(Mark.NOTE, style.accent, 18.dp)
         Text(title, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 22.sp, color = style.accent,
-            fontWeight = FontWeight.Bold)
+            fontWeight = FontWeight.SemiBold)
         Glyph(if (expanded) Mark.DOWN else Mark.NEXT, style.accent, 16.dp)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReaderGuide(
     blocks: List<ReaderBlock>, percent: Int, style: ReadingStyle, jump: (Int) -> Unit,
@@ -486,28 +536,49 @@ private fun ReaderGuide(
     LibrarySheet("目录与查找", close, "当前进度 " + percent + "%") {
         val keyboard = LocalSoftwareKeyboardController.current
         val focus = LocalFocusManager.current
-        fun navigate(index: Int) {
+        fun dismissKeyboard() {
             keyboard?.hide()
             focus.clearFocus()
+        }
+        fun navigate(index: Int) {
+            dismissKeyboard()
             jump(index)
         }
-        OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().testTag("rss-article-find"), singleLine = true,
-            placeholder = { Text("查找正文") }, leadingIcon = { Glyph(Mark.SEARCH, Tide, 20.dp) },
-            shape = RoundedCornerShape(19.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().testTag("rss-article-find"), singleLine = true,
+            placeholder = { Text("查找正文") }, leadingIcon = { Glyph(Mark.SEARCH, Tide, 19.dp) },
+            trailingIcon = if (query.isEmpty()) null else ({
+                IconButton({ query = "" }) { Glyph(Mark.CLOSE, Quiet, 17.dp, "清空查找") }
+            }),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { dismissKeyboard() }),
+            shape = RoundedCornerShape(20.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Paper, unfocusedContainerColor = Paper,
+                focusedTextColor = Navy, unfocusedTextColor = Navy, cursorColor = Tide,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            ))
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton({ navigate(0) }) { Text("回到开头") }
             TextButton(toggleFocus) { Text(if (style.focusWords) "关闭单词加粗" else "加粗单词前半段") }
         }
-        if (matches.isEmpty()) Notice(if (query.isBlank()) "本篇没有小标题，可以输入文字定位段落。" else "本篇没有匹配的段落。")
-        else LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("rss-guide-list")) {
-            items(matches) { (index, line) ->
-                Row(Modifier.fillMaxWidth().clickable { navigate(index + 1) }.padding(vertical = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Small((index + 1).toString(), Tide)
-                    Strong(line, 16, Print, Modifier.weight(1f), lines = 3)
-                    Glyph(Mark.NEXT, Quiet, 16.dp)
+        if (matches.isEmpty()) {
+            Text(if (query.isBlank()) "暂无小标题" else "没有匹配的段落",
+                Modifier.fillMaxWidth().padding(vertical = 24.dp), color = Quiet,
+                textAlign = TextAlign.Center, fontSize = 16.sp)
+        } else {
+            val results = rememberLazyListState()
+            LaunchedEffect(query) { results.requestScrollToItem(0) }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("rss-guide-list"), state = results) {
+                items(matches) { (index, line) ->
+                    Row(Modifier.fillMaxWidth().clickable { navigate(index + 1) }.padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text((index + 1).toString(), color = Tide, fontSize = 14.sp, lineHeight = 20.sp)
+                        Text(line, Modifier.weight(1f), color = Navy, fontSize = 16.sp, lineHeight = 24.sp,
+                            fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Glyph(Mark.NEXT, Quiet, 16.dp)
+                    }
+                    HorizontalDivider(color = Line)
                 }
-                HorizontalDivider(color = Line)
             }
         }
     }
