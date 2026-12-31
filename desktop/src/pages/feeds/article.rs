@@ -3,12 +3,33 @@ use crate::desktop_ui::{art, Scene};
 use egui::{Align, Layout, Pos2, Rect, Sense};
 use std::collections::HashMap;
 
+mod interaction;
 mod rows;
 mod tree;
 mod workspace;
+use interaction::Shortcut;
+
+const MIN_LIST: f32 = 282.;
+const MIN_READER: f32 = 442.;
 
 pub(super) fn can_split(size: Vec2) -> bool {
-    size.x >= 724.
+    size.x >= MIN_LIST + MIN_READER
+}
+
+// Window choices and the browse cursor live only in this account's open view.
+// Previewing a row must never mutate Library::last or construct a Reader.
+#[derive(Default)]
+pub(super) struct View {
+    source_width: Option<f32>,
+    stream_width: Option<f32>,
+    split: bool,
+    cursor: interaction::Cursor,
+}
+
+impl View {
+    pub(super) fn reset_cursor(&mut self) {
+        self.cursor = interaction::Cursor::default();
+    }
 }
 
 const MIN_WIDTH: f32 = 380.;
@@ -208,6 +229,26 @@ impl Reader {
         self.queue.get(i.checked_add_signed(offset)?).cloned()
     }
 
+    fn progress_line(&self, ui: &mut Ui) {
+        let (bar, hit) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.), Sense::hover());
+        ui.painter()
+            .rect_filled(bar, 2, ui.visuals().faint_bg_color);
+        let distance = self.extent - self.fold.height;
+        if distance > 0. {
+            let position = self.fold.visible(self.extent * self.fraction);
+            let progress = (position / distance).clamp(0., 1.);
+            let filled =
+                Rect::from_min_size(bar.min, Vec2::new(bar.width() * progress, bar.height()));
+            ui.painter().rect_filled(filled, 2, accent(ui));
+            let label = format!("阅读进度 {:.0}%", progress * 100.);
+            hit.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &label)
+            });
+            hit.on_hover_text(label);
+        }
+    }
+
     fn search(&mut self, ui: &mut Ui) {
         let Some(q) = self.find.as_mut() else {
             return;
@@ -243,7 +284,11 @@ impl Reader {
                     self.anchor = Some(hits[(current.unwrap_or(0) + hits.len() - 1) % hits.len()]);
                     self.goto = true;
                 }
-                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let enter = input.lost_focus()
+                    && ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter)
+                            && !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
+                    });
                 if enter {
                     input.request_focus();
                 }
@@ -662,6 +707,12 @@ impl Feeds {
 
     pub(super) fn leave_article(&mut self) {
         if let Some(reader) = self.reader.take() {
+            let index = reader
+                .queue
+                .iter()
+                .position(|k| *k == reader.id)
+                .unwrap_or(0);
+            self.view.cursor.select(&reader.id, index, true);
             if let Some(row) = self.data.row_mut(&reader.id) {
                 row.progress = reader.fraction;
                 self.dirty = true;
@@ -760,18 +811,54 @@ impl Feeds {
         }
     }
 
+    pub(super) fn reader_back(&mut self) {
+        if let Some(reader) = self.reader.as_mut() {
+            if reader.back() {
+                return;
+            }
+            if self.hide_queue && self.view.split {
+                self.hide_queue = false;
+                reader.reveal_current = true;
+                return;
+            }
+        }
+        self.leave_article();
+    }
+
+    pub(super) fn reset_stream(&mut self) {
+        self.leave_article();
+        self.view.reset_cursor();
+        self.shown = 40;
+    }
+
+    pub(super) fn filtered(&self) -> bool {
+        self.filter != Filter::All
+            || !self.from.is_empty()
+            || !self.group.is_empty()
+            || !self.query.is_empty()
+            || !self.nav_query.is_empty()
+    }
+
+    pub(super) fn clear_filters(&mut self) {
+        self.reset_stream();
+        self.filter = Filter::All;
+        self.from.clear();
+        self.group.clear();
+        self.query.clear();
+        self.nav_query.clear();
+    }
+
     // Source selection is a view operation. Keep the progress and cancel
     // in-flight article work before rebuilding a different reading queue.
     fn select_scope(&mut self, group: &str, source: &str) {
         if self.group != group || self.from != source {
-            self.leave_article();
+            self.reset_stream();
             self.group = group.to_owned();
             self.from = source.to_owned();
-            self.shown = 40;
         }
     }
 
-    fn article_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>, can_show_queue: bool) {
+    fn article_ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>, shortcut: Shortcut) {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -784,7 +871,17 @@ impl Feeds {
         };
         let source = self.data.sources.iter().find(|s| s.id == row.source);
         let mut close = false;
-        let mut jump = None;
+        let mut jump = if let Shortcut::Jump(step) = shortcut {
+            r.next(step)
+        } else {
+            None
+        };
+        let position = r
+            .queue
+            .iter()
+            .position(|key| *key == r.id)
+            .map_or(0, |i| i + 1);
+        let counter = format!("{} / {}", position, r.queue.len());
         let mut mark = None;
         let mut request_body = false;
         let mut request_full = false;
@@ -794,15 +891,25 @@ impl Feeds {
             ui.spacing_mut().interact_size.y = 28.;
             ui.spacing_mut().button_padding = egui::vec2(7., 4.);
             ui.spacing_mut().item_spacing = egui::vec2(5., 4.);
-            close = ui.button("‹  返回").clicked();
-            if can_show_queue && ui.selectable_label(!self.hide_queue, "阅读列表").clicked() {
+            close = ui.button("‹  返回").on_hover_text("返回文章列表").clicked();
+            let toggle = if self.hide_queue {
+                "显示列表"
+            } else {
+                "专注"
+            };
+            if self.view.split
+                && ui
+                    .selectable_label(self.hide_queue, toggle)
+                    .on_hover_text("收起或恢复阅读列表")
+                    .clicked()
+            {
                 self.hide_queue = !self.hide_queue;
                 r.reveal_current = !self.hide_queue;
             }
             if r.task.is_none() {
                 r.speech.toolbar(ui, &r.body.lines, r.visible_line, preview);
             }
-            if ui.available_size_before_wrap().x < 188. {
+            if ui.available_size_before_wrap().x < 170. + counter.len() as f32 * 7. {
                 ui.end_row();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -868,22 +975,15 @@ impl Feeds {
                 if describe(next, "下一篇  ·  Alt + ↓").clicked() {
                     jump = r.next(1);
                 }
+                ui.label(RichText::new(&counter).size(13.5).strong())
+                    .on_hover_text("当前篇目 / 队列总数");
                 let previous = ui.add_enabled(r.next(-1).is_some(), egui::Button::new("↑"));
                 if describe(previous, "上一篇  ·  Alt + ↑").clicked() {
                     jump = r.next(-1);
                 }
             });
         });
-        if !ui.ctx().wants_keyboard_input()
-            && !ui.ctx().memory(|m| m.any_popup_open())
-            && r.focus.is_none()
-        {
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown)) {
-                jump = r.next(1);
-            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp)) {
-                jump = r.next(-1);
-            }
-        }
+        r.progress_line(ui);
         r.speech.feedback(ui);
         if request_full {
             r.speech.stop();
@@ -893,12 +993,11 @@ impl Feeds {
             r.speech.stop();
             r.load(ui.ctx(), row, cache, false);
         }
-        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+        if shortcut == Shortcut::Find {
             r.find.get_or_insert_with(String::new);
             r.focus_find = true;
         }
         r.search(ui);
-        ui.add_space(5.);
         if !r.status.is_empty() {
             ui.weak(&r.status);
         }
@@ -947,7 +1046,13 @@ impl Feeds {
                 if let Some(seek) = r.seek {
                     scroll = scroll.vertical_scroll_offset(r.fold.visible(seek * r.extent));
                 }
+                let page = ui.available_height().max(1.) * 0.86;
                 scroll.show(ui, |ui| {
+                    if let Shortcut::Turn(direction) = shortcut {
+                        if !r.goto && speaking_jump.is_none() {
+                            ui.scroll_with_delta(egui::vec2(0., -page * f32::from(direction)));
+                        }
+                    }
                     let document_top = ui.max_rect().top();
                     ui.set_width((w - 38.).max(100.));
                     ui.vertical_centered(|ui| {

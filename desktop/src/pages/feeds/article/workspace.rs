@@ -4,35 +4,30 @@ use super::*;
 use egui::{vec2, UiBuilder};
 
 #[derive(Clone, Copy)]
-struct Columns {
-    sources: f32,
-    stream: f32,
-    reader: bool,
+enum Divider {
+    Sources,
+    List,
 }
 
-fn columns(size: Vec2, reading: bool, focus: bool) -> Columns {
-    if reading && (focus || !can_split(size)) {
-        return Columns {
-            sources: 0.,
-            stream: 0.,
-            reader: true,
+impl Divider {
+    // Constrain the effective widths, keeping the requested widths intact
+    // so restoring a maximized window also restores the user's layout.
+    fn width(self, available: f32, requested: Option<f32>) -> f32 {
+        let (default, min, max) = match self {
+            Self::Sources => (
+                (available * 0.185).clamp(178., 246.),
+                178.,
+                (available - MIN_LIST - MIN_READER).min(344.),
+            ),
+            Self::List => (
+                (available * 0.365).clamp(MIN_LIST, 414.),
+                MIN_LIST,
+                (available - MIN_READER).min(620.),
+            ),
         };
-    }
-    let sources = if size.x >= 952. {
-        (size.x * 0.185).clamp(178., 246.).round()
-    } else {
-        0.
-    };
-    let reader = can_split(size);
-    let stream = if reader {
-        ((size.x - sources) * 0.365).clamp(282., 414.).round()
-    } else {
-        size.x
-    };
-    Columns {
-        sources,
-        stream,
-        reader,
+        requested
+            .unwrap_or(default.round())
+            .clamp(min, max.max(min))
     }
 }
 
@@ -50,14 +45,72 @@ fn pane(ui: &mut Ui, id: &str, area: Rect) -> Ui {
     child
 }
 
-fn take_column(ui: &Ui, area: &mut Rect, width: f32) -> Rect {
-    let mut column = *area;
-    column.max.x = column.min.x + width;
-    area.min.x = column.right();
-    ui.painter().line_segment(
-        [column.right_top(), column.right_bottom()],
-        ui.visuals().window_stroke,
+fn take_column(ui: &Ui, area: &mut Rect, divider: Divider, preference: &mut Option<f32>) -> Rect {
+    let name = match divider {
+        Divider::Sources => "订阅源宽度",
+        Divider::List => "文章列表宽度",
+    };
+    let initial = divider.width(area.width(), *preference);
+    let grip = Rect::from_center_size(
+        area.left_center() + vec2(initial, 0.),
+        vec2(10., area.height()),
     );
+    let hit = ui
+        .interact(
+            grip,
+            ui.id().with(("rss.divider", name)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text(format!("{name} · 拖动调整，双击复位"));
+    hit.widget_info(|| egui::WidgetInfo::slider(hit.enabled(), f64::from(initial), name));
+    if hit.double_clicked() {
+        *preference = None;
+    } else if hit.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        if let Some(pos) = hit.interact_pointer_pos() {
+            *preference = Some(divider.width(area.width(), Some((pos.x - area.left()).round())));
+        }
+    } else if hit.has_focus()
+        && !ui
+            .ctx()
+            .memory(|m| m.any_popup_open() || m.top_modal_layer().is_some())
+    {
+        // Keep repeated adjustments on the divider. Tab still moves focus on.
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                hit.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let pressed = |key| {
+            ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, key))
+        };
+        if pressed(egui::Key::Home) {
+            *preference = None;
+        } else if pressed(egui::Key::ArrowLeft) {
+            *preference = Some(divider.width(area.width(), Some(initial - 12.)));
+        } else if pressed(egui::Key::ArrowRight) {
+            *preference = Some(divider.width(area.width(), Some(initial + 12.)));
+        }
+    }
+    let mut column = *area;
+    column.max.x = column.min.x + divider.width(area.width(), *preference);
+    area.min.x = column.right();
+    let active = hit.hovered() || hit.dragged() || hit.has_focus();
+    let stroke = if active {
+        ui.visuals().selection.stroke
+    } else {
+        ui.visuals().window_stroke
+    };
+    ui.painter()
+        .line_segment([column.right_top(), column.right_bottom()], stroke);
+    let grip = Rect::from_center_size(column.right_center(), vec2(3., 30.));
+    ui.painter()
+        .rect_filled(grip, 2, if active { accent(ui) } else { stroke.color });
     column
 }
 
@@ -75,11 +128,14 @@ impl Feeds {
             return;
         }
         let size = ui.available_size();
-        let layout = columns(size, self.reader.is_some(), self.hide_queue);
+        self.view.split = can_split(size);
+        let show_stream = self.reader.is_none() || self.view.split && !self.hide_queue;
+        let show_sources = show_stream && size.x >= 952.;
+        let shortcut = interaction::shortcut(ui, self.reader.as_ref());
         let (mut area, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect_filled(area, 10, ui.visuals().window_fill);
-        if layout.sources > 0. {
-            let tree = take_column(ui, &mut area, layout.sources);
+        if show_sources {
+            let tree = take_column(ui, &mut area, Divider::Sources, &mut self.view.source_width);
             ui.painter()
                 .rect_filled(tree.shrink(1.), 9, ui.visuals().faint_bg_color);
             self.source_nav(&mut pane(ui, "rss.sources", tree));
@@ -88,27 +144,28 @@ impl Feeds {
             }
         }
         let mut indices = Vec::new();
-        if layout.stream > 0. {
-            let list = if layout.reader {
-                take_column(ui, &mut area, layout.stream)
+        if show_stream {
+            let list = if self.view.split {
+                take_column(ui, &mut area, Divider::List, &mut self.view.stream_width)
             } else {
                 area
             };
             let mut stream = pane(ui, "rss.stream", list);
-            indices = self.article_list(&mut stream, cx, layout.sources > 0.);
+            indices = self.article_list(&mut stream, cx, show_sources, shortcut);
         }
-        if layout.reader && self.panel == Panel::Articles {
+        if (self.view.split || !show_stream) && self.panel == Panel::Articles {
             let mut reader = pane(ui, "rss.reader", area);
             if self.reader.is_some() {
-                self.article_ui(&mut reader, cx, can_split(size));
+                self.article_ui(&mut reader, cx, shortcut);
             } else {
                 self.preview_article(&mut reader, cx.store, &indices);
             }
         }
     }
 
-    fn filters(&mut self, ui: &mut Ui, has_tree: bool) {
+    fn filters(&mut self, ui: &mut Ui, has_tree: bool, shortcut: Shortcut) {
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
             if !has_tree {
                 let source = self.data.sources.iter().find(|s| s.id == self.from);
                 let name = source.map(display_name).unwrap_or(&self.group);
@@ -137,8 +194,21 @@ impl Feeds {
                     .selectable_value(&mut self.filter, filter, label)
                     .changed()
                 {
-                    self.leave_article();
-                    self.shown = 40;
+                    self.reset_stream();
+                }
+            }
+            if self.filtered() {
+                let label = if ui.available_size_before_wrap().x >= 68. {
+                    "清除筛选"
+                } else {
+                    "清除"
+                };
+                if ui
+                    .link(label)
+                    .on_hover_text("清除本页搜索、来源、分组和状态筛选")
+                    .clicked()
+                {
+                    self.clear_filters();
                 }
             }
         });
@@ -154,14 +224,11 @@ impl Feeds {
                 )
             })
             .inner;
-        if self.reader.is_none()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
-        {
+        if self.reader.is_none() && shortcut == Shortcut::Find {
             field.request_focus();
         }
         if field.changed() {
-            self.leave_article();
-            self.shown = 40;
+            self.reset_stream();
         }
     }
 
@@ -205,19 +272,51 @@ impl Feeds {
         }
     }
 
-    fn article_list(&mut self, ui: &mut Ui, cx: &mut Context<'_>, has_tree: bool) -> Vec<usize> {
-        self.filters(ui, has_tree);
+    fn article_list(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Context<'_>,
+        has_tree: bool,
+        shortcut: Shortcut,
+    ) -> Vec<usize> {
+        self.filters(ui, has_tree, shortcut);
+        if self.panel != Panel::Articles {
+            return vec![];
+        }
         let indices = self.stream_indices(cx.query);
         let reading = self.reader.is_some();
         let current = self
             .reader
             .as_ref()
             .and_then(|r| r.queue.iter().position(|k| k == &r.id));
+        let preview = if reading {
+            None
+        } else {
+            self.view.cursor.position(&self.data, &indices).map(|i| {
+                let slot = if let Shortcut::Preview(step) = shortcut {
+                    i.saturating_add_signed(step).min(indices.len() - 1)
+                } else {
+                    i
+                };
+                let row = &self.data.entries[indices[slot]];
+                self.view
+                    .cursor
+                    .select(&row.key, slot, matches!(shortcut, Shortcut::Preview(_)));
+                slot
+            })
+        };
         let mut resume = None;
         let mut review = false;
         ui.horizontal_wrapped(|ui| {
-            if let Some(i) = current {
-                ui.weak(format!("阅读列表  {} / {}", i + 1, indices.len()));
+            if let Some(reader) = self.reader.as_mut() {
+                if ui
+                    .link("定位当前")
+                    .on_hover_text("滚动到正在阅读的文章")
+                    .clicked()
+                {
+                    reader.reveal_current = true;
+                }
+                ui.weak(format!("共 {} 篇", indices.len()));
             } else {
                 let unread = indices
                     .iter()
@@ -259,12 +358,21 @@ impl Feeds {
                 cx.query,
             ))
             .auto_shrink([false, false]);
-        if let (Some(r), Some(i)) = (&mut self.reader, current) {
-            self.shown = self.shown.max(i + 1);
-            if std::mem::take(&mut r.reveal_current) {
-                let top = i as f32 * (height + ui.spacing().item_spacing.y);
-                scroll =
-                    scroll.vertical_scroll_offset((top - ui.available_height() * 0.32).max(0.));
+        if let Some(i) = current.or(preview) {
+            self.shown = self.shown.max((i / 40 + 1) * 40);
+            let reveal = if let Some(r) = &mut self.reader {
+                std::mem::take(&mut r.reveal_current)
+            } else {
+                std::mem::take(&mut self.view.cursor.reveal)
+            };
+            if reveal {
+                let offset = self.view.cursor.reveal_row(
+                    i,
+                    height,
+                    ui.spacing().item_spacing.y,
+                    ui.available_height(),
+                );
+                scroll = scroll.vertical_scroll_offset(offset);
             }
         }
         let visible = if reading {
@@ -280,7 +388,9 @@ impl Feeds {
         };
         let remote_more = !reading && !cursor.is_empty() && self.jobs.is_none();
         let mut more = false;
-        let mut intent = None;
+        let mut intent = preview
+            .filter(|_| shortcut == Shortcut::Open)
+            .map(|i| (indices[i], rows::Intent::Read));
         let sources: HashMap<_, _> = self.data.sources.iter().map(|s| (&s.id, s)).collect();
         let pics = if self.data.prefs.images && !cx.store.is_preview() {
             self.cache.as_ref()
@@ -296,7 +406,7 @@ impl Feeds {
             }
         }
         let count = visible + usize::from(local_more || remote_more);
-        scroll.show_rows(ui, height, count, |ui, range| {
+        let output = scroll.show_rows(ui, height, count, |ui, range| {
             for i in range {
                 if i == visible {
                     if local_more {
@@ -324,7 +434,13 @@ impl Feeds {
                         row,
                         source,
                         summaries,
-                        current == Some(i),
+                        if current == Some(i) {
+                            rows::State::Reading
+                        } else if preview == Some(i) {
+                            rows::State::Preview
+                        } else {
+                            rows::State::Idle
+                        },
                     )
                 });
                 if let Some(choice) = action.inner {
@@ -332,6 +448,7 @@ impl Feeds {
                 }
             }
         });
+        self.view.cursor.offset = output.state.offset.y;
         if more {
             self.refresh(ui.ctx(), cx.store, true, self.filter == Filter::Stars);
         }
@@ -340,7 +457,7 @@ impl Feeds {
             let key = e.key.clone();
             match choice {
                 rows::Intent::Read if self.reader.as_ref().is_none_or(|r| r.id != key) => {
-                    self.open_from_list(ui, cx.store, &indices, &key, false);
+                    self.open_from_list(ui, cx.store, &indices, &key, shortcut == Shortcut::Open);
                 }
                 rows::Intent::Read => {}
                 rows::Intent::Source => {
@@ -355,17 +472,12 @@ impl Feeds {
     }
 
     fn preview_article(&mut self, ui: &mut Ui, store: &mut Store, indices: &[usize]) {
-        let Some(&first) = indices.first() else {
+        let Some(slot) = self.view.cursor.position(&self.data, indices) else {
             return;
         };
         // Excerpts are already local. Do not fetch, start audio, mark read or
         // replace the resume position until the reader chooses an article.
-        let index = indices
-            .iter()
-            .copied()
-            .find(|&i| self.data.entries[i].key == self.data.last)
-            .unwrap_or(first);
-        let entry = &self.data.entries[index];
+        let entry = &self.data.entries[indices[slot]];
         let resume = entry.key == self.data.last;
         let source = self.data.sources.iter().find(|s| s.id == entry.source);
         let mut open = false;
@@ -375,6 +487,17 @@ impl Feeds {
             .show(ui, |ui| {
                 egui::Frame::new().inner_margin(22).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("预览  ·  {} / {}", slot + 1, indices.len()))
+                                .strong()
+                                .color(accent(ui)),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.weak("J / K 切换")
+                                .on_hover_text("上下键也可选择，按 Enter 阅读");
+                        });
+                    });
                     ui.add_space(18.);
                     byline(ui, entry, source);
                     ui.add_space(10.);
@@ -407,6 +530,7 @@ impl Feeds {
                             "开始阅读"
                         },
                     )
+                    .on_hover_text("按 Enter 打开文章")
                     .clicked();
                 });
             });
@@ -414,5 +538,109 @@ impl Feeds {
             let key = entry.key.clone();
             self.open_from_list(ui, store, indices, &key, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+
+    #[test]
+    fn dragging_never_squeezes_the_reader_or_forgets_a_wide_layout() {
+        let requested = Some(580.);
+        for available in [724., 800., 952., 1200., 1920.] {
+            let tree = if available >= 952. {
+                Divider::Sources.width(available, Some(350.))
+            } else {
+                0.
+            };
+            let list = Divider::List.width(available - tree, requested);
+            assert!(list >= MIN_LIST);
+            assert!(available - tree - list >= MIN_READER);
+            assert!(tree <= 344.);
+        }
+        assert_eq!(Divider::List.width(724., requested), MIN_LIST);
+        assert_eq!(Divider::List.width(1500., requested), 580.);
+        assert_eq!(Divider::List.width(1500., None), 414.);
+    }
+
+    #[test]
+    fn keyboard_preview_stays_local_and_enter_opens_only_outside_search() {
+        let ctx = egui::Context::default();
+        let mut store = Store::memory();
+        let mut feeds = Feeds::default();
+        feeds.initialize(&mut store).unwrap();
+        let scope = &feeds.accounts.current;
+        let source = Source::local(scope, "https://example.org/rss", "Example", "");
+        let body = Body::default()
+            .cache(feeds.cache.as_ref().unwrap(), &Cancel::default())
+            .unwrap();
+        for id in ["a", "b", "c"] {
+            feeds.data.entries.push(Entry {
+                key: state::article_key(scope, id),
+                id: id.into(),
+                title: id.into(),
+                source: source.id.clone(),
+                body: body.clone(),
+                ..Default::default()
+            });
+        }
+        feeds.data.sources.push(source);
+        feeds.data.prefs.supplement = false;
+        feeds.data.prefs.images = false;
+        feeds.data.prefs.mark = true;
+        feeds.filter = Filter::Unread;
+        let frame = |feeds: &mut Feeds, store: &mut Store, key, modifiers| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                focused: true,
+                modifiers,
+                events: [true, false]
+                    .map(|pressed| Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .to_vec(),
+                ..Default::default()
+            };
+            let mut cx = Context {
+                store,
+                query: "",
+                navigate: None,
+                notice: None,
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| feeds.ui(ui, &mut cx));
+            });
+        };
+        frame(&mut feeds, &mut store, Key::J, Modifiers::NONE);
+        assert_eq!(feeds.view.cursor.slot, 1);
+        frame(&mut feeds, &mut store, Key::F, Modifiers::COMMAND);
+        frame(&mut feeds, &mut store, Key::Enter, Modifiers::NONE);
+        assert!(feeds.reader.is_none());
+        assert!(feeds.data.last.is_empty());
+        assert_eq!(feeds.data.unread(), 3);
+        assert!(store.pending().is_empty());
+        frame(&mut feeds, &mut store, Key::Enter, Modifiers::NONE);
+        assert_eq!(feeds.reader.as_ref().unwrap().id, feeds.data.entries[1].key);
+        assert_eq!(feeds.data.unread(), 2);
+        feeds.hide_queue = true;
+        assert!(feeds.back());
+        assert!(feeds.reader.is_some() && !feeds.hide_queue);
+        assert!(feeds.back());
+        assert!(feeds.reader.is_none());
+        let list = matching(&feeds, "");
+        assert_eq!(list, [0, 2]);
+        assert_eq!(feeds.view.cursor.position(&feeds.data, &list), Some(1));
+        feeds.nav_query = "example".into();
+        feeds.query = "a".into();
+        feeds.workspace_query = "shared".into();
+        assert!(feeds.back());
+        assert!(!feeds.filtered());
+        assert_eq!(feeds.workspace_query, "shared");
     }
 }

@@ -126,6 +126,7 @@ pub struct Feeds {
     source_filter: String,
     nav_query: String,
     collapsed_groups: BTreeSet<String>,
+    view: article::View,
     hide_queue: bool,
     source_group: String,
     preview: Vec<Source>,
@@ -396,10 +397,8 @@ impl Feeds {
         }
     }
     pub fn back(&mut self) -> bool {
-        if let Some(r) = self.reader.as_mut() {
-            if !r.back() {
-                self.leave_article();
-            }
+        if self.reader.is_some() {
+            self.reader_back();
         } else if self.pending.take().is_some()
             || self.edit.take().is_some()
             || self.remove.take().is_some()
@@ -413,9 +412,8 @@ impl Feeds {
         } else if self.panel != Panel::Articles {
             self.connect = Connect::default();
             self.panel = Panel::Articles;
-        } else if !self.from.is_empty() || !self.group.is_empty() {
-            self.from.clear();
-            self.group.clear();
+        } else if self.filtered() {
+            self.clear_filters();
         } else {
             return false;
         }
@@ -596,9 +594,8 @@ impl Feeds {
             return;
         }
         if self.workspace_query != cx.query {
-            self.leave_article();
+            self.reset_stream();
             self.workspace_query = cx.query.to_owned();
-            self.shown = 40;
         }
         if self.jobs.is_some() {
             ui.horizontal_wrapped(|ui| {
