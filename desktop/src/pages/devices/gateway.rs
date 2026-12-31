@@ -19,14 +19,14 @@ const SCOPED_UNSUPPORTED: &str =
     "服务器不支持按设备选择只读范围，请先更新服务器；不会降级为全量授权";
 const SCOPED_MISMATCH: &str = "服务器返回的授权范围与所选不一致，未保存连接";
 pub(super) const GRANTS: [(&str, &str); 9] = [
-    ("monitor", "设备监控"),
-    ("usage", "AI 用量"),
+    ("monitor", "设备负载"),
+    ("usage", "AI 额度"),
     ("unread", "RSS 未读"),
-    ("netease", "网易云歌单"),
+    ("netease", "网易云读取"),
     ("details", "设备资源与趋势"),
     ("flow", "主机今日与累计流量"),
-    ("processes", "进程占用"),
-    ("ops", "巡检与备份"),
+    ("processes", "按需读取进程占用"),
+    ("ops", "巡检与备份记录"),
     ("nas", "NAS 线路与容器"),
 ];
 
@@ -47,7 +47,7 @@ pub(super) fn checked_grants(mut selected: Vec<String>) -> Result<Vec<String>> {
         return Err("请选择支持的只读范围（节点管理暂不支持）");
     }
     if selected.iter().any(|g| requires_monitor(g)) && !selected.iter().any(|g| g == "monitor") {
-        return Err("资源、流量和进程占用需要同时勾选设备监控");
+        return Err("查看资源、流量或进程占用时，请同时勾选「设备负载」");
     }
     selected.sort();
     Ok(selected)

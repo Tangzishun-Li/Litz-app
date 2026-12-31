@@ -101,12 +101,30 @@ fn invalid_pair_defaults_never_preselect_a_subset_or_book_only() {
 }
 
 #[test]
+fn manual_pairing_uses_the_phone_permission_titles() {
+    assert_eq!(
+        GRANTS,
+        [
+            ("monitor", "设备负载"),
+            ("usage", "AI 额度"),
+            ("unread", "RSS 未读"),
+            ("netease", "网易云读取"),
+            ("details", "设备资源与趋势"),
+            ("flow", "主机今日与累计流量"),
+            ("processes", "按需读取进程占用"),
+            ("ops", "巡检与备份记录"),
+            ("nas", "NAS 线路与容器"),
+        ]
+    );
+}
+
+#[test]
 fn user_can_reduce_or_clear_only_the_offered_scopes_and_cancel() {
     let (keys, report) = suggested_pairing();
     let mut form = Form::replacement(&keys, Some(&report));
     let ctx = ui_context();
     let click = click_form(&ctx);
-    click(&mut form, "设备监控");
+    click(&mut form, "设备负载");
     assert_eq!(form.grants, ["netease"]);
     for width in [330., 660., 1008.] {
         layout(&ctx, width, |ui| assert!(form.ui(ui).is_none()));
@@ -129,7 +147,7 @@ fn user_can_reduce_or_clear_only_the_offered_scopes_and_cancel() {
     click(&mut form, "核对地址");
     assert_eq!(
         form.confirm.as_ref().unwrap().grant_labels(),
-        "设备监控、网易云歌单、设备资源与趋势"
+        "设备负载、网易云读取、设备资源与趋势"
     );
     assert!(!form.can_submit());
     let mut devices = Devices {

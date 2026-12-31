@@ -630,7 +630,7 @@ impl Form {
                 let mut checked = self.grants.iter().any(|g| g == key);
                 if ui
                     .add_enabled(enabled, egui::Checkbox::new(&mut checked, label))
-                    .on_disabled_hover_text("请先勾选设备监控")
+                    .on_disabled_hover_text("请先勾选「设备负载」")
                     .changed()
                 {
                     if checked {
