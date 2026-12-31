@@ -34,12 +34,14 @@ internal fun ReadingQueueButton(
             stateDescription = "第 ${position + 1} 篇，共 $total 篇"
         }
         .clickable(role = Role.Button, onClick = show), contentAlignment = Alignment.Center) {
-        val required = with(LocalDensity.current) { (10 * count.length).sp.toDp() } + 24.dp
-        if (maxWidth < required) Glyph(Mark.GRID, style.accent, 20.dp)
-        else Row(Modifier.background(style.accent.copy(alpha = .09f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(count, color = style.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Glyph(Mark.DOWN, style.accent, 12.dp)
+        val countWidth = with(LocalDensity.current) { (10 * count.length).sp.toDp() }
+        val showChevron = maxWidth >= countWidth + 22.dp
+        if (maxWidth < countWidth + 6.dp) Glyph(Mark.GRID, style.accent, 20.dp)
+        else Row(Modifier.padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(count, color = style.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+            if (showChevron) Glyph(Mark.DOWN, style.accent, 13.dp)
         }
     }
 }
@@ -50,33 +52,39 @@ internal fun ReadingQueueSheet(
 ) {
     LibrarySheet("阅读列表", close, "${position + 1} / ${queue.size}") {
         val list = rememberLazyListState(initialFirstVisibleItemIndex = position)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("rss-queue"), state = list) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("rss-queue"), state = list,
+            contentPadding = PaddingValues(bottom = 18.dp)) {
             itemsIndexed(queue, key = { _, story -> story.entry.id }) { index, story ->
                 val current = index == position
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(if (current) SoftSea else Panel)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(if (current) Tide.copy(alpha = .075f) else Panel)
                     .testTag("rss-queue-row").semantics { selected = current }
                     .clickable(onClickLabel = if (current) "继续阅读" else "阅读此篇") { select(story.entry.id) }
-                    .padding(horizontal = 12.dp, vertical = 13.dp),
+                    .padding(horizontal = 10.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text((index + 1).toString(), Modifier.widthIn(min = 24.dp),
-                        color = if (current) Tide else Quiet, fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            if (current) Text("在读", color = Tide, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            if (story.entry.unread) Box(Modifier.size(7.dp).background(Tide, CircleShape)
-                                .semantics { contentDescription = "未读" })
-                            Text(story.sourceLabel, Modifier.weight(1f), color = if (current) Tide else Quiet,
-                                fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (story.entry.starred) Icon(Icons.Filled.Star, "已加星标", Modifier.size(17.dp), Copper)
-                        }
+                    Column(Modifier.widthIn(min = 24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text((index + 1).toString(), color = if (current) Tide else Quiet, fontSize = 15.sp,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            lineHeight = 24.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        if (story.entry.unread) Box(Modifier.size(7.dp).background(Tide, CircleShape)
+                            .semantics { contentDescription = "未读" })
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(story.articleLabel, color = Navy, fontSize = 17.sp, lineHeight = 24.sp,
                             fontWeight = if (current || story.entry.unread) FontWeight.SemiBold else FontWeight.Normal)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            if (current) Text("在读", color = Tide, fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp, lineHeight = 20.sp)
+                            Text(story.sourceLabel, Modifier.weight(1f), color = Quiet,
+                                fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (story.entry.starred) Icon(Icons.Filled.Star, "已加星标", Modifier.size(17.dp), Copper)
+                        }
                     }
                 }
-                if (!current && index + 1 != position) HorizontalDivider(Modifier.padding(start = 48.dp), color = Line)
+                if (!current && index + 1 != position && index < queue.lastIndex)
+                    HorizontalDivider(Modifier.padding(start = 46.dp), color = Line)
             }
         }
     }

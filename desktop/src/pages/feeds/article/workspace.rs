@@ -32,10 +32,11 @@ impl Divider {
 }
 
 fn pane(ui: &mut Ui, id: &str, area: Rect) -> Ui {
+    let inset = (area.width() * 0.035).clamp(9., 14.);
     let mut child = ui.new_child(
         UiBuilder::new()
             .id_salt(id)
-            .max_rect(area.shrink2(vec2(9., 8.)))
+            .max_rect(area.shrink2(vec2(inset, 11.)))
             .layout(Layout::top_down(Align::Min)),
     );
     child.shrink_clip_rect(area);
@@ -137,8 +138,11 @@ impl Feeds {
         ui.painter().rect_filled(area, 10, ui.visuals().window_fill);
         if show_sources {
             let tree = take_column(ui, &mut area, Divider::Sources, &mut self.view.source_width);
-            ui.painter()
-                .rect_filled(tree.shrink(1.), 9, ui.visuals().faint_bg_color);
+            let tint = ui
+                .visuals()
+                .window_fill
+                .lerp_to_gamma(ui.visuals().faint_bg_color, 0.56);
+            ui.painter().rect_filled(tree.shrink(1.), 9, tint);
             self.source_nav(&mut pane(ui, "rss.sources", tree));
             if self.panel != Panel::Articles {
                 return;
@@ -166,6 +170,7 @@ impl Feeds {
 
     fn filters(&mut self, ui: &mut Ui, has_tree: bool, shortcut: Shortcut) {
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 30.;
             ui.spacing_mut().item_spacing.x = 4.;
             if !has_tree {
                 let source = self.data.sources.iter().find(|s| s.id == self.from);
@@ -481,60 +486,57 @@ impl Feeds {
         let entry = &self.data.entries[indices[slot]];
         let resume = entry.key == self.data.last;
         let source = self.data.sources.iter().find(|s| s.id == entry.source);
+        let prefs = &self.data.prefs;
+        let w = ui.available_width();
+        let (column, width) = column_widths(prefs, w);
         let mut open = false;
-        crate::scroll::vertical()
-            .id_salt(("rss.preview", &entry.key))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Frame::new().inner_margin(22).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("预览  ·  {} / {}", slot + 1, indices.len()))
-                                .strong()
-                                .color(accent(ui)),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.weak("J / K 切换")
-                                .on_hover_text("上下键也可选择，按 Enter 阅读");
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.);
+            ui.add_space(7.);
+            ui.label(RichText::new("预览").strong().color(accent(ui)));
+            ui.weak(format!("{} / {}", slot + 1, indices.len()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.weak("J / K 切换")
+                    .on_hover_text("上下键也可选择，按 Enter 阅读");
+            });
+        });
+        let (bar, _) = ui.allocate_exact_size(vec2(w, 3.), Sense::hover());
+        ui.painter().line_segment(
+            [bar.left_center(), bar.right_center()],
+            ui.visuals().window_stroke,
+        );
+        surface(ui).fill(ui.visuals().window_fill).show(ui, |ui| {
+            crate::scroll::vertical()
+                .id_salt(("rss.preview", &entry.key))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(column);
+                    ui.vertical_centered(|ui| {
+                        ui.set_width(width);
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            open = headline(ui, entry, source, prefs, true);
+                            if prefs.summaries && !entry.summary.is_empty() {
+                                ui.add(
+                                    egui::Label::new(paragraph(&entry.summary, prefs))
+                                        .wrap()
+                                        .selectable(true),
+                                );
+                                ui.add_space(18.);
+                            }
+                            open |= action(
+                                ui,
+                                if resume {
+                                    "继续阅读"
+                                } else {
+                                    "开始阅读"
+                                },
+                            )
+                            .on_hover_text("按 Enter 打开文章")
+                            .clicked();
                         });
                     });
-                    ui.add_space(18.);
-                    byline(ui, entry, source);
-                    ui.add_space(10.);
-                    open = ui
-                        .add(
-                            egui::Label::new(RichText::new(&entry.title).size(26.).strong())
-                                .wrap()
-                                .sense(Sense::click()),
-                        )
-                        .on_hover_text("阅读文章")
-                        .clicked();
-                    if self.data.prefs.summaries && !entry.summary.is_empty() {
-                        ui.add_space(12.);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&entry.summary)
-                                    .size(17.)
-                                    .line_height(Some(28.)),
-                            )
-                            .wrap()
-                            .selectable(true),
-                        );
-                    }
-                    ui.add_space(18.);
-                    open |= action(
-                        ui,
-                        if resume {
-                            "继续阅读"
-                        } else {
-                            "开始阅读"
-                        },
-                    )
-                    .on_hover_text("按 Enter 打开文章")
-                    .clicked();
                 });
-            });
+        });
         if open {
             let key = entry.key.clone();
             self.open_from_list(ui, store, indices, &key, true);

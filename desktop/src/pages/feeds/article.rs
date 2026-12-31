@@ -1,3 +1,4 @@
+use super::toolbar::Icon;
 use super::*;
 use crate::desktop_ui::{art, Scene};
 use egui::{Align, Layout, Pos2, Rect, Sense};
@@ -42,6 +43,13 @@ fn article_width(prefs: &state::Preferences, available: f32) -> f32 {
     } else {
         prefs.width.clamp(MIN_WIDTH, MAX_WIDTH).min(available)
     }
+}
+
+fn column_widths(prefs: &state::Preferences, pane: f32) -> (f32, f32) {
+    // Leave room for the surface margins and scrollbar, then center the text
+    // between equal gutters in both preview and reading mode.
+    let column = (pane - 38.).max(100.);
+    (column, article_width(prefs, column - 26.))
 }
 
 pub(super) fn type_controls(ui: &mut Ui, prefs: &mut state::Preferences) -> bool {
@@ -486,13 +494,17 @@ fn source_summary(body: &Body) -> Option<SourceSummary> {
         .then_some(SourceSummary { heading, end })
 }
 
-impl Reader {
-    fn paragraph_text(&self, prefs: &state::Preferences, index: usize) -> RichText {
-        RichText::new(&self.body.lines[index])
-            .size(prefs.font)
-            .line_height(Some(prefs.font * prefs.spacing))
-    }
+fn paragraph(text: &str, prefs: &state::Preferences) -> RichText {
+    RichText::new(text)
+        .size(prefs.font)
+        .line_height(Some(prefs.font * prefs.spacing))
+}
 
+fn paragraph_gap(prefs: &state::Preferences) -> f32 {
+    (prefs.font * 0.42).clamp(6., 13.)
+}
+
+impl Reader {
     // A resize while folded invalidates the measured height. Lay out only
     // text geometry in a separate child, without painting hidden paragraphs
     // or adding invisible targets to the selection and accessibility trees.
@@ -510,7 +522,7 @@ impl Reader {
                 .layout(Layout::top_down(Align::Min)),
         );
         for i in 1..end {
-            let text = egui::WidgetText::from(self.paragraph_text(prefs, i));
+            let text = egui::WidgetText::from(paragraph(&self.body.lines[i], prefs));
             let galley = text.into_galley(
                 &probe,
                 Some(egui::TextWrapMode::Wrap),
@@ -518,7 +530,7 @@ impl Reader {
                 egui::TextStyle::Body,
             );
             probe.allocate_space(galley.size());
-            probe.add_space(6.);
+            probe.add_space(paragraph_gap(prefs));
         }
         (probe.min_rect().bottom() - start).max(0.)
     }
@@ -532,7 +544,7 @@ impl Reader {
         speaking_jump: Option<usize>,
         first: &mut Option<usize>,
     ) {
-        let mut text = self.paragraph_text(prefs, index);
+        let mut text = paragraph(&self.body.lines[index], prefs);
         if heading {
             text = text.strong();
         }
@@ -546,7 +558,7 @@ impl Reader {
         if self.goto && self.anchor == Some(index) || speaking_jump == Some(index) {
             response.scroll_to_me(Some(Align::Center));
         }
-        ui.add_space(6.);
+        ui.add_space(paragraph_gap(prefs));
     }
 
     fn summary_ui(
@@ -634,9 +646,36 @@ fn describe(response: egui::Response, label: &str) -> egui::Response {
     response.on_hover_text(label)
 }
 
-fn byline(ui: &mut Ui, row: &Entry, source: Option<&Source>) {
+// The preview and the opened article share the same title, measure and byline.
+// Only the preview title acts as an open button. The full title is selectable.
+fn headline(
+    ui: &mut Ui,
+    row: &Entry,
+    source: Option<&Source>,
+    prefs: &state::Preferences,
+    preview: bool,
+) -> bool {
+    let size = prefs.font + if ui.available_width() < 480. { 7. } else { 10. };
+    ui.add_space(12.);
+    let title = egui::Label::new(
+        RichText::new(&row.title)
+            .size(size)
+            .line_height(Some(size * 1.3))
+            .strong(),
+    )
+    .wrap();
+    let open = if preview {
+        ui.add(title.sense(Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("阅读文章")
+            .clicked()
+    } else {
+        ui.add(title.selectable(true));
+        false
+    };
+    ui.add_space(7.);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.;
+        ui.spacing_mut().item_spacing = egui::vec2(12., 3.);
         ui.add(
             egui::Label::new(
                 RichText::new(source.map_or("RSS", display_name))
@@ -647,12 +686,21 @@ fn byline(ui: &mut Ui, row: &Entry, source: Option<&Source>) {
             .wrap(),
         );
         if row.date > 0 {
-            ui.label(RichText::new(time_label(row.date)).size(14.).weak());
+            ui.label(
+                RichText::new(time_label(row.date))
+                    .size(14.)
+                    .color(rows::muted(ui)),
+            );
         }
         if !row.author.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&row.author).size(14.).weak()).wrap());
+            ui.add(
+                egui::Label::new(RichText::new(&row.author).size(14.).color(rows::muted(ui)))
+                    .wrap(),
+            );
         }
     });
+    ui.add_space(19.);
+    open
 }
 
 fn matching(feeds: &Feeds, q: &str) -> Vec<usize> {
@@ -916,9 +964,7 @@ impl Feeds {
         let prefs = &mut self.data.prefs;
         let preview = cx.store.is_preview();
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 28.;
-            ui.spacing_mut().button_padding = egui::vec2(7., 4.);
-            ui.spacing_mut().item_spacing = egui::vec2(5., 4.);
+            toolbar::flat(ui);
             close = ui.button("‹  返回").on_hover_text("返回文章列表").clicked();
             let toggle = if self.hide_queue {
                 "显示列表"
@@ -937,7 +983,7 @@ impl Feeds {
             if r.task.is_none() {
                 r.speech.toolbar(ui, &r.body.lines, r.visible_line, preview);
             }
-            if ui.available_size_before_wrap().x < 170. + counter.len() as f32 * 7. {
+            if ui.available_size_before_wrap().x < 178. + counter.len() as f32 * 7. {
                 ui.end_row();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -990,23 +1036,29 @@ impl Feeds {
                     self.dirty |= type_controls(ui, prefs);
                 });
                 describe(type_menu.response, "字号、行距与正文宽度");
-                let star = ui.button(if row.starred { "★" } else { "☆" });
                 let hint = if row.starred {
                     "移除星标"
                 } else {
                     "添加星标"
                 };
-                if describe(star, hint).clicked() {
+                if toolbar::icon(ui, Icon::Star(row.starred), hint, true).clicked() {
                     mark = Some(Flag::Star);
                 }
-                let next = ui.add_enabled(r.next(1).is_some(), egui::Button::new("↓"));
-                if describe(next, "下一篇  ·  Alt + ↓").clicked() {
+                if toolbar::icon(ui, Icon::Next, "下一篇  ·  Alt + ↓", r.next(1).is_some())
+                    .clicked()
+                {
                     jump = r.next(1);
                 }
                 ui.label(RichText::new(&counter).size(13.5).strong())
                     .on_hover_text("当前篇目 / 队列总数");
-                let previous = ui.add_enabled(r.next(-1).is_some(), egui::Button::new("↑"));
-                if describe(previous, "上一篇  ·  Alt + ↑").clicked() {
+                if toolbar::icon(
+                    ui,
+                    Icon::Previous,
+                    "上一篇  ·  Alt + ↑",
+                    r.next(-1).is_some(),
+                )
+                .clicked()
+                {
                     jump = r.next(-1);
                 }
             });
@@ -1051,8 +1103,7 @@ impl Feeds {
         }
         let mut first = None;
         let speaking_jump = r.speech.jump();
-        let w = ui.available_width();
-        let width = article_width(prefs, w - 64.);
+        let (column, width) = column_widths(prefs, ui.available_width());
         // Reflow changes the document height. Keep the existing reading fraction
         // through the layout pass, without overriding a search or speech jump.
         let layout = [width, prefs.font, prefs.spacing];
@@ -1082,21 +1133,11 @@ impl Feeds {
                         }
                     }
                     let document_top = ui.max_rect().top();
-                    ui.set_width((w - 38.).max(100.));
+                    ui.set_width(column);
                     ui.vertical_centered(|ui| {
                         ui.set_width(width);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.add_space(8.);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&row.title).size(prefs.font + 9.).strong(),
-                                )
-                                .wrap()
-                                .selectable(true),
-                            );
-                            ui.add_space(5.);
-                            byline(ui, row, source);
-                            ui.add_space(16.);
+                            headline(ui, row, source, prefs, false);
                             if let Some(section) = summary {
                                 fold = r.summary_ui(
                                     ui,
@@ -1185,7 +1226,11 @@ impl Feeds {
                                 ui.weak("文章较长，在更多菜单中可查看原文。");
                             }
                             if r.body.lines.is_empty() && r.body.pictures.is_empty() {
-                                ui.label(&row.summary);
+                                ui.add(
+                                    egui::Label::new(paragraph(&row.summary, prefs))
+                                        .wrap()
+                                        .selectable(true),
+                                );
                             }
                             ui.add_space(18.);
                             if let Some(next) = r

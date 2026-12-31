@@ -20,22 +20,44 @@ import site.litzs.pulse.data.Feed
 import site.litzs.pulse.rss.*
 
 @Composable
+private fun ReaderMenuItem(
+    mark: Mark, label: String, modifier: Modifier = Modifier, detail: String = "",
+    description: String = label, open: () -> Unit,
+) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .semantics { contentDescription = description }.clickable(onClick = open)
+        .heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Glyph(mark, Quiet, 20.dp)
+        Text(label, Modifier.weight(1f), color = Navy, fontSize = 16.sp, lineHeight = 23.sp)
+        if (detail.isNotBlank()) Text(detail, Modifier.weight(.75f, fill = false),
+            color = Quiet, fontSize = 14.sp, maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 internal fun ReaderMenu(
-    name: String, unread: Int, actions: ReaderActions, profile: () -> Unit, close: () -> Unit,
+    name: String, unread: Int, totals: String, actions: ReaderActions, oldest: Boolean?, close: () -> Unit,
+    sync: () -> Unit, reminders: () -> Unit, sort: () -> Unit, profile: () -> Unit,
     settings: () -> Unit, accounts: () -> Unit, history: () -> Unit, outbox: () -> Unit, mark: () -> Unit,
 ) {
-    LibrarySheet("阅读选项", close) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
-            Shortcut(Mark.SETTINGS, "阅读偏好", tint = Tide, fill = SoftSea, click = settings)
-            Shortcut(Mark.EDIT, "个人资料", click = profile)
-            Shortcut(Mark.DEVICE, "阅读账号", name, click = accounts)
-            Shortcut(Mark.HEART, "偏好记录", tint = Plum, fill = SoftPlum, click = history)
-            if (actions.session.writable && !actions.session.localOnly) {
-                Shortcut(Mark.CLOCK, "待同步标记", tint = Copper, fill = SoftOrange, click = outbox)
-            }
-            if (actions.session.writable) {
-                if (unread > 0) Shortcut(Mark.DONE, "将当前列表标为已读", unread.toString() + " 篇未读",
-                    Tide, SoftSea, click = mark)
+    LibrarySheet("阅读选项", close, totals) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            if (actions.updating == null) ReaderMenuItem(Mark.REFRESH, "同步文章", open = sync)
+            else ReaderMenuItem(Mark.CLOSE, "取消同步", open = sync)
+            ReaderMenuItem(Mark.CLOCK, "自动刷新与频道提醒", Modifier.testTag("rss-refresh-alerts"), open = reminders)
+            if (oldest != null) ReaderMenuItem(Mark.SORT, "文章排序", detail = if (oldest) "最早优先" else "最新优先",
+                description = if (oldest) "最早优先，切换为最新优先" else "最新优先，切换为最早优先", open = sort)
+            HorizontalDivider(Modifier.padding(vertical = 5.dp), color = Line)
+            ReaderMenuItem(Mark.SETTINGS, "阅读偏好", open = settings)
+            ReaderMenuItem(Mark.HEART, "偏好记录", open = history)
+            ReaderMenuItem(Mark.EDIT, "个人资料", open = profile)
+            ReaderMenuItem(Mark.DEVICE, "阅读账号", detail = name, open = accounts)
+            if (actions.session.writable && (!actions.session.localOnly || unread > 0)) {
+                HorizontalDivider(Modifier.padding(vertical = 5.dp), color = Line)
+                if (!actions.session.localOnly) ReaderMenuItem(Mark.CLOCK, "待同步标记", open = outbox)
+                if (unread > 0) ReaderMenuItem(Mark.DONE, "将当前列表标为已读", detail = "$unread 篇未读", open = mark)
             }
         }
     }

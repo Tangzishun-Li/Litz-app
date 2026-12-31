@@ -3,7 +3,7 @@
 use super::*;
 use egui::{vec2, Align2, FontId, Response, StrokeKind, WidgetInfo, WidgetType};
 
-fn muted(ui: &Ui) -> Color32 {
+pub(super) fn muted(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(169, 194, 206)
     } else {
@@ -40,13 +40,20 @@ fn target(ui: &Ui, rect: Rect, id: &str, label: &str, selected: Option<bool>) ->
         Some(value) => WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), value, label),
         None => WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label),
     });
-    if hit.hovered() || hit.has_focus() {
+    // Hover must not obscure the reading stripe or turn a preview into an open row.
+    if (hit.hovered() || hit.has_focus()) && selected != Some(true) {
+        let fill = if selected.is_some() {
+            ui.visuals()
+                .window_fill
+                .lerp_to_gamma(ui.visuals().window_stroke.color, 0.4)
+        } else {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        };
+        ui.painter().rect_filled(rect, 6, fill);
+    }
+    if hit.has_focus() {
         ui.painter()
-            .rect_filled(rect, 5, ui.visuals().widgets.hovered.weak_bg_fill);
-        if hit.has_focus() {
-            ui.painter()
-                .rect_stroke(rect, 5, ui.visuals().selection.stroke, StrokeKind::Inside);
-        }
+            .rect_stroke(rect, 5, ui.visuals().selection.stroke, StrokeKind::Inside);
     }
     hit
 }
@@ -72,7 +79,7 @@ pub(super) enum Nav {
     Toggle,
 }
 
-pub(super) const TREE_HEIGHT: f32 = 32.;
+pub(super) const TREE_HEIGHT: f32 = 34.;
 
 pub(super) fn tree(
     ui: &mut Ui,
@@ -171,9 +178,9 @@ pub(super) enum State {
 
 pub(super) fn height(summaries: bool) -> f32 {
     if summaries {
-        98.
+        104.
     } else {
-        80.
+        84.
     }
 }
 
@@ -203,7 +210,7 @@ pub(super) fn article(
     let secondary = muted(ui);
     let selected = state != State::Idle;
     selection(ui, rect, state == State::Reading);
-    let mut top = rect.shrink2(vec2(6., 2.));
+    let mut top = rect.shrink2(vec2(7., 4.));
     top.max.y = top.top() + 26.;
     let mut main = rect;
     main.min.y = top.bottom();
@@ -225,18 +232,7 @@ pub(super) fn article(
     {
         result = Some(Intent::Mark(Flag::Star));
     }
-    let gold = if ui.visuals().dark_mode {
-        Color32::from_rgb(252, 201, 99)
-    } else {
-        Color32::from_rgb(156, 95, 10)
-    };
-    ui.painter().text(
-        star.center(),
-        Align2::CENTER_CENTER,
-        if row.starred { "★" } else { "☆" },
-        FontId::proportional(18.),
-        if row.starred { gold } else { secondary },
-    );
+    toolbar::star(ui, star.center(), row.starred, secondary);
     let hint = if row.read {
         "标为未读"
     } else {
@@ -278,7 +274,7 @@ pub(super) fn article(
     top.min.x = icon.right() + 6.;
     text(ui, top, name, 13., 1, secondary);
 
-    let mut copy = main.shrink2(vec2(9., 4.));
+    let mut copy = main.shrink2(vec2(10., 4.));
     if cache.is_some() && !row.thumbnail.is_empty() {
         let size = preview_size(copy.width()).unwrap_or(vec2(62., 54.));
         let size = size * (copy.height() / size.y).min(1.);
@@ -287,29 +283,40 @@ pub(super) fn article(
         copy.max.x = cover.left() - 8.;
     }
     let mut title = copy;
-    title.max.y = (title.top() + 41.).min(copy.bottom());
+    title.max.y = (title.top() + 43.).min(copy.bottom());
     let title_ink = if row.read && !selected {
         secondary
     } else {
         ink
     };
-    let used = text(ui, title, &row.title, 16.5, 2, title_ink);
+    let used = text(ui, title, &row.title, 17., 2, title_ink);
     if summaries && !row.summary.is_empty() {
         let mut excerpt = copy;
-        excerpt.min.y += used.min(title.height()) + 2.;
+        excerpt.min.y += used.min(title.height()) + 3.;
         let lines = if excerpt.height() >= 34. { 2 } else { 1 };
-        text(ui, excerpt, &row.summary, 13.5, lines, secondary);
+        text(ui, excerpt, &row.summary, 14., lines, secondary);
     }
     if state == State::Preview {
-        ui.painter()
-            .rect_stroke(rect, 6, ui.visuals().selection.stroke, StrokeKind::Inside);
+        let outline = accent(ui).lerp_to_gamma(ui.visuals().window_fill, 0.22);
+        ui.painter().rect_stroke(
+            rect,
+            6,
+            egui::Stroke::new(1.25, outline),
+            StrokeKind::Inside,
+        );
     } else if !selected {
         ui.painter().line_segment(
             [
                 rect.left_bottom() + vec2(8., 0.),
                 rect.right_bottom() - vec2(8., 0.),
             ],
-            ui.visuals().window_stroke,
+            egui::Stroke::new(
+                1.,
+                ui.visuals()
+                    .window_stroke
+                    .color
+                    .lerp_to_gamma(ui.visuals().window_fill, 0.42),
+            ),
         );
     }
     result
