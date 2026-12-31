@@ -284,22 +284,26 @@ private fun ReaderAccountScreen(
         }
     }
     val enabled = busy == null
-    val hasAccountList = editing && (gateway || vault.direct.isNotEmpty())
-    fun stepBack() {
-        if (committing) return
-        if (!hasAccountList) return back()
-        busy?.cancel()
-        address = ""
-        user = ""
-        password = ""
-        message = ""
-        editing = false
+    fun canReturnToList() = editing && (gateway || vault.direct.isNotEmpty())
+    val stepBack: () -> Unit = {
+        when {
+            committing -> Unit
+            !canReturnToList() -> back()
+            else -> {
+                busy?.cancel()
+                address = ""
+                user = ""
+                password = ""
+                message = ""
+                editing = false
+            }
+        }
     }
-    val editorBack = rememberLocalReturn(hasAccountList || committing, commit = ::stepBack)
+    val editorBack = rememberLocalReturn(canReturnToList() || committing, commit = stepBack)
     Column(Modifier.widthIn(max = 600.dp).fillMaxSize().localReturn(editorBack).verticalScroll(rememberScrollState())
         .padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Tool(Mark.BACK, if (hasAccountList) "返回账号列表" else "返回订阅", click = ::stepBack)
+            Tool(Mark.BACK, if (canReturnToList()) "返回账号列表" else "返回订阅", click = stepBack)
             Strong("阅读账号", 24, Navy)
         }
         if (locked) Notice("无法解锁本机阅读凭据，原记录已保留。请解锁设备后重新打开。", true)
