@@ -18,7 +18,7 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [收藏夹](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**Android [5.4.2](docs/releases/5.4.2.md)**　统一网易云收藏，按原刊展示 GitHub 仓库，按账号设置用量目标。底栏、账号设置和桌面小组件也有更新。从 5.4.1 升级时，在 **设置 → 应用更新 → 检查更新** 查找正式版，或用同签名的 `Litz-5.4.2.apk` 覆盖安装。请保留原应用和资料，先核对[备份范围](docs/privacy.md)。通用 ZIP 不含本机账本或收藏夹加密档案。查看[配套服务与升级范围](docs/releases/5.4.2.md#配套服务)。
+**Android [5.4.3](docs/releases/5.4.3.md)**　RSS 文章和摘要更便于连续阅读，从订阅设置逐层返回。音乐支持悬浮桌面歌词，长句换行后进度沿文字接续。在账号设置中可扫码连接桌面设备。从 5.4.2 升级时，在 **设置 → 应用更新 → 检查更新** 查找正式版，或用同签名的 `Litz-5.4.3.apk` 覆盖安装。请保留原应用和资料，先核对[备份范围](docs/privacy.md)。通用 ZIP 不含本机账本或收藏夹加密档案。查看[配套服务与升级范围](docs/releases/5.4.3.md#配套服务)。
 
 **蜜蜂记账**　手机和电脑可以分别管理多本账、查看日历收支、设置预算和周期记账。按需开启[跨端加密流水同步](docs/beecount.md#跨端加密流水同步)。从桌面单账本升级后，首次保存会改用多账本格式。只支持单账本的旧版无法读取，请先看[升级与回滚](desktop/docs/ledger.md#升级与回滚)。
 
@@ -26,7 +26,7 @@
 
 **这台电脑能看什么？**　新版服务支持逐台设备选择同步内容和只读权限。原绑定保留原范围。切换账号时，本机待同步的更改会留在原账号下。旧版手机歌曲标记保留，不会自动写回网易云。
 
-**桌面预览版 5.4.2-preview.1**　[海岸工作台](desktop/docs/workspace.md)随窗口宽度切换布局，支持键盘搜索和跳转。音乐、书房和订阅分栏浏览，备份中心可按主机或业务筛选。Windows x64 包未做发布者签名。Apple 芯片 Mac 需要 macOS 14 或更高版本，使用临时签名，未经公证。[桌面版说明](desktop/README.md) · [更新与校验](docs/contracts/release-manifest.md)
+**桌面预览版 5.4.3-preview.1**　[RSS 阅读](desktop/docs/reading.md)可同时查看来源、文章列表和正文，窄窗口可按层级返回。支持[手机扫码确认设备权限](desktop/docs/devices.md)。Windows x64 包未做发布者签名。Apple 芯片 Mac 需要 macOS 14 或更高版本，使用临时签名，未经公证。[桌面版说明](desktop/README.md) · [更新与校验](docs/contracts/release-manifest.md)
 
 **四款橘猫图标**　默认「搓手手」，另有「捧花」「听音乐」「伸懒腰」。手机在 **设置 → 外观与说明 → 应用图标** 切换；Windows 和 Mac 桌面预览版在 **设置 → 常规 → 外观 → 应用图标** 切换；独立 Mac 菜单栏版在 **设置菜单栏 → 应用图标** 切换。选择仅对当前设备生效，不需要网络或账号；启动底图、通知剪影、快捷方式与程序坞的生效边界见 [5.3.12 发布说明](docs/releases/5.3.12.md)。
 
