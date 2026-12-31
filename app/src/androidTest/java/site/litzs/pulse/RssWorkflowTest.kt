@@ -2548,6 +2548,11 @@ class RssWorkflowTest {
         assertTrue(actions.isEmpty())
     }
 
+    private fun closeSourcePanel() {
+        ui.onNode(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).performClick()
+        ui.waitForIdle()
+    }
+
     @Test fun sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch() {
         val owner = "a".repeat(64)
         val fixture = Pairing("https://test.invalid/pulse", "device-signature", "")
@@ -2606,7 +2611,31 @@ class RssWorkflowTest {
         ui.waitForIdle()
         ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertDoesNotExist()
         ui.onNodeWithContentDescription("返回文章列表").assertDoesNotExist()
+        ui.onNodeWithText("预览文章").assertDoesNotExist()
         assertEquals(listOf(81L), inputs)
+        assertTrue(actions.isEmpty())
+
+        ui.runOnIdle { index.value = index.value.copy(account = owner) }
+        ui.onNodeWithText("预览文章").assertDoesNotExist()
+        listItem("城市来信")
+        tap("城市来信")
+        ui.onNodeWithText("预览文章").performScrollTo().performClick()
+        tap("河岸慢行，听见春天的第一班渡船")
+        ui.onNodeWithContentDescription("返回文章列表").performClick()
+        ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertIsDisplayed()
+        closeSourcePanel()
+        ui.onNode(hasText("城市来信") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        ui.onNodeWithText("预览文章").performScrollTo().performClick()
+        ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertIsDisplayed()
+        ui.runOnIdle { index.value = index.value.copy(cached = true) }
+        ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertDoesNotExist()
+        ui.onNode(hasText("城市来信") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        ui.onNodeWithText("预览文章").assertDoesNotExist()
+        ui.runOnIdle { index.value = index.value.copy(cached = false) }
+        ui.onNodeWithText("预览文章").performScrollTo().assertIsDisplayed()
+        closeSourcePanel()
+        ui.onNodeWithText("城市来信").assertIsDisplayed()
+        assertEquals(listOf(81L, 81L, 81L), inputs)
         assertTrue(actions.isEmpty())
     }
 
@@ -3199,13 +3228,50 @@ class RssWorkflowTest {
             tap("保存 · 每周日 09:00")
             ui.waitUntil(5_000) { SourceSchedule.find(c,81)?.clock?.days == Schedule.SUNDAY }
             assertFalse(checkNotNull(SourceSchedule.find(c,81)).grab)
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().assertIsDisplayed()
+            closeSourcePanel()
+            ui.onNodeWithText("城市来信").assertIsDisplayed()
             listItem("城市来信")
             tap("城市来信")
             ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+            val saved = checkNotNull(SourceSchedule.find(c,81))
+            tap("按间隔")
+            closeSourcePanel()
+            assertEquals(saved, SourceSchedule.find(c,81))
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+            ui.onNodeWithText("保存 · 每周日 09:00").assertIsDisplayed()
             ui.onNodeWithText("移除单源计划，跟随订阅维护").performScrollTo().performClick()
             ui.waitUntil(5_000) { SourceSchedule.find(c,81) == null }
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().assertIsDisplayed()
+            closeSourcePanel()
+            ui.onNodeWithText("城市来信").assertIsDisplayed()
             assertTrue(actions.isEmpty())
         } finally { SourceSchedule.save(c, feed, null, false, false) }
+    }
+
+    @Test fun removedSourceDoesNotReopenTheOldPlanWhenItsIdReturns() {
+        val before = index.value
+        val saved = SourceSchedule.find(c,81)
+        open()
+        listItem("城市来信")
+        tap("城市来信")
+        ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+        ui.onNodeWithText("单源计划").assertIsDisplayed()
+        tap("定时")
+        tap("每周日")
+        ui.runOnIdle {
+            index.value = before.copy(feeds = before.feeds.map { if (it.id == 81L) it.copy(unread = 3) else it })
+        }
+        ui.onNodeWithText("保存 · 每周日", substring = true).assertIsDisplayed()
+        ui.runOnIdle { index.value = before.copy(feeds = before.feeds.filterNot { it.id == 81L }) }
+        ui.onNodeWithText("单源计划").assertDoesNotExist()
+        ui.onNodeWithText("单源刷新与提醒").assertDoesNotExist()
+        ui.runOnIdle { index.value = before }
+        ui.onNodeWithText("单源计划").assertDoesNotExist()
+        ui.onNodeWithText("单源刷新与提醒").assertDoesNotExist()
+        listItem("城市来信")
+        assertEquals(saved, SourceSchedule.find(c,81))
+        assertTrue(actions.isEmpty())
     }
 
     @Test fun clockAndIntervalJobsAreExclusiveAndManualRemovesBoth() {
