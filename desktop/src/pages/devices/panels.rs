@@ -196,7 +196,7 @@ impl Devices {
                 error(ui, "无法读取本机授权，请检查系统凭据库");
             } else if self.read.is_none() || self.revoked {
                 ui.label("请先连接设备监控");
-                pair = self.work.is_none() && primary(ui, "连接服务器");
+                pair = self.work.is_none() && primary(ui, "连接设备");
             } else if access.is_none() {
                 if self.work.is_some() {
                     ui.spinner();
@@ -207,7 +207,7 @@ impl Devices {
                 }
             } else if access == Some(false) {
                 ui.label(match panel.kind {
-                    Kind::Fleet => "需要「设备监控」和「巡检与备份」授权",
+                    Kind::Fleet => "需要「设备负载」和「巡检与备份记录」授权",
                     Kind::Logan => "需要「NAS 线路与容器」授权",
                 });
                 pair = self.work.is_none() && primary(ui, "更换授权");
@@ -222,9 +222,11 @@ impl Devices {
             self.leave_online();
         }
         if pair {
-            self.form = Some(self.read.as_ref().map_or_else(Form::default, |keys| {
-                Form::replacement(keys, self.report.as_ref())
-            }));
+            self.form = Some(Form::connect(
+                self.read.as_ref(),
+                self.agent.as_ref(),
+                self.report.as_ref(),
+            ));
         }
     }
 }
