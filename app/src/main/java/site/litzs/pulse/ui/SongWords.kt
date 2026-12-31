@@ -19,10 +19,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -256,7 +254,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
         -3 -> line.phonetic
         -4 -> ""
         else -> paired[line.at].orEmpty()
-    }
+    }.takeUnless { it.trim() == line.mainText.trim() }.orEmpty()
     val lines=parsed ?: remember(raw) { LyricTimeline.parse(raw.orEmpty()) }
     val time=(position.toLong()+adjust).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt()
     val active=LyricTimeline.index(lines,time)
@@ -286,7 +284,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
             contentPadding=PaddingValues(top=6.dp,bottom=bottom)) {
             itemsIndexed(lines) { index,line ->
                 val current=index==active
-                val main=if(large && line.translation.isNotEmpty())line.text.substringBefore('\n') else line.text
+                val main=line.mainText
                 val sub=companionLine(line)
                 val size=when { !large->15;sing && focus->32;sing->26;focus->25;else->22 }
                 val ink by animateColorAsState(when {
@@ -301,10 +299,10 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
                     .heightIn(min = if (large) 48.dp else 0.dp)
                     .padding(horizontal=10.dp,vertical=if(focus)12.dp else if(large)10.dp else 6.dp)) {
                     if(current && line.cues.isNotEmpty()) {
-                        HighlightedLine(line,main,time,playing,ink,size,focus)
+                        HighlightedLine(line,lines.getOrNull(index+1)?.at,time,playing,ink,size,focus)
                     } else Text(main,color=ink,fontSize=size.sp,fontWeight=if(current || sing)FontWeight.Bold else FontWeight.Medium,
                         lineHeight=(size+if(focus)12 else 8).sp)
-                    if(sub.isNotBlank() && sub!=main) Text(sub,Modifier.fillMaxWidth().padding(top=5.dp),
+                    if(sub.isNotBlank()) Text(sub,Modifier.fillMaxWidth().padding(top=5.dp),
                         color=if(current)Tide else Quiet.copy(.9f),
                         fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal,
                         fontSize=if(focus)18.sp else if(large)16.sp else 14.sp,
@@ -320,7 +318,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
                 color = Navy, shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(horizontal = 15.dp, vertical = 9.dp)) {
                     Small("定位预览  ·  " + clockText(preview), Apricot, lines = 1)
-                    Strong(target?.text?.substringBefore('\n') ?: "前奏", 16, Color.White, lines = 2)
+                    Strong(target?.mainText ?: "前奏", 16, Color.White, lines = 2)
                     val sub = target?.let(::companionLine)
                     if (!sub.isNullOrBlank()) Small(sub, Cloud, lines = 1)
                 }
@@ -350,7 +348,8 @@ private fun Modifier.fadeLyrics(state:LazyListState)=graphicsLayer {
 /** Only the active line repaints. Measured glyphs and paths are reused until a new cue starts.
  * Rendering stops on pause and never extrapolates a stalled player's clock beyond one sample. */
 @Composable
-private fun HighlightedLine(line:LyricLine,main:String,time:Int,playing:Boolean,ink:Color,size:Int,focus:Boolean) {
+private fun HighlightedLine(line:LyricLine,nextAt:Int?,time:Int,playing:Boolean,ink:Color,size:Int,focus:Boolean) {
+    val main=line.mainText
     val clock=remember(line) { mutableIntStateOf(time) }
     var layout by remember(main,size,focus){mutableStateOf<TextLayoutResult?>(null)}
     LaunchedEffect(line,time,playing) {
@@ -369,8 +368,7 @@ private fun HighlightedLine(line:LyricLine,main:String,time:Int,playing:Boolean,
         if(text==null || text.layoutInput.text.text!=main) return@drawWithCache onDrawWithContent {drawContent()}
         var last=-2
         var complete:Path?=null
-        var current:Path?=null
-        var rtl=false
+        var current:LyricSweep?=null
         onDrawWithContent {
             drawContent()
             val at=clock.intValue
@@ -379,22 +377,18 @@ private fun HighlightedLine(line:LyricLine,main:String,time:Int,playing:Boolean,
             if(cue.from !in main.indices || cue.until !in (cue.from+1)..main.length)return@onDrawWithContent
             if(last!=i) {
                 complete=if(cue.from>0)text.getPathForRange(0,cue.from) else null
-                current=text.getPathForRange(cue.from,cue.until)
-                rtl=text.getBidiRunDirection(cue.from)==ResolvedTextDirection.Rtl
+                current=LyricSweep(text,cue)
                 last=i
             }
             complete?.let {path-> clipPath(path) { drawText(text,Tide) } }
-            current?.let {path->
-                val end=cue.end ?: line.cues.getOrNull(i+1)?.start ?: line.end
-                val bounds=path.getBounds()
+            current?.let {sweep->
+                // An enhanced LRC may omit its closing marker. Use a real boundary only.
+                val end=cue.end ?: line.cues.getOrNull(i+1)?.start ?: line.end ?: nextAt?.takeIf { it > cue.start }
                 val fraction=if(end!=null && end>cue.start)((at-cue.start).toFloat()/(end-cue.start)).coerceIn(0f,1f) else 0f
-                clipPath(path) {
+                clipPath(sweep.whole) {
                     drawText(text,if(fraction==1f)Tide else Copper)
                     if(fraction>0f && fraction<1f) {
-                        val distance=fraction*bounds.width
-                        val left=if(rtl)bounds.right-distance else bounds.left
-                        val right=if(rtl)bounds.right else bounds.left+distance
-                        clipRect(left,bounds.top,right,bounds.bottom) { drawText(text,Tide) }
+                        clipPath(sweep.revealed(fraction)) { drawText(text,Tide) }
                     }
                 }
             }
