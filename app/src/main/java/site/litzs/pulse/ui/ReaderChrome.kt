@@ -25,13 +25,14 @@ import site.litzs.pulse.rss.ViewMode
 internal fun ReaderMasthead(
     title: String, ready: Boolean, embedded: Boolean, back: (() -> Unit)?,
     browse: () -> Unit, search: (() -> Unit)?, menu: () -> Unit,
+    backLabel: String? = null,
 ) {
     // Reserve the space for actions even when a long feed name wraps.
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp)
         .padding(start = if (back == null) 18.dp else 4.dp, end = 6.dp, top = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (back != null) IconButton(back) {
-            Glyph(Mark.BACK, Navy, 21.dp, if (embedded) "返回上页" else "返回订阅维护")
+            Glyph(Mark.BACK, Navy, 21.dp, backLabel ?: if (embedded) "返回上页" else "返回订阅维护")
         }
         BoxWithConstraints(Modifier.weight(1f)) {
             val density = LocalDensity.current

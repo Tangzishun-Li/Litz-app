@@ -89,6 +89,7 @@ private fun ReaderRoute(
         remember(gatewayFactory, binding, connected, index?.account) { gatewayFactory(c, profile, connected ?: index) }
     } else null
     val remote = if (login == null) gateway else remember(login, ticket) { DirectReader.open(c, login, ticket) }
+    var accountsFromInbox by remember(remote) { mutableStateOf(false) }
     val inboxProfile = profile?.takeIf {
         !locked && saved.selected == null && (start == ReaderStart.Inbox || start == ReaderStart.Resume)
     }
@@ -116,23 +117,9 @@ private fun ReaderRoute(
         }
         return
     }
-    if (accounts || remote == null || locked) {
-        val back = {
-            if (accounts && (docked || (!locked && start != ReaderStart.Accounts && (remote != null || inboxProfile != null))))
-                accounts = false else close()
-        }
-        ReaderWindow(back, secure = true) {
-            ReaderAccountScreen(saved, ticket, locked, gateway != null, profile, { connected = it }, back) {
-                if (start == ReaderStart.Accounts) close()
-                else {
-                    vault = it
-                    accounts = false
-                }
-            }
-        }
-        return
-    }
-    key(remote) {
+    // Keep the existing reader below its secure account window. A new binding or login
+    // disposes that session and its navigation before any new account can be displayed.
+    if (remote != null && !locked && (!accounts || accountsFromInbox)) key(remote, saved) {
         val resources = LocalReaderResources.current
         val session = remember(resources) { ReaderSession(c, remote, resources) }
         DisposableEffect(session) {
@@ -146,7 +133,7 @@ private fun ReaderRoute(
         if (start == ReaderStart.Inbox || start == ReaderStart.Resume) {
             val inbox: @Composable () -> Unit = {
                 ReaderInbox(session, login?.user ?: "网关", inboxBack, embedded, start == ReaderStart.Resume,
-                    syncFirst, { syncFirst = false }, { accounts = true }, initialBrief, onBriefOpen,
+                    syncFirst, { syncFirst = false }, { accountsFromInbox = true; accounts = true }, initialBrief, onBriefOpen,
                     initialArticle, onArticleOpen, homeArticle, onHomeArticleOpen)
             }
             if (embedded) Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.TopCenter) {
@@ -166,6 +153,23 @@ private fun ReaderRoute(
                 start == ReaderStart.Sync -> ReaderSyncSettings(actions, close)
                 start == ReaderStart.Cards -> ReaderCardSettings(actions, shelf, close)
                 else -> ReaderPreferences(shelf.style, actions, gestures = start == ReaderStart.Gestures, close = close)
+            }
+        }
+    }
+    if (accounts || remote == null || locked) {
+        val back = {
+            accountsFromInbox = false
+            if (accounts && (docked || (!locked && start != ReaderStart.Accounts && (remote != null || inboxProfile != null))))
+                accounts = false else close()
+        }
+        ReaderWindow(back, secure = true) {
+            ReaderAccountScreen(saved, ticket, locked, gateway != null, profile, { connected = it }, back) {
+                if (start == ReaderStart.Accounts) close()
+                else {
+                    vault = it
+                    accountsFromInbox = false
+                    accounts = false
+                }
             }
         }
     }
@@ -249,6 +253,7 @@ private fun ReaderAccountScreen(
     // Never place credentials in a saved state Bundle.
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf<Job?>(null) }
+    var committing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf<ReaderLogin?>(null) }
     fun save(accounts: suspend () -> ReaderAccounts) {
@@ -256,14 +261,16 @@ private fun ReaderAccountScreen(
         message = ""
         busy = jobs.launch {
             try {
-                val next = withContext(Dispatchers.IO) {
-                    val value = accounts()
-                    currentCoroutineContext().ensureActive()
-                    value.save(c, ticket)
-                    value
+                val next = withContext(Dispatchers.IO) { accounts() }
+                currentCoroutineContext().ensureActive()
+                // Validation can be cancelled. Once credentials are written, the reader must
+                // observe that exact login, even if the account window closes during the write.
+                committing = true
+                withContext(NonCancellable) {
+                    if (next != vault) withContext(Dispatchers.IO) { next.save(c, ticket) }
+                    password = ""
+                    if (RssRequests.reading.active(c, ticket)) changed(next)
                 }
-                password = ""
-                if (RssRequests.reading.active(c, ticket)) changed(next)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: IllegalArgumentException) {
@@ -271,15 +278,28 @@ private fun ReaderAccountScreen(
             } catch (e: Exception) {
                 message = if (e is java.io.IOException) rssMessage(e) else "未能验证或加密保存账号，原配置已保留"
             } finally {
+                committing = false
                 busy = null
             }
         }
     }
     val enabled = busy == null
-    Column(Modifier.widthIn(max = 600.dp).fillMaxSize().verticalScroll(rememberScrollState())
+    val hasAccountList = editing && (gateway || vault.direct.isNotEmpty())
+    fun stepBack() {
+        if (committing) return
+        if (!hasAccountList) return back()
+        busy?.cancel()
+        address = ""
+        user = ""
+        password = ""
+        message = ""
+        editing = false
+    }
+    val editorBack = rememberLocalReturn(hasAccountList || committing, commit = ::stepBack)
+    Column(Modifier.widthIn(max = 600.dp).fillMaxSize().localReturn(editorBack).verticalScroll(rememberScrollState())
         .padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Tool(Mark.BACK, "返回订阅", click = back)
+            Tool(Mark.BACK, if (hasAccountList) "返回账号列表" else "返回订阅", click = ::stepBack)
             Strong("阅读账号", 24, Navy)
         }
         if (locked) Notice("无法解锁本机阅读凭据，原记录已保留。请解锁设备后重新打开。", true)
@@ -383,7 +403,7 @@ private fun ReaderAccountScreen(
         }
         if (!enabled) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton({ busy?.cancel() }) { Text("取消连接") }
+            if (!committing) TextButton({ busy?.cancel() }) { Text("取消连接") }
         }
         if (message.isNotEmpty()) Notice(message, true)
     }

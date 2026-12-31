@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,16 +30,21 @@ private val suggestions = listOf(
     ReaderSource("Hacker News", "https://news.ycombinator.com/rss", "科技社区"),
 )
 
+internal class ReaderDiscoveryState {
+    val list = LazyListState()
+    val segment = mutableIntStateOf(0)
+}
+
 @Composable
 internal fun ReaderDiscovery(
-    shelf: ReaderShelf, actions: ReaderActions, transfer: () -> Unit,
+    shelf: ReaderShelf, actions: ReaderActions, state: ReaderDiscoveryState, transfer: () -> Unit,
     accounts: () -> Unit, brief: () -> Unit, subscribed: () -> Unit,
 ) {
     val session = actions.session
     var platform by remember { mutableStateOf<Platform?>(null) }
     var preset by remember { mutableStateOf<ReaderSource?>(null) }
-    var segment by remember { mutableIntStateOf(0) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var segment by state.segment
+    LazyColumn(Modifier.fillMaxSize(), state = state.list, contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Options(listOf("找订阅", "今日简报"), segment) { segment = it } }
         if (segment == 0) {
             if (session.editable) {

@@ -28,7 +28,7 @@ import site.litzs.pulse.data.Part
 import site.litzs.pulse.rss.*
 
 @Composable
-internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
+internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit, saved: () -> Unit = close) {
     val c = LocalContext.current
     val session = actions.session
     val who = session.account
@@ -184,7 +184,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                         if (edits.isNotEmpty() && chosen.notify && chosen.automatic) withContext(Dispatchers.IO) {
                             ReaderReminders.deliver(c.applicationContext, changedFeeds = edits.keys, account = who)
                         }
-                        close()
+                        saved()
                     } finally {
                         saving = false
                     }
@@ -260,7 +260,7 @@ internal fun ReaderCardSettings(actions: ReaderActions, shelf: ReaderShelf, clos
     }
     var showSync by remember(who) { mutableStateOf(false) }
     if (showSync) {
-        ReaderSyncSettings(actions) { showSync = false }
+        ReaderSyncSettings(actions, close = { showSync = false })
     } else {
         ReaderCardSettingsBody(actions, shelf, draft, close) { showSync = true }
     }

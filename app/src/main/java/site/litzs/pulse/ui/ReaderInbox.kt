@@ -175,6 +175,19 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
 private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mode == ViewMode.Unread,
     starredOnly = mode == ViewMode.Stars, limit = 12)
 
+// Only the current ReaderSession owns these locations. Never persist search text or drafts.
+private data class ReaderLocation(
+    val section: Int, val filter: InboxFilter, val parentScope: InboxFilter?,
+    val sourceAfterSearch: Boolean, val searching: Boolean, val brief: Boolean,
+) {
+    val backLabel get() = when (section) {
+        1 -> "返回我的订阅"
+        2 -> "返回发现"
+        3 -> "返回阅读设置"
+        else -> "返回文章列表"
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderInbox(
@@ -200,7 +213,11 @@ internal fun ReaderInbox(
     var menu by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
-    var section by remember { mutableIntStateOf(0) }
+    var section by remember(session) { mutableIntStateOf(0) }
+    var trail by remember(session) { mutableStateOf<List<ReaderLocation>>(emptyList()) }
+    val directory = remember(session) { ReaderDirectoryState() }
+    val discovery = remember(session) { ReaderDiscoveryState() }
+    val settingsList = remember(session) { LazyListState() }
     var profile by remember { mutableStateOf(false) }
     var transfer by remember { mutableStateOf(false) }
     var syncSettings by remember { mutableStateOf(false) }
@@ -287,6 +304,39 @@ internal fun ReaderInbox(
         parentScope = null
         filter = InboxFilter(oldest = oldestFirst(ViewMode.All))
     }
+    fun push(next: Int) {
+        cancelBriefLoad()
+        focus.clearFocus()
+        if (next == 1) directory.editing = null
+        trail = trail + ReaderLocation(section, filter, parentScope, sourceAfterSearch, searching, brief)
+        section = next
+    }
+    fun restore(index: Int) {
+        val previous = trail[index]
+        cancelBriefLoad()
+        focus.clearFocus()
+        // A shortcut can skip the directory altogether. Do not reopen a discarded editor
+        // the next time this tab is visited.
+        if (trail.drop(index + 1).any { it.section == 1 }) directory.editing = null
+        section = previous.section
+        filter = previous.filter
+        parentScope = previous.parentScope
+        sourceAfterSearch = previous.sourceAfterSearch
+        searching = previous.searching
+        brief = previous.brief
+        trail = trail.take(index)
+    }
+    fun selectTab(next: Int) {
+        if (section == next) return
+        // Revisit a tab without growing a cycle. Links inside a page still push a child.
+        val index = trail.indexOfLast { it.section == next }
+        if (index >= 0) restore(index) else push(next)
+    }
+    fun showFeed(feed: Long) {
+        push(0)
+        reset()
+        filter = filter.copy(source = feed)
+    }
     fun narrowTo(feed: Long) {
         cancelBriefLoad()
         focus.clearFocus()
@@ -310,18 +360,28 @@ internal fun ReaderInbox(
             return
         }
         when {
-            section != 0 -> section = 0
+            section != 0 -> restore(trail.lastIndex)
+            brief && trail.lastOrNull()?.section == 2 -> restore(trail.lastIndex)
             brief -> brief = false
             scoped && sourceAfterSearch -> leaveScope()
             searching -> closeSearch()
+            trail.isNotEmpty() -> restore(trail.lastIndex)
             scoped -> leaveScope()
             else -> back?.invoke()
         }
     }
+    val backLabel = when {
+        section != 0 -> trail.last().backLabel
+        brief && trail.lastOrNull()?.section != 2 -> "返回文章列表"
+        trail.lastOrNull()?.section == 1 && directory.editing != null -> "返回来源设置"
+        trail.isNotEmpty() -> trail.last().backLabel
+        scoped -> if (parentScope != null) "返回分类" else "返回文章列表"
+        else -> null
+    }
     val localBack = rememberLocalReturn(
-        enabled = (section != 0 || brief || searching || scoped || briefOpening != null) &&
+        enabled = (trail.isNotEmpty() || brief || searching || scoped || briefOpening != null) &&
             selected == null && briefDocument == null,
-        target = listOf(section, brief, searching, filter.source, filter.folder, filter.kind),
+        target = listOf(section, trail, brief, searching, filter.source, filter.folder, filter.kind),
         commit = ::stepBack,
     )
     val visibleTitle = with(LocalDensity.current) { 96.dp.roundToPx() }
@@ -501,7 +561,7 @@ internal fun ReaderInbox(
                         actions.markRead(row)
                 }
             }
-        } else if (pref.subscriptionsFirst && homeArticle == null) section = 1
+        } else if (pref.subscriptionsFirst && homeArticle == null) selectTab(1)
         if (syncFirst) {
             consumed()
             if (actions.ready) actions.fetch(RssQuery(limit = 12), 3)
@@ -560,7 +620,8 @@ internal fun ReaderInbox(
                 filter = filter.copy(query = it)
             }, ::closeSearch, stopSync = cancelUpdate)
         } else if (section == 0) {
-            ReaderMasthead(title, actions.ready, embedded, if (back == null) null else ::stepBack,
+            ReaderMasthead(title, actions.ready, embedded, if (back == null && backLabel == null) null else ::stepBack,
+                backLabel = backLabel,
                 browse = { cancelBriefLoad(); sources = true },
                 search = if (brief) null else ({ cancelBriefLoad(); searching = true }),
                 menu = { cancelBriefLoad(); menu = true })
@@ -569,8 +630,7 @@ internal fun ReaderInbox(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (back != null) Tool(Mark.BACK, if (embedded) "返回上页" else "返回订阅维护",
-                    Navy, Paper, ::stepBack)
+                Tool(Mark.BACK, trail.last().backLabel, Navy, Paper, ::stepBack)
                 Row(Modifier.clickable(onClickLabel = "个人资料") { profile = true }
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Strong(title, 23, Navy, lines = 2)
@@ -598,27 +658,23 @@ internal fun ReaderInbox(
             return@Column
         }
         if (section != 0) {
-            if (embedded) ReaderHubBar(section, compact = true) { section = it }
+            if (embedded) ReaderHubBar(section, compact = true, select = ::selectTab)
             if (pendingRows.isNotEmpty() || actions.message.isNotBlank()) {
                 ReaderResult(actions, pendingRows.size) { pending = true }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (section) {
-                    1 -> ReaderDirectory(shelf, actions, { section = 2 }, { transfer = true }) { feed ->
-                        reset()
-                        filter = filter.copy(source = feed)
-                        section = 0
-                    }
-                    2 -> ReaderDiscovery(shelf, actions, { transfer = true }, accounts, {
+                    1 -> ReaderDirectory(shelf, actions, directory, { push(2) }, { transfer = true }, ::showFeed)
+                    2 -> ReaderDiscovery(shelf, actions, discovery, { transfer = true }, accounts, {
+                        push(0)
                         brief = true
-                        section = 0
-                    }, { section = 1 })
-                    3 -> ReaderSettingsPage(shelf, accountName, actions, { profile = true }, accounts,
-                        { settings = true }, { history = true }, { section = 1 }, { transfer = true },
+                    }, { selectTab(1) })
+                    3 -> ReaderSettingsPage(shelf, accountName, actions, settingsList, { profile = true }, accounts,
+                        { settings = true }, { history = true }, { push(1) }, { transfer = true },
                         { syncSettings = true }, { cards = true }, { pending = true })
                 }
             }
-            if (!embedded) ReaderHubBar(section) { section = it }
+            if (!embedded) ReaderHubBar(section, select = ::selectTab)
             return@Column
         }
         val currentMode = if (brief) 4 else filter.mode.ordinal
@@ -698,7 +754,7 @@ internal fun ReaderInbox(
                             Text(if (shelf.style.recommend) "查看最新文章" else "阅读偏好")
                         } else if (shelf.rows.isEmpty()) {
                             if (session.localOnly && shelf.directory.feeds.isEmpty()) {
-                                Button({ section = 2 }) { Text("添加订阅") }
+                                Button({ selectTab(2) }) { Text("添加订阅") }
                                 TextButton({ transfer = true }) { Text("导入 OPML") }
                             } else Button({ refresh() }, enabled = !working) { Text("同步最近文章") }
                             TextButton(accounts) { Text("切换阅读账号") }
@@ -751,13 +807,13 @@ internal fun ReaderInbox(
         // Successful sync and undo feedback must not push the first visible story down.
         if (!persistentResult && actions.message.isNotBlank()) ReaderResult(actions, 0) { pending = true }
     }
+    ReaderDirectoryOptions(directory, shelf, actions, visible = section == 1, show = ::showFeed)
     if (profile) ReaderProfileEditor(shelf, accountName, actions) { profile = false }
-    if (transfer) ReaderTransfer(shelf.style, session, { transfer = false; settings = true }) { transfer = false }
-    if (syncSettings) ReaderSyncSettings(actions) { syncSettings = false }
+    if (transfer) ReaderTransfer(shelf.style, session, { settings = true }) { transfer = false }
     if (cards) ReaderCardSettings(actions, shelf) { cards = false }
     if (sources) ReaderSources(shelf, filter, { sources = false }, navigate = {
         sources = false
-        section = it
+        selectTab(it)
     }) {
         parentScope = null
         sourceAfterSearch = false
@@ -769,7 +825,7 @@ internal fun ReaderInbox(
         name = accountName, unread = unread, totals = totals, actions = actions,
         oldest = filter.oldest.takeUnless { brief }, close = { menu = false },
         sync = { menu = false; if (cancelUpdate != null) cancelUpdate() else refresh() },
-        reminders = { menu = false; syncSettings = true },
+        reminders = { syncSettings = true },
         sort = {
             menu = false
             cancelBriefLoad()
@@ -782,6 +838,8 @@ internal fun ReaderInbox(
         outbox = { menu = false; pending = true },
         mark = { menu = false; confirm = rows.filter { it.entry.unread }.map { it.entry.id } },
     )
+    if (syncSettings) ReaderSyncSettings(actions, close = { syncSettings = false },
+        saved = { syncSettings = false; menu = false })
     if (confirm.isNotEmpty()) AlertDialog({ confirm = emptyList(); advanceAfter = null },
         title = { Text("将这 " + confirm.size + " 篇标为已读？") },
         text = { Text("只处理当前列表中已下载的未读文章，未加载的文章不受影响。" +
