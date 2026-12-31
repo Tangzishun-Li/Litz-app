@@ -367,10 +367,10 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
             if (hasSite) item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     BeeAction("打开原版 App", Modifier.weight(1f), Panel, Quiet, ready) {
-                        launchOriginal(context, model, false)
+                        if (!model.busy && model.site != null) launchOriginal(context, model, false)
                     }
                     BeeAction("原版网页", Modifier.weight(1f).testTag("bee-open-web"), Panel, Quiet, ready) {
-                        launchOriginal(context, model, true)
+                        if (!model.busy && model.site != null) launchOriginal(context, model, true)
                     }
                 }
             }
