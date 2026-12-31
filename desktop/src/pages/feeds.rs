@@ -7,6 +7,7 @@ use super::books::{decode, digest, markup, read_binary, runtime};
 mod article;
 mod controls;
 mod direct;
+mod toolbar;
 
 pub(crate) fn provision(
     store: &mut Store,
@@ -44,8 +45,7 @@ pub(crate) fn provision(
 use crate::shared::{now_ms, Context, Store};
 use egui::{Color32, RichText, Ui, Vec2};
 use runtime::{
-    accent, action, address, get, media, surface, tabs, time_label, Cache, Cancel, Job, Picture,
-    Pictures,
+    accent, action, address, get, media, surface, time_label, Cache, Cancel, Job, Picture, Pictures,
 };
 use state::{Account, Accounts, Body, Entry, Flag, Library, Origin, Provider, Source};
 use std::{
@@ -617,63 +617,7 @@ impl Feeds {
             self.article_workspace(ui, cx);
             return;
         }
-        let wide = ui.available_width() >= 730.;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(9., 4.);
-            ui.spacing_mut().interact_size.y = 28.;
-            ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
-            ui.label(RichText::new("RSS 阅读").size(21.).strong());
-            if !wide && ui.available_size_before_wrap().x < 266. {
-                ui.end_row();
-            }
-            tabs(ui).corner_radius(9).inner_margin(3).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .selectable_value(&mut self.panel, Panel::Articles, "最新文章")
-                        .clicked()
-                    {
-                        self.leave_article();
-                    }
-                    ui.selectable_value(&mut self.panel, Panel::Subscriptions, "订阅源");
-                    ui.selectable_value(&mut self.panel, Panel::Settings, "设置");
-                });
-            });
-            let label = if self.accounts.list.len() > 1 || self.remote() {
-                self.accounts
-                    .active()
-                    .map(|a| a.user.clone())
-                    .unwrap_or_default()
-            } else {
-                "本地".to_string()
-            };
-            let mut controls = |ui: &mut Ui| {
-                if self.panel != Panel::Settings
-                    && self.jobs.is_none()
-                    && action(ui, "刷新")
-                        .on_hover_text(format!("上次更新 · {}", time_label(self.data.refreshed)))
-                        .clicked()
-                {
-                    self.refresh(
-                        &ctx,
-                        cx.store,
-                        false,
-                        self.filter == Filter::Stars && self.panel == Panel::Articles,
-                    );
-                }
-                if ui
-                    .button(format!("账号 · {}", parser::clean(&label, 10)))
-                    .on_hover_text("选择账号")
-                    .clicked()
-                {
-                    self.panel = Panel::Settings;
-                }
-            };
-            if wide {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
-            } else {
-                controls(ui);
-            }
-        });
+        self.header(ui, cx);
         if self.panel != Panel::Articles {
             self.leave_article();
         }

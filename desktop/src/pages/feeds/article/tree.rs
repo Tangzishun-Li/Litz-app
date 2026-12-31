@@ -70,9 +70,14 @@ impl Feeds {
     pub(super) fn source_nav(&mut self, ui: &mut Ui) -> bool {
         let mut manage = false;
         ui.horizontal(|ui| {
-            ui.strong("订阅源");
-            ui.weak(self.data.sources.len().to_string())
-                .on_hover_text("当前账号的订阅源总数");
+            ui.set_min_height(30.);
+            ui.label(RichText::new("订阅源").size(15.).strong());
+            ui.label(
+                RichText::new(self.data.sources.len().to_string())
+                    .size(13.)
+                    .color(rows::muted(ui)),
+            )
+            .on_hover_text("当前账号的订阅源总数");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 manage = ui.link("管理").clicked();
             });
