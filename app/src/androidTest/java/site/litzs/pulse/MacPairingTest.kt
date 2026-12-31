@@ -2,9 +2,15 @@ package site.litzs.pulse
 
 import android.content.ClipData
 import android.os.SystemClock
+import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -229,14 +235,31 @@ class MacPairingTest {
     @Test fun unpairedPhoneStillShowsEntryButCannotIssueCodes() {
         val settings = SettingsState()
         assertNull(MacLink.from(settings))
-        ui.setContent { ChajianTheme { MacPairingEntry(settings) } }
-        ui.onNodeWithText("连接设备").performClick()
+        var host: View? = null
+        ui.setContent {
+            val view = LocalView.current
+            SideEffect { host = view }
+            ChajianTheme { Box(Modifier.systemBarsPadding()) { MacPairingEntry(settings) } }
+        }
+        // The standalone fixture needs the same insets as Settings. Send exactly one tap
+        // after the activity is focused, then wait for the separate dialog window.
+        ui.waitUntil(5_000) {
+            ui.runOnUiThread { host?.let { it.isShown && it.hasWindowFocus() } == true }
+        }
+        ui.onNodeWithText("连接设备").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            .performTouchInput { click(center) }
         val pairingHint = "请先在账号设置中选择「连接自己的服务器」。"
-        ui.onNodeWithText(pairingHint).assertIsDisplayed()
+        val hint = ui.onNode(hasText(pairingHint) and hasAnyAncestor(isDialog()))
+        ui.waitUntil(5_000) { hint.isDisplayed() }
+        hint.assertIsDisplayed()
+        ui.onNodeWithText("返回账号设置").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         ui.onNodeWithText("扫一扫").assertDoesNotExist()
         ui.onNodeWithText("手动配对码").assertDoesNotExist()
         ui.onNodeWithText("生成配对码").assertDoesNotExist()
-        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithText("完成").assertIsDisplayed().assertIsEnabled().performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+        }
         ui.onNodeWithText(pairingHint).assertDoesNotExist()
         ui.onNodeWithText("连接设备").assertIsDisplayed()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "请先连接自己的服务器"))
