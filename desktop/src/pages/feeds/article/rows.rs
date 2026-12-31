@@ -89,6 +89,8 @@ pub(super) fn tree(
     let mut action = None;
     let ink = if selected {
         accent(ui)
+    } else if matches!(branch, Branch::Source { .. }) && count == 0 {
+        muted(ui)
     } else {
         ui.visuals().text_color()
     };
@@ -145,7 +147,12 @@ pub(super) fn tree(
         );
         name_rect.max.x = bounds.left() - 5.;
     }
-    text(ui, name_rect, name, 14.5, 1, ink);
+    let size = if matches!(branch, Branch::Source { .. }) {
+        14.
+    } else {
+        15.5
+    };
+    text(ui, name_rect, name, size, 1, ink);
     action
 }
 
@@ -153,6 +160,13 @@ pub(super) enum Intent {
     Read,
     Source,
     Mark(Flag),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum State {
+    Idle,
+    Preview,
+    Reading,
 }
 
 pub(super) fn height(summaries: bool) -> f32 {
@@ -170,7 +184,7 @@ pub(super) fn article(
     row: &Entry,
     source: &Source,
     summaries: bool,
-    selected: bool,
+    state: State,
 ) -> Option<Intent> {
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), height(summaries)),
@@ -179,10 +193,16 @@ pub(super) fn article(
     let mut result = None;
     let name = display_name(source);
     let status = if row.read { "已读" } else { "未读" };
-    let label = format!("{status} · {name} · {}", row.title);
+    let mode = match state {
+        State::Idle => "",
+        State::Preview => "预览 · ",
+        State::Reading => "阅读中 · ",
+    };
+    let label = format!("{mode}{status} · {name} · {}", row.title);
     let ink = ui.visuals().text_color();
     let secondary = muted(ui);
-    selection(ui, rect, selected);
+    let selected = state != State::Idle;
+    selection(ui, rect, state == State::Reading);
     let mut top = rect.shrink2(vec2(6., 2.));
     top.max.y = top.top() + 26.;
     let mut main = rect;
@@ -280,7 +300,10 @@ pub(super) fn article(
         let lines = if excerpt.height() >= 34. { 2 } else { 1 };
         text(ui, excerpt, &row.summary, 13.5, lines, secondary);
     }
-    if !selected {
+    if state == State::Preview {
+        ui.painter()
+            .rect_stroke(rect, 6, ui.visuals().selection.stroke, StrokeKind::Inside);
+    } else if !selected {
         ui.painter().line_segment(
             [
                 rect.left_bottom() + vec2(8., 0.),

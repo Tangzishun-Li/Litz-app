@@ -357,6 +357,7 @@ impl Feeds {
                         row.group = s.group.trim().to_owned();
                         row.minutes = s.minutes;
                         self.group.clear();
+                        self.view.reset_cursor();
                         self.dirty = true;
                     }
                     finish = true;
@@ -372,6 +373,7 @@ impl Feeds {
                         self.queue.retain(|id| *id != s.id);
                         if self.from == s.id {
                             self.from.clear();
+                            self.view.reset_cursor();
                         }
                         self.dirty = true;
                         finish = true;
@@ -523,6 +525,7 @@ impl Feeds {
                                         self.panel = Panel::Articles;
                                         self.filter = Filter::All;
                                         self.query.clear();
+                                        self.view.reset_cursor();
                                         self.shown = 40;
                                     }
                                     let time = if s.issue.is_empty() {
