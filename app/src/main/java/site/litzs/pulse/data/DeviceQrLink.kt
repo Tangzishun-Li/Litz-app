@@ -238,7 +238,8 @@ internal class DeviceQrLink internal constructor(
             require(response.priorResponse == null && response.cacheResponse == null)
             when (response.code) {
                 200 -> Unit
-                401, 403 -> throw MacLinkFailure("手机授权未通过，请检查账号设置和手机时间。")
+                401 -> throw MacLinkFailure("手机签名验证失败，请检查手机绑定和系统时间。")
+                403 -> throw MacLinkFailure("当前账号或所选权限不可用，请核对后重新扫码。")
                 404, 405, 501 -> throw MacLinkFailure("服务器暂不支持扫码，可改用配对码。")
                 409 -> throw MacLinkFailure("二维码状态或设备名额已变化，请核对设备列表。")
                 410 -> throw MacLinkFailure(RESCAN)
