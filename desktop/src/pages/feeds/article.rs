@@ -423,14 +423,18 @@ fn heading_text(line: &str) -> &str {
 fn source_summary(body: &Body) -> Option<SourceSummary> {
     let heading = match heading_text(body.lines.first()?) {
         "摘要" | "来源摘要" => "来源摘要",
+        title if title.eq_ignore_ascii_case("Summary") => "来源摘要",
         "AI 摘要" | "AI摘要" => "AI 摘要",
         title if title.eq_ignore_ascii_case("AI Summary") => "AI Summary",
         _ => return None,
     };
-    let end = body
-        .lines
-        .iter()
-        .position(|line| matches!(heading_text(line), "正文" | "中文译文" | "译文" | "原文"))?;
+    let end = body.lines.iter().position(|line| {
+        let title = heading_text(line);
+        matches!(title, "正文" | "全文" | "中文译文" | "译文" | "原文")
+            || ["Article", "Full text", "Original"]
+                .iter()
+                .any(|label| title.eq_ignore_ascii_case(label))
+    })?;
     // Keep illustrations at their original anchors, including lead images.
     (end > 1 && end + 1 < body.lines.len() && !body.pictures.iter().any(|p| p.0 < end))
         .then_some(SourceSummary { heading, end })
@@ -1300,6 +1304,10 @@ mod width_tests {
             let section = source_summary(&body(&[heading, "概述", "译文：", "内容"])).unwrap();
             assert_eq!(section.heading, label);
             assert_eq!(section.end, 2);
+        }
+        for boundary in ["Article", "FULL TEXT:", "original", "全文："] {
+            let section = source_summary(&body(&["SuMmArY:", "Brief", boundary, "Text"])).unwrap();
+            assert_eq!((section.heading, section.end), ("来源摘要", 2));
         }
         assert_eq!(
             summary_end(&body(&["摘要", "概述", "正文", "内容"])),
