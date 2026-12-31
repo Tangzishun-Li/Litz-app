@@ -185,53 +185,64 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
     val summary = model.summary
     val page = model.page
     val period = model.window
-    val review = model.pending?.takeIf { model.tab == BeeTab.FLOW && model.filter.reviewInstant == it.instant }
-    val ready = !model.busy
+    val tab = model.tab
+    val filter = model.filter
+    val pending = model.pending
+    val review = pending?.takeIf { tab == BeeTab.FLOW && filter.reviewInstant == it.instant }
+    val initialized = model.ready
+    val ready = initialized && !model.busy
+    val connected = model.connected
+    val error = model.problem
     LaunchedEffect(model, model.automatic, book?.id) {
         if (model.automatic && book != null) while (true) {
             kotlinx.coroutines.delay(60_000L)
             model.poll()
         }
     }
-    val list = rememberLazyListState()
     val context = LocalContext.current
     val privacy = LocalBeePrivacy.current
-    var securityOptions by remember { mutableStateOf(false) }
-    LaunchedEffect(model.tab, book?.id, period?.month, model.filter) {
-        list.scrollToItem(0)
-    }
-    LaunchedEffect(model.problem, model.status, model.pending, securityOptions) {
-        if (securityOptions || model.problem != null || model.status != null || model.pending != null) list.scrollToItem(0)
-    }
+    val (securityOptions, setSecurityOptions) = remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().testTag("bee-desk")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Column(Modifier.weight(1f)) {
                 Strong("蜜蜂记账", 24, lines = 2)
                 Small(when {
-                    !model.ready -> "正在打开"
-                    model.pending != null -> "待核对 · 暂停记账"
+                    !initialized -> "正在打开"
+                    pending != null -> "待核对 · 暂停记账"
                     set?.canWrite == true -> if (model.privateMode) "私有直连 · 可记一笔" else "已连接 · 可记一笔"
                     set?.current != null -> if (model.privateMode) "私有直连 · 只读" else "已连接 · 只读"
-                    model.connected -> "独立连接 · BeeCount Cloud"
+                    connected -> "独立连接 · BeeCount Cloud"
                     else -> "独立授权 · 建议只读"
                 })
             }
             if (privacy != null && ready) LocalChip("记账锁", securityOptions, color = 2) {
-                securityOptions = !securityOptions
+                setSecurityOptions(!securityOptions)
             }
-            if (model.connected && ready) Tool(Mark.REFRESH, "刷新账本", Tide, SoftSea) { model.refresh() }
-            if (ready && (model.connected || model.problem == BeeProblem.STORAGE)) {
+            if (connected && ready) Tool(Mark.REFRESH, "刷新账本", Tide, SoftSea) { model.refresh() }
+            if (ready && (connected || error == BeeProblem.STORAGE)) {
                 Tool(Mark.SETTINGS, "记账连接设置") { model.sheet = BeeSheet.CONNECTION }
             }
         }
-        if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide, trackColor = SoftSea)
+        if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide, trackColor = SoftSea)
+        // The first open is asynchronous. Mount the list and its scroll effects together
+        // only once the same composition can supply a first row.
+        if (!initialized) return@Column
+        val list = rememberLazyListState()
+        val status = model.status
+        val hasSite = model.site != null
+        LaunchedEffect(tab, book?.id, period?.month, filter) {
+            list.scrollToItem(0)
+        }
+        LaunchedEffect(error, status, pending, securityOptions) {
+            if (securityOptions || error != null || status != null || pending != null) list.scrollToItem(0)
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("bee-list"), state = list,
             contentPadding = PaddingValues(start = 17.dp, end = 17.dp, top = 5.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp)) {
             if (securityOptions) item { BeeLockSettings(ready && model.sheet == null) }
-            model.status?.let { item { Notice(it) } }
-            if (model.pending != null && review == null) {
+            status?.let { item { Notice(it) } }
+            if (pending != null && review == null) {
                 item {
                     PanelBox(color = SoftOrange) {
                         Strong("有一笔待核对", 17, Copper)
@@ -242,12 +253,10 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                     }
                 }
             }
-            val error = model.problem
             if (error != null && error != BeeProblem.UNKNOWN) {
                 item { Notice(error.messageText, true) }
             }
-            if (!model.ready) return@LazyColumn
-            if (!model.connected) {
+            if (!connected) {
                 if (error == BeeProblem.STORAGE) {
                     item {
                         BeeAction("移除无法读取的本机连接", Modifier.fillMaxWidth(), SoftOrange, Copper,
@@ -294,7 +303,7 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                     Row(Modifier.fillMaxWidth().clip(Corners).background(Panel).padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         BeeTab.entries.forEach { choice ->
-                            val selected = choice == model.tab
+                            val selected = choice == tab
                             BeeAction(choice.label, Modifier.weight(1f).testTag("bee-tab-" + choice.name),
                                 if (selected) Navy else Panel, if (selected) Color.White else Quiet, ready) {
                                 model.go(choice)
@@ -303,8 +312,8 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                     }
                 }
                 if (review != null) item { BeeReviewMinute(review, period, model) }
-                else if (model.tab != BeeTab.LIBRARY) item { BeeMonth(period, model) }
-                when (model.tab) {
+                else if (tab != BeeTab.LIBRARY) item { BeeMonth(period, model) }
+                when (tab) {
                     BeeTab.SUMMARY -> {
                         if (summary != null) {
                             item { BeeTotals(summary, book) }
@@ -325,8 +334,8 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                     BeeTab.FLOW -> {
                         if (review == null) item { BeeQuery(model) }
                         if (page != null) {
-                            val shown = page.entries.filter { !model.filter.rent || it.rentReason() != null }
-                            item { BeeCoverage(page, shown, model.filter.rent, book) }
+                            val shown = page.entries.filter { !filter.rent || it.rentReason() != null }
+                            item { BeeCoverage(page, shown, filter.rent, book) }
                             if (shown.isEmpty()) item {
                                 when {
                                     review != null -> Notice("这一分钟暂未查到同类流水，仍有可能已经入账。请到原版核对，避免重记。", true)
@@ -335,7 +344,7 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                                 }
                             }
                             items(shown, key = { "entry-" + it.id }) { entry ->
-                                BeeTransaction(entry, set, model.filter.rent) {
+                                BeeTransaction(entry, set, filter.rent) {
                                     if (ready) {
                                         model.detail = entry
                                         model.sheet = BeeSheet.DETAIL
@@ -343,7 +352,7 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                                 }
                             }
                             if (page.cursor != null) item {
-                                BeeAction(if (model.filter.rent) "继续查找租金" else "加载更多",
+                                BeeAction(if (filter.rent) "继续查找租金" else "加载更多",
                                     Modifier.fillMaxWidth().testTag("bee-more"), Panel, Lime, ready) { model.more() }
                             }
                         }
@@ -355,7 +364,7 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                 }
                 set.writeRestriction?.let { reason -> item { Small(reason, lines = 6) } }
             }
-            if (model.site != null) item {
+            if (hasSite) item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     BeeAction("打开原版 App", Modifier.weight(1f), Panel, Quiet, ready) {
                         launchOriginal(context, model, false)
@@ -366,7 +375,7 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                 }
             }
         }
-        if (set?.canWrite == true && model.pending == null && book != null) {
+        if (set?.canWrite == true && pending == null && book != null) {
             BeeAction("记一笔", Modifier.padding(horizontal = 17.dp, vertical = 8.dp)
                 .fillMaxWidth().testTag("bee-add"), Navy, Foam, ready, Mark.ADD, model::newEntry)
         }
