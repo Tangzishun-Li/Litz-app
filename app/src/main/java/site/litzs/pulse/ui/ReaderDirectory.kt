@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -17,15 +18,23 @@ import site.litzs.pulse.data.RssQuery
 import site.litzs.pulse.data.rssMessage
 import site.litzs.pulse.rss.*
 
+internal class ReaderDirectoryState {
+    val list = LazyListState()
+    val term = mutableStateOf("")
+    val sort = mutableIntStateOf(0)
+    val kind = mutableStateOf<Kind?>(null)
+    var editing by mutableStateOf<Long?>(null)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ReaderDirectory(
-    shelf: ReaderShelf, actions: ReaderActions, add: () -> Unit, transfer: () -> Unit, show: (Long) -> Unit,
+    shelf: ReaderShelf, actions: ReaderActions, state: ReaderDirectoryState,
+    add: () -> Unit, transfer: () -> Unit, show: (Long) -> Unit,
 ) {
-    var term by remember { mutableStateOf("") }
-    var sort by remember { mutableIntStateOf(0) }
-    var kind by remember { mutableStateOf<Kind?>(null) }
-    var edit by remember { mutableStateOf<Feed?>(null) }
+    var term by state.term
+    var sort by state.sort
+    var kind by state.kind
     val rows = remember(shelf.rows) { shelf.rows.groupBy { it.entry.feed } }
     val unread = remember(rows) { rows.mapValues { (_, items) -> items.count { it.entry.unread } } }
     val choices = remember(shelf.directory, shelf.assigned, rows, term, sort, kind) {
@@ -41,10 +50,12 @@ internal fun ReaderDirectory(
         }
     }
     val groups = shelf.directory.categories.associate { it.id to it.title }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag("rss-directory"), state = state.list,
+        contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(term, { term = it.take(128) }, Modifier.weight(1f), singleLine = true,
+                OutlinedTextField(term, { term = it.take(128) }, Modifier.weight(1f).testTag("rss-directory-query"),
+                    singleLine = true,
                     placeholder = { Text("搜索订阅源或分组") }, shape = RoundedCornerShape(18.dp),
                     leadingIcon = { Glyph(Mark.SEARCH, Quiet, 19.dp) })
                 Tool(Mark.ADD, "查找新来源", Panel, Navy, add)
@@ -74,7 +85,7 @@ internal fun ReaderDirectory(
             val rule = shelf.rules[feed.id] ?: SourceRule()
             val type = shelf.assigned[feed.id] ?: feed.defaultKind()
             Row(Modifier.fillMaxWidth().clip(Corners).background(Panel).combinedClickable(
-                onClick = { show(feed.id) }, onLongClick = { edit = feed }, onLongClickLabel = "编辑来源")
+                onClick = { show(feed.id) }, onLongClick = { state.editing = feed.id }, onLongClickLabel = "编辑来源")
                 .padding(start = 15.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (shelf.style.showIcon) ReaderSourceIcon(feed.readerTitle, articles.firstOrNull(), actions.session,
@@ -88,17 +99,31 @@ internal fun ReaderDirectory(
                 }
                 val count = unread[feed.id] ?: 0
                 if (count > 0) Tag(count.toString(), Tide, SoftSea)
-                IconButton({ edit = feed }) { Glyph(Mark.MORE, Quiet, 20.dp, "管理" + feed.readerTitle) }
+                IconButton({ state.editing = feed.id }) { Glyph(Mark.MORE, Quiet, 20.dp, "管理" + feed.readerTitle) }
             }
         }
     }
-    edit?.let { selected -> key(selected.id) {
-        SourceOptions(selected, shelf, actions, { edit = null }) { edit = null; show(selected.id) }
-    } }
 }
 
 @Composable
-private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions, close: () -> Unit, show: () -> Unit) {
+internal fun ReaderDirectoryOptions(
+    state: ReaderDirectoryState, shelf: ReaderShelf, actions: ReaderActions, visible: Boolean, show: (Long) -> Unit,
+) {
+    val id = state.editing ?: return
+    val feed = shelf.directory.feeds.firstOrNull { it.id == id }
+    if (feed == null) {
+        LaunchedEffect(id) { if (state.editing == id) state.editing = null }
+        return
+    }
+    key(id) {
+        SourceOptions(feed, shelf, actions, visible, { state.editing = null }) { show(id) }
+    }
+}
+
+@Composable
+private fun SourceOptions(
+    feed: Feed, shelf: ReaderShelf, actions: ReaderActions, visible: Boolean, close: () -> Unit, show: () -> Unit,
+) {
     val context = LocalContext.current
     val session = actions.session
     val original = remember(session.account, feed.id) { ReaderSchedule.plan(context, session.account) }
@@ -111,6 +136,9 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
     var status by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    // Visiting the feed hides only the window. Keep this source's unsaved options and position.
+    if (!visible) return
     fun work(job: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -122,7 +150,7 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
         }
     }
     LibrarySheet(feed.readerTitle, close) {
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Strong("分区", 16)
             ReaderSegments(listOf("自动") + Kind.entries.map { it.label }, (kind?.ordinal ?: -1) + 1) {
@@ -152,9 +180,14 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             }
             HorizontalDivider(color = Line)
             Shortcut(Mark.READ, "查看此来源的文章", click = show)
-            Shortcut(Mark.REFRESH, "只同步这个源", tint = Tide, fill = SoftSea) {
-                actions.fetch(RssQuery(feed = feed.id, limit = 12), 3)
-                close()
+            val syncing = actions.updating
+            if (syncing != null) Shortcut(Mark.CLOSE, "取消同步", tint = Tide, fill = SoftSea) { syncing.cancel() }
+            else Shortcut(Mark.REFRESH, "只同步这个源", tint = Tide, fill = SoftSea) {
+                work {
+                    actions.fetch(RssQuery(feed = feed.id, limit = 12), 3)
+                    actions.updating?.join()
+                    status = actions.message
+                }
             }
             if (shelf.rows.any { it.entry.feed == feed.id }) {
                 Shortcut(Mark.CLOUD, "更新已有正文", "最近 100 篇") {
@@ -211,7 +244,7 @@ private fun EditSubscription(
     var busy by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(feed) {
+    LaunchedEffect(feed.id) {
         try {
             val item = session.sources().single { it.id == feed.id }
             original = item
@@ -228,7 +261,7 @@ private fun EditSubscription(
         scope.launch {
             try {
                 session.edit(before, if (remove) null else before.copy(title = title.trim(), folder = folder.trim()))
-                close()
+                if (remove) close() else back()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = rssMessage(e) }
             finally { busy = false }
